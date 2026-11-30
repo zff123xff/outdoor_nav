@@ -25,6 +25,23 @@ camera_mount:
     # 有实际俯仰/侧转时需填写对应光学外参，不能再重复叠加一次光学轴变换。
     rpy: [-1.5707963267948966, 0.0, -1.5707963267948966]
 
+# 相机相对机身的安装外参，由 robot_launch 发布到 /tf_static；真机/仿真入口共用。
+# 相机水平朝前；开启后发布下方安装位置与光学坐标轴转换。
+# 仿真端、URDF 或其他节点已发布同一相机 TF 时，请保持 false，避免重复发布。
+camera_mount:
+  ros__parameters:
+    enabled: true
+    parent_frame: base_link                 # 父坐标系；自动加机器人命名空间
+    child_frame: front_camera_optical_frame # 相机光学坐标系；须与图像 header.frame_id 一致
+    # 相机光心在父坐标系中的位置，单位米：[前方 X、左方 Y、上方 Z]。
+    # [0,0,0] 是待替换的占位值，不代表真实安装位置。
+    xyz: [0.4, 0.0, 0.18]
+    # 相机光学坐标系相对父坐标系的旋转：[roll,pitch,yaw]，单位弧度。
+    # TF 旋转约定 R = Rz(yaw)*Ry(pitch)*Rx(roll)。光学坐标：X 右、Y 下、Z 前。
+    # 下列旋转仅表示相机水平朝前；已包含机身坐标轴到光学坐标轴的变换。
+    # 有实际俯仰/侧转时需填写对应光学外参，不能再重复叠加一次光学轴变换。
+    rpy: [-1.5707963267948966, 0.0, -1.5707963267948966]
+
 base_to_livox_tf:
   ros__parameters:
 
@@ -43,9 +60,13 @@ controller_server:
     current_goal_checker: "general_goal_checker"
     goal_checker_plugins: ["general_goal_checker", "area_entry_goal_checker", "target_goal_checker"]
     controller_plugins: ["FollowPath", "FollowTarget"]
+    goal_checker_plugins: ["general_goal_checker", "area_entry_goal_checker", "target_goal_checker"]
+    controller_plugins: ["FollowPath", "FollowTarget"]
     progress_checker:
       plugin: "nav2_controller::PoseProgressChecker"
+      plugin: "nav2_controller::PoseProgressChecker"
       required_movement_radius: 0.1
+      required_movement_angle: 0.2  # radians; endpoint turns also count as progress
       required_movement_angle: 0.2  # radians; endpoint turns also count as progress
       movement_time_allowance: 15.0
     general_goal_checker:
@@ -72,8 +93,13 @@ controller_server:
       log_path_switch: true  # throttled final-selection diagnostics
       prefer_supplied_path: true  # retain collision-free optimized task paths; Theta* repairs blocked paths
       block_inscribed_cost: false  # allow planning out of cost 253; cost 254 remains blocked
+      block_inscribed_cost: false  # allow planning out of cost 253; cost 254 remains blocked
       local_path_smoothing_iterations: 2  # smooth Theta* repairs locally; 0 disables, max 5
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      lookahead_dist: 1.5  # avoid excessive curvature/speed suppression from a 0.1 m lookahead
+      max_robot_pose_search_dist: 1.5  # limit nearest-path search to nearby route segments
+      min_lookahead_dist: 1.0
+      max_lookahead_dist: 2.0
       lookahead_dist: 1.5  # avoid excessive curvature/speed suppression from a 0.1 m lookahead
       max_robot_pose_search_dist: 1.5  # limit nearest-path search to nearby route segments
       min_lookahead_dist: 1.0
@@ -101,8 +127,12 @@ controller_server:
       min_angular_vel: 0.0
       acc_lim_linear: 1.0
       acc_lim_angular: 0.2
+      acc_lim_angular: 0.2
       regulate_linear_vel: true
       allow_backward: false
+    FollowTarget:
+      <<: *path_controller
+      use_rotate_to_goal_heading: true
     FollowTarget:
       <<: *path_controller
       use_rotate_to_goal_heading: true
@@ -115,6 +145,7 @@ straight_planner:
     global_frame: map
     robot_base_frame: base_link
     path_step_m: 0.1
+    max_path_length_m: 10000.0  # 拒絕超過此長度的直線路徑，避免錯誤 GPS 原點生成巨量路徑點
     max_path_length_m: 10000.0  # 拒絕超過此長度的直線路徑，避免錯誤 GPS 原點生成巨量路徑點
     planning_period_s: 0.5
     controller_id: FollowPath
@@ -134,22 +165,33 @@ local_costmap:
       visualization_ground_reference_frame: base_link
       # Nominal ground height in base_link, matching the obstacle height reference.
       visualization_ground_offset_z: -0.3165
+      # RViz costmap plane follows ground below base_link; visualization only.
+      visualization_ground_reference_frame: base_link
+      # Nominal ground height in base_link, matching the obstacle height reference.
+      visualization_ground_offset_z: -0.3165
       # Allow up to 1s of TF staleness while PX4 EKF2 warms up; the static
       # `map -> odom` publisher comes up immediately but PX4's
       # `odom -> base_link` only starts broadcasting after EKF2 initialization
       # following the first heartbeat + sensor data.
       transform_tolerance: 10.0
+      transform_tolerance: 10.0
       rolling_window: true
       width: 50
       height: 50
       resolution: 0.1
+      width: 50
+      height: 50
+      resolution: 0.1
       footprint: "[ [0.40, 0.27], [0.40, -0.27], [-0.40, -0.27], [-0.40, 0.27] ]"
+      footprint_padding: 0.2
       footprint_padding: 0.2
       plugins: ["obstacle_layer", "inflation_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
         clear_before_update: true
+        min_points_per_cell: 5  # valid returns per XY cell within point_count_window_s
+        point_count_window_s: 3.0  # seconds; 0 counts each cloud independently
         min_points_per_cell: 5  # valid returns per XY cell within point_count_window_s
         point_count_window_s: 3.0  # seconds; 0 counts each cloud independently
         observation_sources: pointcloud
@@ -162,7 +204,14 @@ local_costmap:
           # Fixed body-relative height filter; no fitted ground-reference TF.
           height_reference_frame: base_link
           height_reference_ground_z: -0.31  # nominal ground Z in base_link
+          obstacle_max_range: 40.0  # maximum obstacle marking distance, m
+          raytrace_max_range: 40.0  # maximum clearing ray distance, m
+          # Fixed body-relative height filter; no fitted ground-reference TF.
+          height_reference_frame: base_link
+          height_reference_ground_z: -0.31  # nominal ground Z in base_link
           # A vertical column is occupied if any non-ground return is in this band.
+          min_obstacle_height: 0.8
+          max_obstacle_height: 3.0
           min_obstacle_height: 0.8
           max_obstacle_height: 3.0
           clearing: true
@@ -170,8 +219,11 @@ local_costmap:
           inf_is_valid: true
           data_type: "PointCloud2"
           observation_persistence: 3.0  # seconds; expire old pointcloud observations
+          observation_persistence: 3.0  # seconds; expire old pointcloud observations
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 1.0  # slower decay keeps meaningful costs farther from obstacles
+        inflation_radius: 2.0  # metres; ROS double parameter requires a decimal point
         cost_scaling_factor: 1.0  # slower decay keeps meaningful costs farther from obstacles
         inflation_radius: 2.0  # metres; ROS double parameter requires a decimal point
       always_send_full_costmap: true
@@ -203,7 +255,17 @@ nav2_input_bridge:
     reference_altitude: 262.929
 
 
+
+  #三界
+    reference_latitude: 32.511426
+    reference_longitude: 118.104505
+    reference_altitude: 262.929
+
+
 #乌兰察布
+    # reference_latitude: 40.9445353
+    # reference_longitude: 113.172819
+    # reference_altitude: 1298.7345711102703
     # reference_latitude: 40.9445353
     # reference_longitude: 113.172819
     # reference_altitude: 1298.7345711102703

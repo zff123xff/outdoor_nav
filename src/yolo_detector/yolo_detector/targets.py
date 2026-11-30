@@ -17,6 +17,7 @@ def targets_path(namespace, configured=''):
     if configured:
         return Path(configured).expanduser()
     return Path(DEFAULT_TARGETS_FILE)
+    return Path(DEFAULT_TARGETS_FILE)
 
 
 def write_targets(path, values, task_id=''):
@@ -46,4 +47,5 @@ def read_targets(path):
 
 def matches(targets, class_name, class_id=None):
     allowed = {v.casefold() for v in targets}
+    return class_name.casefold() in allowed or str(class_id) in allowed
     return class_name.casefold() in allowed or str(class_id) in allowed
