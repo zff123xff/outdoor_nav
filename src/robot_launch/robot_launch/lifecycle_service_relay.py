@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bound lifecycle RPCs and reconcile transitions whose replies were lost."""
+"""Wait for lifecycle activation and reconcile transitions whose replies were lost."""
 import time
 import threading
 
@@ -20,8 +20,8 @@ class LifecycleRelay(Node):
         self.activation_timeout = float(self.declare_parameter('activation_timeout', 180.0).value)
         self.query_timeout = float(self.declare_parameter('query_timeout', 2.0).value)
         self.attempts = int(self.declare_parameter('query_attempts', 3).value)
-        if self.timeout <= 0 or self.activation_timeout <= 0 or self.query_timeout <= 0 or self.attempts < 1:
-            raise ValueError('Lifecycle timeouts and query_attempts must be positive')
+        if self.timeout <= 0 or self.activation_timeout < 0 or self.query_timeout <= 0 or self.attempts < 1:
+            raise ValueError('Lifecycle timeouts must be positive except activation_timeout=0 (unlimited)')
         names = self.declare_parameter('node_names', ['controller_server', 'straight_planner']).value
         self.group = ReentrantCallbackGroup()
         self.rpc_clients = {}
@@ -39,13 +39,24 @@ class LifecycleRelay(Node):
                     lambda req, res, n=name: self.get(n, req, res), callback_group=self.group)])
 
     def call(self, client, request, timeout):
-        deadline = time.monotonic() + timeout
-        if not client.wait_for_service(timeout_sec=timeout):
+        deadline = None if timeout == 0 else time.monotonic() + timeout
+        if deadline is None:
+            while rclpy.ok() and not client.wait_for_service(timeout_sec=.5):
+                pass
+            if not rclpy.ok():
+                return None
+        elif not client.wait_for_service(timeout_sec=timeout):
             return None
         future = client.call_async(request)
         event = threading.Event()
         future.add_done_callback(lambda _: event.set())
-        if not event.wait(max(0.0, deadline-time.monotonic())):
+        if deadline is None:
+            while rclpy.ok() and not event.wait(.5):
+                pass
+            if not event.is_set():
+                client.remove_pending_request(future)
+                return None
+        elif not event.wait(max(0.0, deadline-time.monotonic())):
             client.remove_pending_request(future)
             return None
         try:
