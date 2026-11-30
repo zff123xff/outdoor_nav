@@ -10,8 +10,9 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/nx_deps/unitree_ros2/cyclonedds_ws/install/setup.bash"
 # set -u
 
-colcon build --symlink-install --packages-skip fast_lio go2w_driver --cmake-args \
+colcon build --symlink-install --packages-skip go2w_driver --cmake-args \
   -DROS_EDITION=ROS2 -DDISTRO_ROS="${ROS_DISTRO:-humble}" \
+  -DPython3_EXECUTABLE=/usr/bin/python3 -DPYTHON_EXECUTABLE=/usr/bin/python3 \
   -DBUILD_TESTING=OFF "$@"
 
 # Colcon setup scripts reference optional unset variables; allow that while sourcing.

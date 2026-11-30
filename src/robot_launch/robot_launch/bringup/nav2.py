@@ -111,11 +111,37 @@ def _rewrite_params_with_namespace(context, params_path_sub, ns_sub):
     rewritten = {}
     for key, value in data.items():
         new_key = f"{prefix}/{key}" if prefix and not key.startswith("/") else key
-        rewritten[new_key] = _rewrite_params_values(value, prefix) if prefix else value
+        value = _rewrite_params_values(value, prefix) if prefix else value
+        _flatten_node_selectors(new_key, value, rewritten)
     tmp = NamedTemporaryFile(mode="w", prefix="nav2_params_", suffix=".yaml", delete=False)
     yaml.dump(rewritten, tmp, default_flow_style=False)
     tmp.close()
     return tmp.name
+
+
+def _flatten_node_selectors(node_path, value, output):
+    """Write nested ROS parameter node selectors as complete node paths.
+
+    Nav2 costmaps are declared in YAML as ``local_costmap: local_costmap:
+    ros__parameters: ...``. The inner selector names the Costmap2DROS node
+    created by controller_server, so it must match the complete FQN
+    (``/<robot_namespace>/local_costmap/local_costmap``). Keeping the
+    selectors nested can make launch_ros associate the parameters only with
+    the parent selector, leaving the costmap's frame parameters at defaults.
+    """
+    if not isinstance(value, dict):
+        output[node_path] = value
+        return
+
+    params = value.get("ros__parameters")
+    if isinstance(params, dict):
+        output[node_path] = {"ros__parameters": params}
+
+    for key, child in value.items():
+        if key == "ros__parameters":
+            continue
+        child_path = f"{node_path}/{key}"
+        _flatten_node_selectors(child_path, child, output)
 
 
 def _make_namespaced_params(context, *args, **kwargs):
@@ -236,6 +262,16 @@ def generate_launch_description():
         default_value="true",
         description="Launch Livox MID360 driver (namespaced under /{robot_namespace}/).",
     )
+    declare_nav_cmd_vel_topic = DeclareLaunchArgument(
+        "nav_cmd_vel_topic", default_value="cmd_vel_nav",
+        description="Controller output topic; real modes use cmd_vel_nav_raw before the safety gate.",
+    )
+    declare_static_map_odom = DeclareLaunchArgument('use_static_map_odom', default_value='true')
+    declare_input_bridge = DeclareLaunchArgument('use_nav2_input_bridge', default_value='true')
+    declare_straight_planner = DeclareLaunchArgument('use_straight_planner', default_value='true')
+    declare_odom_topic = DeclareLaunchArgument('odom_topic', default_value='odom')
+    declare_input_odom_topic = DeclareLaunchArgument('input_odom_topic', default_value='mavros/odom')
+    declare_input_odom_fallback_topic = DeclareLaunchArgument('input_odom_fallback_topic', default_value='odom')
     declare_use_foxglove = DeclareLaunchArgument(
         "use_foxglove",
         default_value="true",
@@ -282,8 +318,8 @@ def generate_launch_description():
     static_tf_base_lidar = OpaqueFunction(function=_lidar_transform)
     static_tf_base_camera = OpaqueFunction(function=_camera_transform)
 
-    # map -> odom identity TF. Both frames namespaced so they don't collide
-    # across robots on the same DDS domain.
+    # GPS-mode map -> odom identity TF. LIO mode disables this and owns the
+    # dynamic correction through map_to_odom_tf_adapter.
     static_tf_map_odom = Node(
         package="tf2_ros",
         executable="static_transform_publisher",
@@ -297,6 +333,7 @@ def generate_launch_description():
         ],
         parameters=[params_file, sim_time_param],
         output="screen",
+        condition=IfCondition(LaunchConfiguration('use_static_map_odom')),
     )
 
     input_bridge_node = Node(
@@ -315,8 +352,11 @@ def generate_launch_description():
             # rather than passing a relative name (tf2 rejects leading '/').
             {
                 "goal_output_frame": [ns, TextSubstitution(text='/map')],
+                "local_odom_topic": LaunchConfiguration('input_odom_topic'),
+                "local_odom_fallback_topic": LaunchConfiguration('input_odom_fallback_topic'),
             },
         ],
+        condition=IfCondition(LaunchConfiguration('use_nav2_input_bridge')),
     )
 
     controller_server_node = Node(
@@ -338,13 +378,12 @@ def generate_launch_description():
                 # _rewrite_params_with_namespace prefixes them to robot_a/map
                 # and robot_a/base_link. Dotted keys on THIS node never reach
                 # that sub-node, so they must not be set here.
-                "odom_topic": "odom",
+                "odom_topic": LaunchConfiguration('odom_topic'),
             },
         ],
         remappings=[
-            # controller_server publishes "cmd_vel" in its own namespace by
-            # default; remap to cmd_vel_nav so twist_mux can pick it up.
-            ("cmd_vel", "cmd_vel_nav"),
+            # Real modes route through navigation_velocity_gate before twist_mux.
+            ("cmd_vel", LaunchConfiguration("nav_cmd_vel_topic")),
         ],
     )
 
@@ -372,6 +411,7 @@ def generate_launch_description():
             # Subscribe to relative "goal_pose" so it resolves to /{ns}/goal_pose.
             ("goal_pose", "goal_pose"),
         ],
+        condition=IfCondition(LaunchConfiguration('use_straight_planner')),
     )
 
     # foxglove_bridge for Foxglove Studio. Stays at the ROOT namespace; the
@@ -433,14 +473,13 @@ def generate_launch_description():
         condition=IfCondition(use_foxglove),
     )
 
-    lc_manager_node = Node(
-        package="nav2_lifecycle_manager",
-        executable="lifecycle_manager",
-        name="lifecycle_manager_navigation",
-        namespace=ns,
-        output="screen",
-        parameters=[params_file, sim_time_param],
-    )
+    def _lifecycle_manager(context):
+        names = ['controller_server']
+        if LaunchConfiguration('use_straight_planner').perform(context).lower() == 'true':
+            names.append('straight_planner')
+        return [Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
+                     name='lifecycle_manager_navigation', namespace=ns, output='screen',
+                     parameters=[params_file, sim_time_param, {'node_names': names}])]
 
     return LaunchDescription(
         [
@@ -449,6 +488,13 @@ def generate_launch_description():
             declare_params_file,
             declare_use_mid360,
             declare_use_foxglove,
+            declare_nav_cmd_vel_topic,
+            declare_static_map_odom,
+            declare_input_bridge,
+            declare_straight_planner,
+            declare_odom_topic,
+            declare_input_odom_topic,
+            declare_input_odom_fallback_topic,
             # Rewrite params_file so each top-level key carries the
             # /{robot_namespace}/ prefix that matches the per-Node override
             # files generated by launch_ros. Without this, lifecycle_manager
@@ -464,7 +510,7 @@ def generate_launch_description():
             input_bridge_node,
             controller_server_node,
             straight_planner_node,
-            lc_manager_node,
+            OpaqueFunction(function=_lifecycle_manager),
             foxglove_bridge_node,
         ]
     )

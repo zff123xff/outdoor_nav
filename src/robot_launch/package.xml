@@ -10,6 +10,7 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>task_pipeline</exec_depend>
+  <exec_depend>nav_coordination</exec_depend>
   <exec_depend>yolo_detector</exec_depend>
   <exec_depend>rtmp_image_bridge</exec_depend>
   <exec_depend>patrol_node</exec_depend>
@@ -39,6 +40,11 @@
   <exec_depend>ros2can</exec_depend>
 
   <exec_depend>co_search_nav</exec_depend>
+  <exec_depend>lio_backend</exec_depend>
+  <exec_depend>nav2_net_planner</exec_depend>
+  <exec_depend>nav2_net_system</exec_depend>
+  <exec_depend>nav2_amcl</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>
 
   <export>
     <build_type>ament_python</build_type>

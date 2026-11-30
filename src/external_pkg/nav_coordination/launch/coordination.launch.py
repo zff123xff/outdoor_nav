@@ -1,0 +1,33 @@
+"""Coordination components for one selected LIO navigation mode."""
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def generate_launch_description():
+    ns = LaunchConfiguration('robot_namespace')
+    sim_time = ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)
+    return LaunchDescription([
+        DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
+        DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument('nav_mode', default_value='lidar_mapping'),
+        DeclareLaunchArgument('use_task_coordinator', default_value='true'),
+        DeclareLaunchArgument('require_task_lease', default_value='true'),
+        DeclareLaunchArgument('require_localization_state', default_value='true'),
+        Node(package='nav_coordination', executable='localization_readiness',
+             namespace=ns, output='screen',
+             parameters=[{'require_localization_state': ParameterValue(
+                 LaunchConfiguration('require_localization_state'), value_type=bool),
+                 'use_sim_time': sim_time}]),
+        Node(package='nav_coordination', executable='task_coordinator_v2',
+             namespace=ns, parameters=[{'nav_mode': LaunchConfiguration('nav_mode'),
+                                        'use_sim_time': sim_time}],
+             condition=IfCondition(LaunchConfiguration('use_task_coordinator')), output='screen'),
+        Node(package='nav_coordination', executable='navigation_velocity_gate',
+             namespace=ns, output='screen', parameters=[{'require_task_lease': ParameterValue(
+                 LaunchConfiguration('require_task_lease'), value_type=bool),
+                 'use_sim_time': sim_time}]),
+    ])

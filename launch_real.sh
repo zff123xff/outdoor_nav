@@ -1,39 +1,82 @@
 #!/usr/bin/env bash
-# One entry point for the physical Go2-W, navigation, and task pipeline.
+# Physical navigation entry. Mode inspection never sources hardware environments.
 set -euo pipefail
 
 workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 namespace="${NAMESPACE:-robot_1}"
+mode=gps_navigation
+describe=false
+full_stack=false
+launch_args=()
+hardware_args=()
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-    cat <<'HELP'
-Usage: bash launch_real.sh [robot_namespace:=robot_1] [mqtt:=false]
+for argument in "$@"; do
+    case "$argument" in
+        -h|--help)
+            cat <<'HELP'
+Usage: bash launch_real.sh [robot_namespace:=robot_1]
+       bash launch_real.sh --full-stack nav_mode:=gps_navigation|lidar_mapping|network_nav
                           [fcu_url:=/dev/ttyACM0:230400]
+       bash launch_real.sh --describe-mode [nav_mode:=...]
 
-Starts the Go2-W driver, MAVROS/PX4, Nav2, and task pipeline. Requires
-setup_go2w.sh configuration (including GO2W_NET_IFACE) and installed /3rd
-drivers. MQTT is optional; enable it with mqtt:=true.
+Default startup runs only Go2-W and MID360 hardware drivers. Start navigation
+from map_editor after selecting a mode and submitting a task.
+--full-stack restores direct mode startup for command-line operation.
+
+gps_navigation   Outdoor GPS/MAVROS navigation and existing primitives.
+lidar_mapping    Indoor or outdoor LiDAR-IMU mapping and localization. Starts
+                 SLAM mapping; map_path:=old.pcd is optional for incremental
+                 updates; map_output_dir is required. Search with the
+                 /<ns>/area_search action using coordinate_mode:=COORDINATE_ENU.
+network_nav      Road-network navigation on a PCD or 2D grid map. Requires
+                 map_directory/net.yaml plus optimized_map.pcd or map.yaml.
+                 map_source:=pcd|grid selects the localization source.
+
+`lidar_mapping` starts the LiDAR SLAM and area-search stack. `network_nav`
+starts net_planner_action_server and net_navigator without straight_planner.
+--describe-mode prints selected components, lifecycle nodes, action ownership
+and blockers without ROS, installed packages, device access or motion.
+
+Normal GPS-mode startup requires setup_go2w.sh, hardware dependencies and
+GO2W_NET_IFACE. MQTT is optional. The physical driver sends BalanceStand at
+startup; navigation tasks are dispatched separately.
 HELP
-    exit 0
+            exit 0
+            ;;
+        --describe-mode) describe=true ;;
+        --full-stack) full_stack=true ;;
+        nav_mode:=*) mode="${argument#nav_mode:=}"; launch_args+=("$argument") ;;
+        robot_namespace:=*) namespace="${argument#robot_namespace:=}"; launch_args+=("$argument") ;;
+        use_go2w_driver:=*|use_mid360:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
+        describe_mode:=true) describe=true; launch_args+=("$argument") ;;
+        *) launch_args+=("$argument") ;;
+    esac
+done
+
+# Append the effective namespace so inspection and actual launch agree.
+launch_args+=("robot_namespace:=$namespace")
+contract="$workspace/src/robot_launch/robot_launch/bringup/real_modes.py"
+if [[ "$describe" == true ]]; then
+    exec python3 "$contract" "${launch_args[@]}"
+fi
+if [[ "$full_stack" == true ]]; then
+    python3 "$contract" --check "${launch_args[@]}"
 fi
 
+# ROS/colcon generated setup files read optional variables without defaults.
+# Keep nounset off only while sourcing them; restore it for launcher logic.
+set +u
 source "$workspace/setup_go2w.sh"
 [[ -r "$workspace/install/local_setup.bash" ]] || {
     echo "Missing workspace install; build outdoor_nav first." >&2
     exit 1
 }
 source "$workspace/install/local_setup.bash"
+set -u
 
-has_namespace=false
-for launch_arg in "$@"; do
-    if [[ "$launch_arg" == robot_namespace:=* ]]; then
-        has_namespace=true
-        break
-    fi
-done
-if [[ "$has_namespace" == false ]]; then
-    set -- "robot_namespace:=$namespace" "$@"
+if [[ "$full_stack" == true ]]; then
+    echo "[real robot] outdoor_nav=$workspace namespace=${namespace} mode=${mode} domain=${ROS_DOMAIN_ID:-0}"
+    exec ros2 launch robot_launch real.launch.py "${launch_args[@]}"
 fi
-
-echo "[real robot] outdoor_nav=$workspace namespace=${namespace} domain=${ROS_DOMAIN_ID:-0}"
-exec ros2 launch robot_launch real.launch.py "$@"
+echo "[real hardware] outdoor_nav=$workspace namespace=${namespace} domain=${ROS_DOMAIN_ID:-0}"
+exec ros2 launch robot_launch hardware.launch.py "robot_namespace:=$namespace" "${hardware_args[@]}"

@@ -1,0 +1,6 @@
+float64 elapsed_s
+float64 observed_free_area_m2
+uint32 reachable_frontiers
+float64 traveled_distance_m
+string map_session_id
+string map_manifest_path

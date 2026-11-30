@@ -104,6 +104,12 @@ void SDFMap::initMap(rclcpp::Node::SharedPtr nh)
         nh->has_parameter("sdf_map/p_occ") ? nh->get_parameter("sdf_map/p_occ").as_double() : nh->declare_parameter<double>("sdf_map/p_occ", 0.80);  // 占用阈值
     mp_->max_ray_length_      = nh->has_parameter("sdf_map/max_ray_length") ? nh->get_parameter("sdf_map/max_ray_length").as_double()
                                                                             : nh->declare_parameter<double>("sdf_map/max_ray_length", -0.1);  // 最大光线长度
+    mp_->max_obstacle_range_ = nh->has_parameter("sdf_map/max_obstacle_range")
+        ? nh->get_parameter("sdf_map/max_obstacle_range").as_double()
+        : nh->declare_parameter<double>("sdf_map/max_obstacle_range",
+            mp_->max_ray_length_ > 0.0 ? mp_->max_ray_length_ : 1e9);
+    if (!std::isfinite(mp_->max_obstacle_range_) || mp_->max_obstacle_range_ <= 0.0)
+        throw std::invalid_argument("sdf_map/max_obstacle_range must be positive and finite");
     mp_->virtual_ceil_height_ = nh->has_parameter("sdf_map/virtual_ceil_height")
                                     ? nh->get_parameter("sdf_map/virtual_ceil_height").as_double()
                                     : nh->declare_parameter<double>("sdf_map/virtual_ceil_height", -0.1);  // 虚拟天花板高度
@@ -468,6 +474,8 @@ void SDFMap::inputPointCloud(const pcl::PointCloud<pcl::PointXYZ>& points, const
             else
                 tmp_flag = 1;
         }
+        if ((Eigen::Vector3d(pt.x, pt.y, pt.z) - camera_pos).norm() > mp_->max_obstacle_range_)
+            tmp_flag = 0;
         // Out-of-band returns still terminate real clearing rays; they never
         // mark obstacles or enter the ESDF used by trajectory optimization.
         const double height_above_ground = pt_w.z() - mp_->ground_height_;

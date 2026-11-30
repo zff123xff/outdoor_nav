@@ -10,7 +10,7 @@ primitive_id: area_search_001
 coordinate_mode: enu
 center_enu:
   east: 10.0
-  north: 0.0
+  north: -5.0
 rectangle:
   length_m: 10.0
   width_m: 10.0
@@ -19,7 +19,7 @@ map_frame: '{namespace}/map'
 base_frame: '{namespace}/base_link'
 odom_frame: '{namespace}/odom'  # Used only when incoming odometry header.frame_id is empty
 controller_id: FollowPath
-goal_checker_id: area_entry_goal_checker
+goal_checker_id: general_goal_checker
 topics:
   cloud: livox/lidar
   follow_path: follow_path
@@ -60,9 +60,10 @@ co_search:
     sdf_map/obstacles_inflation: 0.199
     sdf_map/local_bound_inflate: 0.5
     sdf_map/local_map_margin: 50
-    # Point-cloud obstacle height is filtered in base_link; use a zero ground reference.
-    sdf_map/ground_height: 0.31
-    sdf_map/min_obstacle_height: 0.8
+    # Fallback for standalone runs. In lidar_mapping, the selected Nav2 YAML
+    # overrides the height frame, ground reference, height band and ranges.
+    sdf_map/ground_height: 0.0
+    sdf_map/min_obstacle_height: 0.5
     sdf_map/max_obstacle_height: 3.0
     sdf_map/default_dist: 0.5
     sdf_map/p_hit: 0.8

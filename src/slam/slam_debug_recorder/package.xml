@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>slam_debug_recorder</name>
+  <version>0.1.0</version>
+  <description>
+    Task 8 CSV recorder: subscribes to /lio_degeneracy, /lio_debug_info,
+    SportModeState and /Odometry and writes the per-session debug CSV set.
+    CSV I/O deliberately lives here, never in the FAST-LIO node.
+  </description>
+  <maintainer email="todo@example.com">todo</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>fast_lio</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>livox_ros_driver2</exec_depend>
+  <!-- Optional pose view launched by scripts/debug_record.sh (rviz/view). -->
+  <exec_depend>rviz2</exec_depend>
+  <!-- unitree_go is intentionally not a hard dependency: the recorder keeps
+       running (with time_sync timeout rows only) on machines where the Go2
+       message packages are not installed. -->
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

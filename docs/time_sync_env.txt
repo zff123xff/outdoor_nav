@@ -1,0 +1,60 @@
+# Time synchronization environment evidence
+
+This file is the environment record required by Task 0.2. It must be
+(re)generated **on the Orin NX target**, because the machine used for the
+code changes in this workspace is an x86_64 desktop without `enP8p1s0`,
+`ethtool`, `ptp4l`, or a Mid-360.
+
+## Status
+
+- Target interface: `enP8p1s0` (Orin NX on-board NIC)
+- PTP mode: **software timestamp only** (`ptp4l -S`)
+- Hardware PTP clock: **none** (`PTP Hardware Clock: none`)
+- Expected synchronization accuracy: **~0.3-2 ms**
+- This project does **not** claim sub-millisecond synchronization.
+- Date captured: `<fill on Orin>`
+- Hostname / kernel / L4T version: `<fill on Orin>`
+
+## Commands to run on the Orin
+
+```bash
+# 1. Confirm the NIC has no PHC.
+ethtool -T enP8p1s0 | tee docs/time_sync_env.txt
+
+# 2. Record the linuxptp version.
+ptp4l -v | tee -a docs/time_sync_env.txt
+
+# 3. Start the software-timestamp master and keep its log.
+sudo bash scripts/ptp4l_master.sh 2>&1 | tee -a docs/time_sync_env.txt
+
+# 4. In a second shell, confirm PTP frames are on the wire.
+sudo tcpdump -i enP8p1s0 -nn 'ether proto 0x88f7' -c 20
+
+# 5. Confirm the Mid-360 is a PTP slave and its timestamp type is PTP.
+#    (Exact tool depends on the Livox firmware/config tool; check the driver
+#     log or the point-cloud header stamp against the Orin clock.)
+```
+
+## Expected `ethtool -T enP8p1s0` excerpt
+
+```text
+Time stamping parameters for enP8p1s0:
+Capabilities:
+        software-transmit
+        software-receive
+        software-system-clock
+PTP Hardware Clock: none
+Hardware Transmit Timestamp Modes: none
+Hardware Receive Filter Modes: none
+```
+
+If the output differs, record the actual output and update
+`docs/TIME_SYNC.md` and the README accuracy statement before running the
+fusion tests.
+
+## Why this file is a template in this workspace
+
+The code changes in this workspace were prepared on an x86_64 Ubuntu 22.04
+desktop. That machine has no `enP8p1s0`, no `ethtool`, and no `ptp4l`, so it
+cannot produce the real `ethtool -T` output. Do not treat the excerpt above
+as measured evidence until it has been replaced by the Orin output.

@@ -1,0 +1,85 @@
+"""Mode contracts and launch admission; no hardware nodes are executed."""
+import importlib.util
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from robot_launch.bringup.real_modes import MODES, describe, require_ready, resolve_options
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_gps_preserves_defaults_and_external_mavros_input():
+    defaults = resolve_options('gps_navigation', {})
+    assert defaults['use_mavros'] == defaults['use_auto_origin'] == 'true'
+    assert defaults['robot_namespace'] == 'robot_1'
+    require_ready('gps_navigation')
+    text = describe('gps_navigation', {'use_mavros': 'false', 'use_auto_origin': 'false'})
+    assert '[disabled] [existing] mavros + mavros_global_rate' in text
+    assert '[selected] [existing] mavros_odom_relay' in text
+
+
+@pytest.mark.parametrize('mode', ['lidar_mapping', 'network_nav'])
+def test_lio_modes_do_not_select_legacy_localization_or_planner(mode):
+    values = resolve_options(mode, {})
+    assert values['use_mavros'] == values['use_auto_origin'] == 'false'
+    names = {c.name for c in MODES[mode].components}
+    assert not names & {'straight_planner', 'nav2_input_bridge', 'mavros_odom_relay', 'auto_set_gp_origin'}
+    assert MODES[mode].lifecycle_nodes.count('controller_server') == 1
+    with pytest.raises(RuntimeError, match='no nodes started'):
+        require_ready(mode)
+
+
+@pytest.mark.parametrize('mode,options', [
+    ('typo', {}), ('gps_navigation', {'robot_namespace': ''}),
+    ('gps_navigation', {'robot_namespace': 'robot name'}),
+    ('gps_navigation', {'use_mid360': 'typo'}),
+    ('lidar_mapping', {'use_mavros': 'true'}),
+    ('network_nav', {'use_auto_origin': 'true'}),
+    ('network_nav', {'localization_source': 'mavros'}),
+    ('lidar_mapping', {'inspection_search_mode': 'true'}),
+])
+def test_invalid_combinations_are_rejected(mode, options):
+    with pytest.raises(ValueError):
+        resolve_options(mode, options)
+
+
+def load_entry():
+    spec = importlib.util.spec_from_file_location('real_modes_entry', ROOT/'src/robot_launch/launch/real.launch.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def context_for(mode, preview=False):
+    from launch import LaunchContext
+    context = LaunchContext()
+    context.launch_configurations.update(
+        nav_mode=mode, describe_mode=str(preview).lower(),
+        **{key: 'auto' for key in load_entry().MODE_ARGUMENTS},
+    )
+    context.launch_configurations['robot_namespace'] = 'robot_2'
+    return context
+
+
+@pytest.mark.parametrize('mode', ['lidar_mapping', 'network_nav'])
+def test_unfinished_modes_fail_before_import_or_component_creation(mode):
+    entry = load_entry()
+    context = context_for(mode)
+    with patch.object(entry.importlib, 'import_module') as factory:
+        with pytest.raises(RuntimeError, match='no nodes started'):
+            entry.bringup(context)
+        factory.assert_not_called()
+
+
+@pytest.mark.parametrize('mode', list(MODES))
+def test_preview_never_imports_component_factory(mode):
+    entry = load_entry()
+    context = context_for(mode, preview=True)
+    with patch.object(entry.importlib, 'import_module') as factory:
+        actions = entry.bringup(context)
+        factory.assert_not_called()
+    assert len(actions) == 1
+    from launch.actions import LogInfo
+    assert isinstance(actions[0], LogInfo)

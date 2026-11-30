@@ -185,8 +185,8 @@ def generate_launch_description():
     share = get_package_share_directory("robot_launch")
     return LaunchDescription([
         DeclareLaunchArgument("robot_namespace", default_value="", description="Override namespace in params_file launch_config; fallback robot_1"),
-        DeclareLaunchArgument("use_sim_time", default_value="false",
-                              description="Default: wall clock; true requires simulator /clock."),
+        DeclareLaunchArgument("use_sim_time", default_value="true",
+                              description="Simulation uses /clock; real hardware launch uses hardware time."),
         DeclareLaunchArgument("use_foxglove", default_value="false"),
         DeclareLaunchArgument("rviz", default_value="true"),
         DeclareLaunchArgument('yolo', default_value='true', description='Start YOLO detector with navigation'),

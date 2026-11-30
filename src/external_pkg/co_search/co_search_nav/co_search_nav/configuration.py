@@ -4,6 +4,49 @@ import math
 from pathlib import Path
 import yaml
 
+from .search_region import SearchRegion
+
+
+def navigation_obstacle_geometry(path, namespace):
+    """Read the active Nav2 pointcloud height rule from its selected YAML."""
+    if not path:
+        return None
+    data = yaml.safe_load(Path(path).read_text()) or {}
+    costmap = data.get('local_costmap', {}).get('local_costmap', {}).get('ros__parameters')
+    if costmap is None:
+        costmap = data.get('/'+namespace+'/local_costmap/local_costmap', {}).get('ros__parameters')
+    if not isinstance(costmap, dict):
+        raise ValueError('navigation YAML has no local_costmap.local_costmap.ros__parameters')
+    layer = costmap.get('obstacle_layer', {})
+    sources = str(layer.get('observation_sources', '')).split()
+    if len(sources) != 1:
+        raise ValueError('area search requires one Nav2 obstacle pointcloud source')
+    source = layer.get(sources[0], {})
+    if not isinstance(source, dict) or source.get('data_type', 'PointCloud2') != 'PointCloud2':
+        raise ValueError('Nav2 obstacle source must be PointCloud2')
+    def number(name, default=None):
+        value = source.get(name, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError('Nav2 obstacle source '+name+' must be finite')
+        return float(value)
+    low, high = number('min_obstacle_height'), number('max_obstacle_height')
+    if not 0 <= low < high:
+        raise ValueError('Nav2 obstacle height requires 0 <= min < max')
+    mark_range = number('obstacle_max_range', 2.5)
+    clear_range = number('raytrace_max_range', 3.0)
+    if mark_range <= 0 or clear_range <= 0:
+        raise ValueError('Nav2 pointcloud ranges must be positive')
+    ground = number('height_reference_ground_z', 0.0)
+    frame = source.get('height_reference_frame') or costmap.get('global_frame', 'map')
+    if not isinstance(frame, str) or not frame:
+        raise ValueError('Nav2 obstacle height reference frame is invalid')
+    if frame.startswith('/'):
+        frame = frame.lstrip('/')
+    elif '/' not in frame:
+        frame = namespace+'/'+frame
+    return dict(frame=frame, ground_z=ground, min_height=low, max_height=high,
+                mark_range=mark_range, clear_range=clear_range)
+
 
 def coverage_threshold(task):
     """Observed-cell fraction for successful completion; zero disables it."""
@@ -26,13 +69,25 @@ def search_timeout_coefficient(task):
     return float(value)
 
 
-def engine_parameters(task, region, map_frame, resource_dir, package_share, package_prefix, start_position=None):
+def engine_parameters(task, region: SearchRegion, map_frame, resource_dir, package_share, package_prefix,
+                      start_position=None, navigation_params_file=''):
     settings = yaml.safe_load((Path(package_share)/'config/area_search.yaml').read_text())
     base = copy.deepcopy(settings['co_search']['parameters'])
     custom = task.get('co_search', {})
     if not isinstance(custom, dict) or not isinstance(custom.get('parameters', {}), dict):
         raise ValueError('co_search.parameters must be a mapping')
     base.update(copy.deepcopy(custom.get('parameters', {})))
+    nav_obstacle = navigation_obstacle_geometry(navigation_params_file, task['robot_namespace'])
+    if nav_obstacle is not None:
+        # Nav2's selected YAML is authoritative for obstacle height marking.
+        base['adapter/cloud_height_reference_frame'] = nav_obstacle['frame']
+        base['sdf_map/ground_height'] = nav_obstacle['ground_z']
+        base['sdf_map/min_obstacle_height'] = nav_obstacle['min_height']
+        base['sdf_map/max_obstacle_height'] = nav_obstacle['max_height']
+        base['sdf_map/max_obstacle_range'] = nav_obstacle['mark_range']
+        base['sdf_map/max_ray_length'] = nav_obstacle['clear_range']
+        base['sdf_map/map_size_z'] = max(base['sdf_map/map_size_z'],
+            nav_obstacle['max_height'] + base['sdf_map/resolution'])
     cloud_filter = custom.get('cloud_filter', {})
     if not isinstance(cloud_filter, dict):
         raise ValueError('co_search.cloud_filter must be a mapping')
@@ -76,23 +131,25 @@ def engine_parameters(task, region, map_frame, resource_dir, package_share, pack
             raise ValueError('co_search.parallel_lines.'+key+' must be finite and positive')
         base['adapter/parallel_'+key] = float(value)
     ns = task['robot_namespace']
-    # Upstream map bounds are centered at zero; data are rigidly transformed to
-    # the task rectangle frame, preserving rotated rectangle semantics.
+    # The native map uses the region-local planning frame and finite storage bounds.
+    min_x, max_x, min_y, max_y = region.local_bounds
+    region_length = max_x - min_x
+    region_width = max_y - min_y
     base.update({
         'exploration/drone_id': 1, 'exploration/drone_num': 1,
         'allocate/region_rows': 1, 'allocate/region_cols': 1,
         'ppu/enable_path_planning': False, 'ppu/enable_region_allocation': False,
         'map_ros/obstacle_source': 'external', 'map_ros/frame_id': ns+'/co_search_frame',
         'map_ros/show_all_map': True, 'map_ros/global_map_pub_period_sec': 1.0,
-        'sdf_map/map_size_x': region.length+2.,
-        'sdf_map/map_size_y': region.width+2.,
-        'sdf_map/box_min_x': -region.length/2, 'sdf_map/box_max_x': region.length/2,
-        'sdf_map/box_min_y': -region.width/2, 'sdf_map/box_max_y': region.width/2,
+        'sdf_map/map_size_x': region_length+2.,
+        'sdf_map/map_size_y': region_width+2.,
+        'sdf_map/box_min_x': min_x, 'sdf_map/box_max_x': max_x,
+        'sdf_map/box_min_y': min_y, 'sdf_map/box_max_y': max_y,
         'exploration/tsp_dir': str(Path(resource_dir)/'tsp'),
         'exploration/mtsp_dir': str(Path(resource_dir)/'mtsp'),
         'exploration/lkh_binary': str(Path(package_prefix)/'lib/co_search_nav/co_search_lkh'),
-        'adapter/map_frame': map_frame, 'adapter/center_x': float(region.east),
-        'adapter/center_y': float(region.north), 'adapter/region_yaw': float(region.yaw),
+        'adapter/map_frame': map_frame, 'adapter/center_x': float(region.center_x),
+        'adapter/center_y': float(region.center_y), 'adapter/region_yaw': float(region.yaw),
         'adapter/odom_topic': '/'+ns+'/odom',
         'adapter/odom_frame': task.get('odom_frame', '{namespace}/odom').format(namespace=ns),
         'adapter/cloud_topic': task.get('topics', {}).get('cloud', 'livox/lidar'),
@@ -101,8 +158,8 @@ def engine_parameters(task, region, map_frame, resource_dir, package_share, pack
         'adapter/path_spacing_m': float(custom.get('path_spacing_m', .1)),
         'adapter/sensor_timeout_s': float(task['options']['sensor_timeout_s']),
     })
-    base['adapter/task_length_m'] = float(region.length)
-    base['adapter/task_width_m'] = float(region.width)
+    base['adapter/task_length_m'] = float(region_length)
+    base['adapter/task_width_m'] = float(region_width)
     entry = custom.get('entry', {})
     if not isinstance(entry, dict):
         raise ValueError('co_search.entry must be a mapping')
@@ -121,7 +178,7 @@ def engine_parameters(task, region, map_frame, resource_dir, package_share, pack
             raise ValueError('entry.'+key+' must be an integer in 1..32')
         base['adapter/entry_'+key] = value
     if start_position is not None:
-        sx, sy = region.local(*start_position)
+        sx, sy = region.to_local(*start_position)
         # Storage may contain the real start for the entry trajectory. The
         # native exploration box remains exactly the requested rectangle.
         for axis, value in (('x', sx), ('y', sy)):

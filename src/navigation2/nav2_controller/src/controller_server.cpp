@@ -488,6 +488,10 @@ void ControllerServer::setPlannerPath(const nav_msgs::msg::Path & path)
   if (path.poses.empty()) {
     throw nav2_core::PlannerException("Invalid path, Path is empty.");
   }
+  if (path.header.frame_id.empty()) {
+    throw nav2_core::PlannerException(
+            "Invalid path, header.frame_id is empty; refusing to pass it to the controller.");
+  }
   controllers_[current_controller_]->setPlan(path);
 
   end_pose_ = path.poses.back();

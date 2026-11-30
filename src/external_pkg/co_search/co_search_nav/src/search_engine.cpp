@@ -76,10 +76,9 @@ class SearchEngine {
   Eigen::Vector3d center_;
   double cloud_tf_lookup_timeout_;
   Eigen::Matrix3d rotation_;
-  std::string frame_, base_frame_, odom_frame_, last_cloud_error_;
+  std::string frame_, base_frame_, odom_frame_, cloud_height_frame_, last_cloud_error_;
   bool cloud_x_filter_;
   double cloud_min_x_, cloud_max_x_, cloud_voxel_size_, cloud_future_tolerance_;
-  double ground_height_, min_obstacle_height_, max_obstacle_height_;
   double cloud_time_=0, last_cloud_process_=0, timeout_, spacing_;
   std::string search_strategy_="co_search";
   double parallel_lane_spacing_=2., parallel_margin_=.8, parallel_waypoint_tolerance_=.5;
@@ -261,34 +260,28 @@ class SearchEngine {
         return;
       }
       auto world=transform(msg.header.frame_id,msg.header.stamp,cloud_tf_lookup_timeout_);
-      auto base=transformTo(base_frame_,msg.header.frame_id,msg.header.stamp,cloud_tf_lookup_timeout_);
-      pcl::PointCloud<pcl::PointXYZ> height_filtered;
-      height_filtered.reserve(points.size());
+      auto height_transform=cloud_height_frame_==frame_ ? world :
+        transformTo(cloud_height_frame_,msg.header.frame_id,msg.header.stamp,cloud_tf_lookup_timeout_);
+      // Keep every valid return for ray clearing. SDFMap applies the obstacle
+      // height band to endpoints, so out-of-band returns clear their rays only.
+      pcl::PointCloud<pcl::PointXYZ> map_points;
+      map_points.reserve(points.size());
       for(auto &p:points) {
         const Eigen::Vector3d sensor_point(p.x,p.y,p.z);
-        const Eigen::Vector3d base_point=base*sensor_point;
-        const double height_above_ground=base_point.z()-ground_height_;
-        if(height_above_ground<min_obstacle_height_ || height_above_ground>max_obstacle_height_)continue;
+        const Eigen::Vector3d height_point=height_transform*sensor_point;
         const Eigen::Vector3d local=rotation_*(world*sensor_point-center_);
         pcl::PointXYZ accepted;
         accepted.x=local.x();accepted.y=local.y();
-        // SDFMap consumes this coordinate as height above the base_link plane.
-        accepted.z=base_point.z();
-        height_filtered.push_back(accepted);
-      }
-      if(height_filtered.empty()) {
-        std::ostringstream detail;
-        detail<<"empty cloud in base_link obstacle height band ["<<min_obstacle_height_<<","<<max_obstacle_height_<<"] m";
-        setFrameError(detail.str());
-        return;
+        // Match Nav2's pointcloud height_reference_frame and ground offset.
+        accepted.z=height_point.z();
+        map_points.push_back(accepted);
       }
       const Eigen::Vector3d map_origin=rotation_*(world.translation()-center_);
-      const Eigen::Vector3d base_origin=base.translation();
-      const Eigen::Vector3d origin(map_origin.x(),map_origin.y(),base_origin.z());
+      const Eigen::Vector3d origin(map_origin.x(),map_origin.y(),height_transform.translation().z());
       {
         std::lock_guard<std::mutex> lock(cloud_queue_mutex_);
         if(pending_clouds_.size()>=512) { pending_clouds_.pop_front(); ++cloud_dropped_; }
-        pending_clouds_.push_back({std::move(height_filtered),origin,stamp});
+        pending_clouds_.push_back({std::move(map_points),origin,stamp});
       }
       cloud_receive_time_.store(stamp);
       ++cloud_received_;
@@ -618,6 +611,10 @@ public:
     if(base_frame_.empty() || base_frame_.front()=='/') {
       throw std::runtime_error("adapter/base_frame must be a nonempty TF frame without leading slash");
     }
+    cloud_height_frame_=param<std::string>("adapter/cloud_height_reference_frame",base_frame_);
+    if(cloud_height_frame_.empty() || cloud_height_frame_.front()=='/') {
+      throw std::runtime_error("adapter/cloud_height_reference_frame must be a nonempty TF frame without leading slash");
+    }
     odom_frame_=param<std::string>("adapter/odom_frame", ns=="/" ? "odom" : ns.substr(1)+"/odom");
     if(odom_frame_.empty() || odom_frame_.front()=='/') {
       throw std::runtime_error("adapter/odom_frame must be a nonempty TF frame without leading slash");
@@ -656,14 +653,8 @@ public:
     cloud_tf_lookup_timeout_=param<double>("adapter/cloud_tf_lookup_timeout_s",2.0);
     cloud_window_s_=param<double>("adapter/cloud_accumulation_window_s",1.);
     cloud_min_points_=param<int>("adapter/cloud_min_accumulated_points",10);
-    ground_height_=param<double>("sdf_map/ground_height",1.0);
-    min_obstacle_height_=param<double>("sdf_map/min_obstacle_height",.2);
-    max_obstacle_height_=param<double>("sdf_map/max_obstacle_height",.8);
     if(!std::isfinite(cloud_min_x_) || !std::isfinite(cloud_max_x_) || cloud_min_x_>=cloud_max_x_ ||
        !std::isfinite(cloud_voxel_size_) || cloud_voxel_size_<=0 ||
-       !std::isfinite(ground_height_) ||
-       !std::isfinite(min_obstacle_height_) || !std::isfinite(max_obstacle_height_) ||
-       min_obstacle_height_<0.0 || min_obstacle_height_>=max_obstacle_height_ ||
        !std::isfinite(cloud_future_tolerance_) || cloud_future_tolerance_<0 ||
        !std::isfinite(cloud_tf_lookup_timeout_) || cloud_tf_lookup_timeout_<=0 ||
        !std::isfinite(cloud_window_s_) || cloud_window_s_<=0 ||

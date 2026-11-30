@@ -23,6 +23,10 @@
 - [绕障路径滞回](PATH_HYSTERESIS.md)
 - [里程计恢复与区域搜索传感器诊断](ODOMETRY_RECOVERY.md)
 - [速度命令链路](VELOCITY_CHAIN.md)
+- [FAST-LIO 退化信息与 SportModeState 融合](../src/external_pkg/slam/LIO/FAST_LIO/README_FUSION.md)
+- [时间同步：软件时间戳 PTP](TIME_SYNC.md)
+- [数据调试脚本与记录系统（Task 8）](debug_record.md)：一条命令采集最小 SLAM 链路的 bag/CSV/meta，含启停、异常收尾与回放分析。
+- [退化检测/速度融合标定报告](FUSION_CALIBRATION.md)
 - [仿真 GPS 原点](SIMULATION_GPS_ORIGIN.md)
 
 ## 维护边界和硬件资料

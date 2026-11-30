@@ -23,11 +23,13 @@ class Handle:
 def executor():
     instance = SimpleNamespace(task={'mission_id': 'test'}, state='executing', generation=1, sequence=2,
         handles={}, pending={}, finishing=None, enabled=True, reports=[], active=[], enable=[], cleaned=False,
-        suspend_requested=False, pause_future=None, suspended_since=None, search_started=None, start_time=0.)
+        suspend_requested=False, pause_future=None, suspended_since=None, search_started=None, start_time=0.,
+        task_log=None)
     instance.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=0))
     def report(state, reason=''):
         instance.state = state; instance.reports.append((state, reason))
     instance.report = report
+    instance.record = lambda *args, **kwargs: None
     instance.active_pub = SimpleNamespace(publish=lambda msg: instance.active.append(msg.data))
     instance.enable_pub = SimpleNamespace(publish=lambda msg: instance.enable.append(msg.data))
     instance.cleanup_process = lambda: setattr(instance, 'cleaned', True)

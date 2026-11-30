@@ -16,6 +16,8 @@
 
 ## 配置与构建
 
+搜索边界几何由 `co_search_nav/search_region.py` 的 `SearchRegion` 接口提供；当前 `RectangleRegion` 保持既有有界矩形任务的坐标变换、范围掩码、地图边界和结果地图裁剪行为。任务字段校验与 GPS→ENU 转换留在 `task_geometry.py`。这次抽离只是把边界策略和任务解析分开，原生 SDF 地图仍需要有限存储边界；动态/扩展区域实现尚未加入。
+
 唯一原生算法运行配置为 `co_search_nav/config/area_search.yaml`；任务示例位于 `task_pipeline/config/examples/{gps,enu}/area_search.yaml`。用 `co_search.parameters` 的原始斜杠参数名覆盖算法参数；`plan_period_s`、`map_period_s`、`path_spacing_m` 控制适配周期和采样密度。原生障碍高度范围在该文件中配置，Nav2 costmap 的高度范围由导航 YAML 单独控制。
 
 ```bash
@@ -28,3 +30,9 @@ bash run_primitive.sh area_search
 原生构建需要 PCL、Eigen、OpenCV、NLopt 等依赖。首次构建必须使用 `--packages-up-to` 构建原生依赖；已经构建过依赖后可 `--packages-select co_search_nav`。
 
 Action 取消会先取消所有已接受/在途 FollowPath，再停止原生进程和释放导航占用；旧路径结果不能推进新任务。完整任务接口见 [任务链路](../../../docs/TASK_PIPELINE.md)，直接下发见 [ROS 示例](../../../docs/PRIMITIVE_ROS_EXAMPLES.md)。
+
+## 每次区域搜索的诊断日志
+
+每个 `AreaSearch` 目标独立保存在 `~/.ros/area_search_tasks/<机器人命名空间>/<UTC时间>_<任务ID>/`，结束后同时生成同名 `.zip`，Action 结果的 `message` 和 `area_search/status` 的 `log_archive` 会给出压缩包路径。将该 `.zip` 发给 Chat 即可。
+
+压缩包包含 `task.json`（任务参数）、`parameters.yaml`（实际原生引擎参数）、`events.jsonl`（状态、TF、仿真真值姿态与里程计、FAST-LIO 与导航 ROS 诊断、路径和 FollowPath 反馈）、`imu.csv`（任务期间全部 200 Hz IMU 原始样本及仿真姿态重力补偿结果）、`engine.log`（原生搜索输出）和 `summary.json`（终态与指标）。目标被拒绝和执行器正常退出时也会归档。可通过执行器参数 `diagnostic_log_dir` 修改保存目录；仿真重力默认 9.8 m/s²，可用 `diagnostic_gravity_mps2` 调整。

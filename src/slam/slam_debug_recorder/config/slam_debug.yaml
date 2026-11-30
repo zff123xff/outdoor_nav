@@ -1,0 +1,20 @@
+/**:
+  ros__parameters:
+    # Relative topic names are resolved under `namespace`; absolute names are
+    # used as-is. /lf/sportmodestate is the Go2 firmware DDS topic in this
+    # workspace (Task 2 fuses it; Task 8 only records it).
+    namespace: robot_1
+    degeneracy_topic: lio_degeneracy
+    odom_topic: Odometry
+    debug_topic: lio_debug_info
+    sport_topic: /lf/sportmodestate
+
+    # Split degeneracy.csv into degeneracy.0001.csv, ... past this size.
+    csv_max_mb: 200
+    flush_each_row: true
+
+    # time_sync.csv: mark a timeout when SportModeState is older than this.
+    sport_timeout_s: 0.3
+    # Suppress raw SportModeState rows while /lio_debug_info is fresh, because
+    # the debug frame already carries the same timing fields.
+    debug_suppress_sport_s: 2.0

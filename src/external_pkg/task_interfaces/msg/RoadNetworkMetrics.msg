@@ -1,0 +1,6 @@
+float64 route_remaining_m
+float64 traveled_distance_m
+int64 current_edge_id
+geometry_msgs/PoseStamped reached_pose
+geometry_msgs/PoseStamped resolved_goal
+float64 snap_distance_m

@@ -94,7 +94,6 @@ void RegulatedPurePursuitController::configure(
     node, plugin_name_ + ".block_inscribed_cost", rclcpp::ParameterValue(true));
   node->get_parameter(plugin_name_ + ".block_inscribed_cost", block_inscribed_cost_);
   planner_->block_inscribed_cost_ = block_inscribed_cost_;
-  path_hysteresis_.block_inscribed_cost = block_inscribed_cost_;
   declare_parameter_if_not_declared(
     node, plugin_name_ + ".local_path_smoothing_iterations", rclcpp::ParameterValue(2));
   node->get_parameter(
@@ -569,7 +568,7 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
   }
 
   if (log_path_trace_) {
-    const auto & trace = path_hysteresis_.decision().projection;
+    const auto & decision = path_hysteresis_.decision();
     const double pose_yaw = tf2::getYaw(pose.pose.orientation);
     const double carrot_global_x = pose.pose.position.x +
       std::cos(pose_yaw) * carrot_pose.pose.position.x -
@@ -578,49 +577,20 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
       std::sin(pose_yaw) * carrot_pose.pose.position.x +
       std::cos(pose_yaw) * carrot_pose.pose.position.y;
     RCLCPP_INFO(logger_,
-      "[RPP_TRACE] cycle=%llu plan=%llu retained_id=%llu selected_id=%llu candidate_id=%llu "
-      "lineage=%llu "
-      "rev_in=%llu rev_out=%llu source=%s candidate_source=%s "
-      "proj_valid=%d seg=%zu t=%.3f err=%.3f s_local=%.3f s_base=%.3f s_absolute=%.3f "
-      "lineage_valid=%d output_lineage_valid=%d connection_valid=%d "
-      "points_in=%zu points_out=%zu guide_points=%zu selected_points=%zu "
-      "pose_frame=%s pose_stamp=%d.%09u robot=(%.6f,%.6f,%.6f) "
-      "match_frame=%s match_stamp=%d.%09u match_robot=(%.6f,%.6f,%.6f) "
-      "project=(%.3f,%.3f) yaw_seg=%.3f yaw_robot=%.3f connection_yaw_error=%.3f "
-      "input_first=(%.6f,%.6f) input_second=(%.6f,%.6f) "
-      "output_first=(%.6f,%.6f) output_second=(%.6f,%.6f) "
-      "output_third=(%.6f,%.6f) connection_length=%.6f connection_yaw=%.6f "
-      "carrot_global=(%.6f,%.6f) "
-      "carrot=(%.3f,%.3f) carrot_angle=%.3f mode=%s rotation_direction=%.1f "
-      "vx=%.3f wz=%.3f reason=%s",
-      static_cast<unsigned long long>(cycle_seq_), static_cast<unsigned long long>(plan_seq_),
-      static_cast<unsigned long long>(trace.path_id),
-      static_cast<unsigned long long>(path_hysteresis_.currentId()),
-      static_cast<unsigned long long>(path_hysteresis_.decision().candidate_id),
-      static_cast<unsigned long long>(trace.lineage_id),
-      static_cast<unsigned long long>(trace.input_geometry_rev),
-      static_cast<unsigned long long>(trace.output_geometry_rev),
-      trace.selected_source.c_str(), candidate_source_.c_str(), trace.valid, trace.segment_idx,
-      trace.project_t, trace.project_error, trace.local_s, trace.base_s,
-      trace.lineage_valid ? trace.base_s + trace.local_s :
-      std::numeric_limits<double>::quiet_NaN(),
-      trace.lineage_valid, trace.output_lineage_valid, trace.connection_valid,
-      trace.input_points, trace.output_points,
-      trace.guide_output_points, trace.final_selected_points,
-      pose.header.frame_id.c_str(), pose.header.stamp.sec, pose.header.stamp.nanosec,
-      pose.pose.position.x, pose.pose.position.y, pose_yaw,
-      trace.robot_frame.c_str(), trace.robot_stamp_sec, trace.robot_stamp_nanosec,
-      trace.robot_x, trace.robot_y, trace.robot_yaw,
-      trace.projected_x, trace.projected_y, trace.segment_yaw, trace.robot_yaw,
-      trace.connection_yaw_error,
-      trace.input_first_x, trace.input_first_y, trace.input_second_x, trace.input_second_y,
-      trace.output_first_x, trace.output_first_y, trace.output_second_x, trace.output_second_y,
-      trace.output_third_x, trace.output_third_y,
-      trace.connection_length, trace.connection_yaw,
-      carrot_global_x, carrot_global_y,
-      carrot_pose.pose.position.x, carrot_pose.pose.position.y,
-      path_heading_error, heading_mode, rotation_direction_, linear_vel, angular_vel,
-      path_hysteresis_.decision().reason.c_str());
+      "[RPP_TRACE] cycle=%llu plan=%llu path_frame=%s pose_frame=%s "
+      "robot=(%.3f,%.3f,%.3f) carrot_global=(%.3f,%.3f) "
+      "carrot=(%.3f,%.3f) mode=%s vx=%.3f wz=%.3f "
+      "retained_id=%llu candidate_id=%llu current_cost=%.3f candidate_cost=%.3f "
+      "current_valid=%d candidate_valid=%d reason=%s",
+      static_cast<unsigned long long>(cycle_seq_),
+      static_cast<unsigned long long>(plan_seq_), global_plan_.header.frame_id.c_str(),
+      pose.header.frame_id.c_str(), pose.pose.position.x, pose.pose.position.y, pose_yaw,
+      carrot_global_x, carrot_global_y, carrot_pose.pose.position.x,
+      carrot_pose.pose.position.y, heading_mode, linear_vel, angular_vel,
+      static_cast<unsigned long long>(decision.current_id),
+      static_cast<unsigned long long>(decision.candidate_id), decision.current_cost,
+      decision.candidate_cost, decision.current_valid, decision.candidate_valid,
+      decision.reason.c_str());
   }
 
   if (last_heading_mode_ != heading_mode) {
@@ -1074,6 +1044,13 @@ void RegulatedPurePursuitController::applyConstraints(
 
 void RegulatedPurePursuitController::setPlan(const nav_msgs::msg::Path & path)
 {
+  if (path.header.frame_id.empty()) {
+    throw nav2_core::PlannerException(
+            "RPP received a path with empty header.frame_id.");
+  }
+  if (path.poses.empty()) {
+    throw nav2_core::PlannerException("RPP received a path with no poses.");
+  }
   ++plan_seq_;
   ++global_geometry_rev_;
   global_base_s_ = 0.0;
@@ -1216,6 +1193,12 @@ bool RegulatedPurePursuitController::transformPose(
   const geometry_msgs::msg::PoseStamped & in_pose,
   geometry_msgs::msg::PoseStamped & out_pose) const
 {
+  if (frame.empty() || in_pose.header.frame_id.empty()) {
+    RCLCPP_ERROR(
+      logger_, "Refusing TF transform with empty frame: target='%s' source='%s'",
+      frame.c_str(), in_pose.header.frame_id.c_str());
+    return false;
+  }
   if (in_pose.header.frame_id == frame) {
     out_pose = in_pose;
     return true;
@@ -1401,7 +1384,7 @@ nav_msgs::msg::Path RegulatedPurePursuitController::selectLocalPath(
     planner_->w_euc_cost_, planner_->w_traversal_cost_,
     [this](double x, double y, double heading) {
       return isRetainedPathPoseSafe(x, y, heading);
-    }, cycle_seq_);
+    });
   const auto & choice = path_hysteresis_.decision();
   if (log_path_switch_) {
     // Both switches and repeated holds are throttled; normal operation logs nothing.
@@ -1644,7 +1627,6 @@ RegulatedPurePursuitController::dynamicParametersCallback(
     } else if (name == plugin_name_ + ".block_inscribed_cost") {
       block_inscribed_cost_ = parameter.as_bool();
       planner_->block_inscribed_cost_ = block_inscribed_cost_;
-      path_hysteresis_.block_inscribed_cost = block_inscribed_cost_;
       path_hysteresis_.reset();
     }
 

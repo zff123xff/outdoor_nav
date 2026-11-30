@@ -168,6 +168,13 @@ Costmap2DROS::on_configure(const rclcpp_lifecycle::State & /*state*/)
   RCLCPP_INFO(get_logger(), "Configuring");
   getParameters();
 
+  if (global_frame_.empty() || robot_base_frame_.empty()) {
+    RCLCPP_ERROR(
+      get_logger(), "Invalid costmap frames: global_frame='%s', robot_base_frame='%s'",
+      global_frame_.c_str(), robot_base_frame_.c_str());
+    return nav2_util::CallbackReturn::FAILURE;
+  }
+
   callback_group_ = create_callback_group(
     rclcpp::CallbackGroupType::MutuallyExclusive, false);
 

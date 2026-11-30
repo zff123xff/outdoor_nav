@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import pytest
 import yaml
-from co_search_nav.configuration import engine_parameters, native_remappings
+from co_search_nav.configuration import engine_parameters, native_remappings, navigation_obstacle_geometry
 from co_search_nav.task_geometry import validate_task, rectangle_for_task
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -101,6 +101,35 @@ def test_search_uses_height_band_from_its_single_runtime_configuration(tmp_path)
                                'robot_1/map', tmp_path, SHARE, '/install')
     assert params['sdf_map/min_obstacle_height'] == source['sdf_map/min_obstacle_height']
     assert params['sdf_map/max_obstacle_height'] == source['sdf_map/max_obstacle_height']
+
+
+def test_search_uses_selected_nav2_pointcloud_height_rule(tmp_path):
+    nav_file = ROOT.parents[1]/'robot_launch/config/go2w_nav2.yaml'
+    rule = navigation_obstacle_geometry(nav_file, 'robot_1')
+    assert rule == dict(frame='robot_1/base_link', ground_z=-.31,
+                        min_height=.8, max_height=3., mark_range=40., clear_range=40.)
+    value = task()
+    params = engine_parameters(value, rectangle_for_task(value, None), 'robot_1/map',
+                               tmp_path, SHARE, '/install', navigation_params_file=nav_file)
+    assert params['adapter/cloud_height_reference_frame'] == rule['frame']
+    assert params['sdf_map/ground_height'] == rule['ground_z']
+    assert params['sdf_map/min_obstacle_height'] == rule['min_height']
+    assert params['sdf_map/max_obstacle_height'] == rule['max_height']
+    assert params['sdf_map/max_obstacle_range'] == rule['mark_range']
+    assert params['sdf_map/max_ray_length'] == rule['clear_range']
+    assert params['sdf_map/map_size_z'] >= 3.2
+
+
+def test_global_height_reference_follows_nav2_default(tmp_path):
+    nav_file = tmp_path/'nav.yaml'
+    nav_file.write_text(yaml.safe_dump({'local_costmap': {'local_costmap': {
+        'ros__parameters': {'global_frame': 'map', 'obstacle_layer': {
+            'observation_sources': 'pointcloud', 'pointcloud': {
+                'data_type': 'PointCloud2', 'min_obstacle_height': .4,
+                'max_obstacle_height': 1.0}}}}}}))
+    assert navigation_obstacle_geometry(nav_file, 'robot_1') == dict(
+        frame='robot_1/map', ground_z=0., min_height=.4, max_height=1.,
+        mark_range=2.5, clear_range=3.)
 
 
 @pytest.mark.parametrize('low,high', [(.8, .4), (.4, .4), (-.1, .8), (float('nan'), .8)])

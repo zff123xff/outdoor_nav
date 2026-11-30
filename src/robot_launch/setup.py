@@ -35,6 +35,8 @@ setup(
             "simulation_origin_receiver = robot_launch.simulation_origin_receiver:main",
             "lifecycle_service_relay = robot_launch.lifecycle_service_relay:main",
             "lifecycle_startup_watchdog = robot_launch.lifecycle_startup_watchdog:main",
+            "map_to_odom_tf_adapter = robot_launch.map_to_odom_tf:main",
+            "cloud_to_scan = robot_launch.cloud_to_scan:main",
         ],
     },
 )

@@ -25,6 +25,77 @@ bash launch_real.sh robot_namespace:=robot_1
 
 开启 MQTT：增加 `mqtt:=true address:=tcp://<broker>:1883`；需要认证时传 `mqtt_username`、`mqtt_passwd`，无内置账号密码。消息是与 ROS Task 字段同构的 GPS JSON。状态回传 `robots/<namespace>/taskstatus`，任务事件回传 `robots/<namespace>/task_feedback`。
 
+## 三种导航工作模式
+
+系统按定位和地图来源提供三种 `nav_mode`。GPS 模式面向室外 GPS 导航；两种 LiDAR 模式均可用于室内或室外，不按场景拆分。
+
+| 模式 | 定位与地图 | 任务到速度的主链路 |
+|---|---|---|
+| `gps_navigation` | PX4/MAVROS GPS 里程计 | GPS/点目标 → `straight_planner` → `controller_server` |
+| `lidar_mapping` | MID360 点云 + IMU → FAST-LIO 里程计；lio_backend 新建地图或在旧 PCD 上增量更新 | ENU 矩形区域 → `SearchRegion` → co-search → `FollowPath` → `controller_server` |
+| `network_nav` | PCD 定位使用 FAST-LIO + lio_backend/NDT；2D 栅格定位使用 FAST-LIO 里程计 + 点云转 LaserScan + map_server/AMCL | 目标点 → `net_navigator` → 路网规划器 → `FollowPath` → `controller_server` |
+
+所有模式共用速度输出链：`controller_server → navigation_velocity_gate → twist_mux → Go2-W 驱动`。`network_nav` 不启动 `straight_planner`。同一时刻只运行一个导航模式。
+
+### 推荐真机启动流程
+
+`launch_real.sh` 默认只启动 Go2-W 和 MID360 硬件驱动。随后在同一 ROS domain 和命名空间启动 map_editor；在三个标签页选择模式、填写地图或任务参数，再启动导航或直接下发任务。停止导航会关闭编辑器启动的导航组件，硬件进程保持运行。
+
+```bash
+# 终端 1：只启动真机硬件驱动
+bash launch_real.sh robot_namespace:=robot_1
+
+# 终端 2：启动前端，source ROS 与本工作区
+source "${CODEX_HOME:-$HOME/.codex}/ros/setup.bash"
+source install/local_setup.bash
+ros2 launch map_editor map_editor.launch.py robot_namespace:=robot_1
+```
+
+### 各模式的运行流程
+
+**GPS 导航**：启动 MAVROS/PX4 数据链、GPS 原点处理、`nav2_input_bridge`、`straight_planner` 和共用控制器。前端可下发地图系目标或 GPS 目标；GPS 目标先转换到导航地图系，再由 straight planner 生成路径交给 `controller_server`。现有点目标、巡逻、多点和区域搜索基元继续使用 GPS 导航链。
+
+**LiDAR 建图与区域搜索**：启动 FAST-LIO 和 lio_backend。留空 `map_path` 时新建地图；提供旧 PCD 时需先输入该地图坐标系下的 `initialpose`，待后端配准后再增量更新。FAST-LIO 输出 `Odometry`，`nav2_input_bridge` 建立 `odom → base_link`，map-to-odom adapter 接入地图校正；SLAM 同时发布实时 2D 栅格。前端的矩形区域以 ENU/map 坐标提交，经 `SearchRegion` 转成 co-search 搜索区域，生成的 `FollowPath` 由共用控制器执行。建图结束后通过“保存建图成果”调用 `/robot_1/optimize_and_save_map`，保存新版本地图，不覆盖输入旧图。
+
+**路网导航**：地图目录必须含 `net.yaml`，并包含以下定位地图之一：PCD（`optimized_map.pcd` 或 `map.pcd`），或 2D 栅格（`map.yaml` 及其图像）。PCD 模式需在地图系提供初始位姿，FAST-LIO + NDT 配准发布 `map → odom` 校正；栅格模式由 map_server 和 AMCL 定位，使用 2D 初始位姿。前端目标交给 `net_navigator`，由路网规划器生成路径，再按段交给共用 `controller_server`。`net.yaml` 路网坐标必须与定位地图坐标一致。
+
+### 命令行直接启动
+
+需要绕过前端时，`--full-stack` 会同时启动所选导航组件和真机驱动，不要与独立硬件启动重复运行。
+
+```bash
+# GPS 导航
+bash launch_real.sh --full-stack nav_mode:=gps_navigation robot_namespace:=robot_1
+
+# 新建 LiDAR 地图，并设置输出目录
+bash launch_real.sh --full-stack nav_mode:=lidar_mapping robot_namespace:=robot_1 \
+  map_output_dir:=/data/maps/sessions
+
+# 基于旧图增量更新，输出仍写入新的地图版本目录
+bash launch_real.sh --full-stack nav_mode:=lidar_mapping robot_namespace:=robot_1 \
+  map_path:=/data/maps/site_a/optimized_map.pcd map_output_dir:=/data/maps/sessions
+
+# 路网导航；map_source 可用 auto、pcd 或 grid
+bash launch_real.sh --full-stack nav_mode:=network_nav robot_namespace:=robot_1 \
+  map_directory:=/data/maps/site_a map_source:=pcd
+```
+
+### 仿真运行
+
+先启动 `outdoor_nav_sim` 中的传感器/执行器仿真，再用它的 ROS 环境启动 map_editor，并设置 `simulation_mode:=true` 和仿真 `nav.yaml`。不要再额外启动第二套导航栈。
+
+```bash
+source /home/nhy/Go2-w_nav/outdoor_nav_sim/ros_env.sh
+source /home/nhy/outdoor_nav_1111/install/local_setup.bash
+ros2 launch map_editor map_editor.launch.py robot_namespace:=robot_1 \
+  simulation_mode:=true \
+  navigation_params_file:=/home/nhy/Go2-w_nav/outdoor_nav_sim/simulation/config/nav.yaml
+```
+
+仿真传感器输入已完成 FAST-LIO 所需的雷达/IMU 时间戳对齐及 MID360 点云字段适配。启动 `lidar_mapping` 或 PCD 路网定位后，可检查 `/<ns>/Odometry` 和 `map → odom → base_link` TF 链确认定位输出正常。GPS 仿真导航链不依赖 FAST-LIO。
+
+三种模式的组件详情、TF 所有权、地图保存规则和当前验证边界见[三种工作模式与 SLAM 能力](docs/REAL_NAV_MODES_CURRENT.md)。map_editor 前端使用说明见 [map_editor README](src/external_pkg/map_editor/README.md)。
+
 ## 四类任务示例
 
 ```bash

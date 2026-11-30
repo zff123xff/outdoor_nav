@@ -1,8 +1,9 @@
-"""Area-search executor configuration validation and rectangle geometry."""
-from dataclasses import dataclass
+"""Area-search task validation and conversion into a SearchRegion."""
 import json
 import math
 import re
+
+from .search_region import RectangleRegion, SearchRegion
 
 
 def number(value, name, minimum=None):
@@ -70,47 +71,22 @@ def gps_to_enu(lat, lon, alt, origin):
             alt - origin[2])
 
 
-@dataclass(frozen=True)
-class Rectangle:
-    east: float
-    north: float
-    length: float
-    width: float
-    yaw: float = 0.0
-
-    def world(self, x, y):
-        c, s = math.cos(self.yaw), math.sin(self.yaw)
-        return self.east + c*x - s*y, self.north + s*x + c*y
-
-    def local(self, x, y):
-        c, s = math.cos(self.yaw), math.sin(self.yaw)
-        dx, dy = x-self.east, y-self.north
-        return c*dx+s*dy, -s*dx+c*dy
-
-    def contains(self, x, y, margin=0):
-        u, v = self.local(x, y)
-        return abs(u) <= self.length/2-margin and abs(v) <= self.width/2-margin
-
-    def closest_point(self, x, y, margin=0.0):
-        """Orthogonal projection, including rotated edges and corners."""
-        u, v = self.local(x, y)
-        half_x = max(0.0, self.length/2-margin)
-        half_y = max(0.0, self.width/2-margin)
-        return self.world(max(-half_x, min(half_x, u)),
-                          max(-half_y, min(half_y, v)))
-
-    def corners(self):
-        return [self.world(x, y) for x, y in [(-self.length/2, -self.width/2),
-                (self.length/2, -self.width/2), (self.length/2, self.width/2), (-self.length/2, self.width/2)]]
+# Backward-compatible import; geometry now lives behind SearchRegion.
+Rectangle = RectangleRegion
 
 
-def rectangle_for_task(task, origin):
+def region_for_task(task, origin) -> SearchRegion:
     if task['coordinate_mode'] == 'gps':
         p = task['center_gps']
         x, y, _ = gps_to_enu(p['latitude'], p['longitude'], p.get('altitude', origin[2]), origin)
     else:
         x, y = task['center_enu']['east'], task['center_enu']['north']
     r = task['rectangle']
-    return Rectangle(x, y, r['length_m'], r['width_m'], math.radians(r['yaw_deg']))
+    return RectangleRegion(x, y, r['length_m'], r['width_m'], math.radians(r['yaw_deg']))
+
+
+def rectangle_for_task(task, origin):
+    """Compatibility wrapper; new callers should use region_for_task."""
+    return region_for_task(task, origin)
 
 

@@ -38,7 +38,7 @@ def bringup(context):
     namespace = LaunchConfiguration('robot_namespace').perform(context).strip('/')
     source = os.path.join(get_package_share_directory('robot_launch'), 'rviz', 'go2_sim.rviz')
     return [Node(package='robot_launch', executable='visualization_tf', namespace=namespace,
-                 parameters=[{'use_sim_time': False}],
+                 parameters=[{'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)}],
                  condition=IfCondition(LaunchConfiguration('rviz')), output='screen'),
             Node(package='rviz2', executable='rviz2',
                  arguments=['-d', namespaced_rviz_config(source, namespace)],

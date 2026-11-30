@@ -1,0 +1,5 @@
+string request_id
+string kind
+---
+bool accepted
+string reason

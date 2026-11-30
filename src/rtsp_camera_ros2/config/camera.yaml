@@ -1,0 +1,10 @@
+rtsp_camera_node:
+  ros__parameters:
+    rtsp_url: "rtsp://192.168.55.100:8554/camera"
+    codec: "auto"
+    frame_id: "robot_1/front_camera_optical_frame"
+    image_topic: "front_camera/image_raw"
+    latency_ms: 100
+    frame_timeout_ms: 3000
+    reconnect_interval_ms: 2000
+    enable_fps_log: true

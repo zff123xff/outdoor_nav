@@ -1,0 +1,88 @@
+# Task 8 debug recording configuration (scripts/debug_record.sh).
+#
+# Paths may be absolute, start with ~, or be relative to the workspace root.
+# {ws} and {ns} are expanded by the script in path / topic fields.
+#
+# This file is snapshotted into every session (meta/config_snapshot.yaml)
+# together with the FAST-LIO YAML actually loaded.
+
+# Default value for README.txt `purpose`. --purpose overrides it.
+debug_purpose: ""
+
+data_root: ~/slam_debug_data
+min_free_gb: 10
+csv_max_mb: 200
+
+# ROS namespace of the SLAM chain. Topics in bag_topics use {ns}.
+namespace: robot_1
+
+# Software-timestamp PTP master on the Orin NX (no PHC on enP8p1s0).
+ptp_interface: enP8p1s0
+ptp_service: ptp4l-master.service
+ethtool_reference: docs/time_sync_env.txt
+
+# Empty lio_config = auto: install/fast_lio/.../mid360.yaml, else the source
+# tree copy. debug_record.sh passes this exact file to the launch.
+lio_config: ""
+
+# Degeneracy/ZUPT/SportModeState parameters loaded after lio_config. Empty =
+# auto: install/fast_lio/.../fusion.yaml, else the source tree copy. Use
+# fusion_test.yaml to exercise ZUPT/sport_vel gating on a bench run.
+fusion_config: ""
+
+# Optional nav YAML. Only used to read lidar_mount for the base_link ->
+# livox_frame static TF; leave empty to use the launch defaults.
+params_file: ""
+
+# Empty mid360_config = auto (install or source copy of MID360_config.json).
+mid360_config: ""
+
+# The Go2 firmware publishes SportModeState as /lf/sportmodestate through DDS
+# (see src/driver/go2w_driver). Change this if the topic is remapped.
+sportmodestate_topic: /lf/sportmodestate
+
+use_mid360: true
+# Optional RViz real-time pose view. false by default; --rviz overrides.
+rviz: false
+# Empty = auto: install/slam_debug_recorder/.../rviz/pose_debug.rviz.
+rviz_config: ""
+
+# Optional extra debug nodes. Defaults keep the Task 8 minimal boundary.
+# with_driver: go2w_driver, needed to command robot motion (cmd_vel).
+# with_foxglove: foxglove_bridge for browser-based 3D viewing (headless Orin).
+# start_ptp: try `sudo -n systemctl start <ptp_service>` when PTP is missing.
+# use_nx_env: source deploy/nx/env.sh (CycloneDDS, unitree_go, install_nx).
+with_driver: false
+with_foxglove: false
+foxglove_port: 8765
+start_ptp: false
+use_nx_env: false
+
+# Wait for the SLAM topics before declaring the session broken.
+readiness_timeout_s: 20
+# Grace period for rosbag flush on stop.
+stop_timeout_s: 30
+# Node liveness check period.
+watchdog_interval_s: 10
+
+fast_lio_repo: src/external_pkg/slam/LIO/FAST_LIO
+
+# Full raw bag. It is fine if an optional topic (e.g. lio_debug_info) does not
+# exist yet; rosbag2 simply records nothing for it.
+bag_topics:
+  - "/{ns}/livox/lidar"
+  - "/{ns}/livox/imu"
+  - "/{ns}/Odometry"
+  - "/{ns}/cloud_registered"
+  - "/{ns}/path"
+  - "/tf"
+  - "/tf_static"
+  - "{sport_topic}"
+  - "/{ns}/lio_degeneracy"
+  - "/{ns}/lio_debug_info"
+
+# If these never appear after start, the session is stopped instead of
+# recording invalid data.
+required_topics:
+  - "/{ns}/Odometry"
+  - "/{ns}/lio_degeneracy"

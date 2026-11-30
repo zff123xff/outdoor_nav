@@ -1,0 +1,20 @@
+[Unit]
+Description=linuxptp software-timestamp PTP master on enP8p1s0 (Orin NX)
+Documentation=file:///home/nhy/outdoor_nav_1111/docs/TIME_SYNC.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# enP8p1s0 has no PTP hardware clock (ethtool -T: "PTP Hardware Clock: none").
+# -S selects software timestamping; -H would be invalid on this NIC.
+# Expected accuracy ~0.3-2 ms; this project does not claim sub-millisecond PTP.
+ExecStart=/usr/sbin/ptp4l -i enP8p1s0 -S -m -l 6
+Restart=on-failure
+RestartSec=5
+# ptp4l needs CAP_NET_RAW (and CAP_SYS_TIME when it adjusts the clock).
+AmbientCapabilities=CAP_NET_RAW CAP_SYS_TIME
+CapabilityBoundingSet=CAP_NET_RAW CAP_SYS_TIME
+
+[Install]
+WantedBy=multi-user.target
