@@ -224,6 +224,9 @@ class SlamDebugRecorder(Node):
                 float(msg.innov_norm), int(msg.gate_result),
                 at(cov, 0), at(cov, 4), at(cov, 8),
                 gating_source(msg.gate_result, msg.skip_reason),
+                at(msg.w_lidar, 0), at(msg.w_lidar, 1), at(msg.w_lidar, 2),
+                at(msg.w_sport, 0), at(msg.w_sport, 1), at(msg.w_sport, 2),
+                float(msg.c_pvel),
             ])
 
             self._write('zupt', [

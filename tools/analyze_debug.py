@@ -173,6 +173,12 @@ def analyze_gating(rows):
     result['innov_norm'] = distribution(values(rows, 'innov_norm'))
     result['cov_used_xx'] = distribution(values(rows, 'cov_used_xx'))
     result['p_vel_x'] = distribution(values(rows, 'p_vel_x'))
+    result['c_pvel'] = distribution(values(rows, 'c_pvel'))
+    for index in range(3):
+        result['w_lidar_%d' % index] = distribution(
+            values(rows, 'w_lidar_%d' % index))
+        result['w_sport_%d' % index] = distribution(
+            values(rows, 'w_sport_%d' % index))
 
     # Proxy for velocity-observation drift when both velocities exist on the
     # same gating row: |sport_vel_b - lio_vel_b|.
@@ -308,6 +314,10 @@ def print_report(report):
     print('  rows=%d' % gating.get('rows', 0))
     print('  source: %s' % gating.get('source_counts', {}))
     _print_distribution('innov_norm [m/s]', gating.get('innov_norm'))
+    _print_distribution('c_pvel', gating.get('c_pvel'))
+    for index in range(3):
+        _print_distribution('w_lidar_%d' % index, gating.get('w_lidar_%d' % index))
+        _print_distribution('w_sport_%d' % index, gating.get('w_sport_%d' % index))
     _print_distribution('|sport_vel - lio_vel| [m/s]',
                         gating.get('velocity_observation_error'))
     print()

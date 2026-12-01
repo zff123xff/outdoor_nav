@@ -36,6 +36,10 @@ GATING_HEADER = [
     'innov_norm', 'gate_result',
     'cov_used_xx', 'cov_used_yy', 'cov_used_zz',
     'source',
+    # v1.2 continuous geometric-spectrum weights (appended at the end).
+    'w_lidar_0', 'w_lidar_1', 'w_lidar_2',
+    'w_sport_0', 'w_sport_1', 'w_sport_2',
+    'c_pvel',
 ]
 
 ODOM_HEADER = [

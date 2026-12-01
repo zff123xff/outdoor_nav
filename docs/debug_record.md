@@ -283,10 +283,10 @@ analyze: /usr/bin/python3 "/home/.../tools/analyze_debug.py" "/home/.../csv"
 
 | 文件 | 行来源 | 字段 |
 |---|---|---|
-| `degeneracy.csv` | `/lio_degeneracy` | `stamp,valid,effective_points,residual_mean,lambda0_n,lambda1_n,lambda2_n,lambda_ratio,weak_dir_body_x,weak_dir_body_y,weak_dir_body_z,ground_dominant,level,confidence` |
+| `degeneracy.csv` | `/lio_degeneracy` | `stamp,valid,effective_points,residual_mean,lambda0_n,lambda1_n,lambda2_n,lambda_ratio,weak_dir_body_x,weak_dir_body_y,weak_dir_body_z,ground_dominant,level,confidence`（`level` **仅诊断**，不参与融合） |
 | `time_sync.csv` | SportModeState（原始）或 `/lio_debug_info`（查询字段） | `stamp,sport_header_stamp,sport_received_stamp,header_minus_received,query_time,query_diff,timeout,ptp_offset` |
 | `zupt.csv` | `/lio_debug_info` | `stamp,zupt_active,v_body_norm,yaw_speed,gyro_var`（`gyro_var` 当前无消息字段来源，写空） |
-| `gating.csv` | `/lio_debug_info` | `stamp,p_vel_x,p_vel_y,p_vel_z,sport_vel_b_x,sport_vel_b_y,sport_vel_b_z,lio_vel_b_x,lio_vel_b_y,lio_vel_b_z,innov_norm,gate_result,cov_used_xx,cov_used_yy,cov_used_zz,source` |
+| `gating.csv` | `/lio_debug_info` | `stamp,p_vel_x,p_vel_y,p_vel_z,sport_vel_b_x,sport_vel_b_y,sport_vel_b_z,lio_vel_b_x,lio_vel_b_y,lio_vel_b_z,innov_norm,gate_result,cov_used_xx,cov_used_yy,cov_used_zz,source,w_lidar_0,w_lidar_1,w_lidar_2,w_sport_0,w_sport_1,w_sport_2,c_pvel` |
 | `odom.csv` | `/Odometry` | `stamp,pos_x,pos_y,pos_z,vel_x,vel_y,vel_z,p_vel_xx,p_vel_yy,p_vel_zz`（`p_vel_*` 取 twist 协方差对角） |
 
 约定：
@@ -302,6 +302,8 @@ analyze: /usr/bin/python3 "/home/.../tools/analyze_debug.py" "/home/.../csv"
   `none / zupt / sport_vel / nonholo / skip_timeout / skip_innov /
   skip_no_degen / skip_invalid_state`。任务书列出的 `skip_invalid_state` 是
   `skip_reason=4` 的扩展值，便于发现“融合状态无效”。
+- `w_lidar_k` / `w_sport_k` 是 v1.2 连续几何谱映射的输出（k 对应
+  `/lio_degeneracy` 升序特征方向）；`c_pvel` 是 P_vel 标量置信度。
 - 行缓冲：每条消息 `flush`；崩溃/断电最多丢最后几行。
 - 切分：单文件超过 `csv_max_mb`（默认 200 MB）后写 `degeneracy.0001.csv` 等；
   `analyze_debug.py` 会按序号合并。
@@ -320,6 +322,10 @@ FAST-LIO 在 `publish_debug_info=true` 时按激光帧发布（默认 false，
 # scripts/debug_record.yaml
 fusion_config: "{ws}/install/fast_lio/share/fast_lio/config/fusion_test.yaml"
 ```
+
+`/lio_debug_info` 同时携带 `w_lidar[3]`、`w_sport[3]`、`c_pvel`，对应
+`gating.csv` 末尾三组列。`level`、`degen_cond_thresh`、`K_enter/K_exit` 只用于
+诊断/日志，不参与融合权重。
 
 注意：`zupt.enable` / `sport_vel.enable` / `nonholo.enable` 当前默认关闭。
 三者都关闭时，`/lio_debug_info` 仍会发布，但 `gate_result=0`、
@@ -384,8 +390,8 @@ fusion_config: "{ws}/install/fast_lio/share/fast_lio/config/fusion_test.yaml"
 - **time_sync**：`|header-received|` 与 `query_diff` 分位数（ms）、timeout 比例、
   带 SportModeState 的行数；
 - **zupt**：触发比例、`v_body_norm` 分位数；
-- **gating**：`source` 计数、`innov_norm` 分位数、`|sport_vel-lio_vel|`
-  分位数（速度观测漂移代理）；
+- **gating**：`source` 计数、`innov_norm` 分位数、`w_lidar/w_sport/c_pvel`
+  分位数、`|sport_vel-lio_vel|` 分位数（速度观测漂移代理）；
 - **odom**：时长、路径长度、位移、直线度、末位置、速度分位数、`P_vel` 对角。
 
 空文件/缺列会明确标注，不会报“0 漂移”。
@@ -477,7 +483,7 @@ kill -9 <启动脚本 pid>
 | **M0** | 脚本骨架：前置检查、目录、bag、5 个 CSV（可为空）、优雅停止；baseline 用本脚本采集 |
 | **M1** | `slam_debug_recorder` 写 `degeneracy.csv`（已可用） |
 | **M2** | `time_sync.csv` 的 SportModeState 行（依赖 unitree_go 话题；本机已验证超时行） |
-| **M3** | `/lio_debug_info` 已随本实现发布；启用 fusion 开关后 `gating.csv`、`zupt.csv` 有完整数据 |
+| **M3** | `/lio_debug_info` 已随本实现发布；启用 fusion 开关后 `gating.csv`、`zupt.csv` 有完整数据（含 `w_lidar/w_sport/c_pvel`） |
 | **M4** | `tools/analyze_debug.py` 直接读 `csv/` 生成标定统计 |
 
 Task 5 的标定报告应引用：`meta/git_commit.txt`、`meta/config_snapshot.yaml`、

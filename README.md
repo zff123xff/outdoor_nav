@@ -55,7 +55,7 @@ ros2 launch map_editor map_editor.launch.py robot_namespace:=robot_1
 
 **GPS 导航**：启动 MAVROS/PX4 数据链、GPS 原点处理、`nav2_input_bridge`、`straight_planner` 和共用控制器。前端可下发地图系目标或 GPS 目标；GPS 目标先转换到导航地图系，再由 straight planner 生成路径交给 `controller_server`。现有点目标、巡逻、多点和区域搜索基元继续使用 GPS 导航链。
 
-**LiDAR 建图与区域搜索**：启动 FAST-LIO 和 lio_backend。留空 `map_path` 时新建地图；提供旧 PCD 时需先输入该地图坐标系下的 `initialpose`，待后端配准后再增量更新。FAST-LIO 输出 `Odometry`，`nav2_input_bridge` 建立 `odom → base_link`，map-to-odom adapter 接入地图校正；SLAM 同时发布实时 2D 栅格。前端的矩形区域以 ENU/map 坐标提交，经 `SearchRegion` 转成 co-search 搜索区域，生成的 `FollowPath` 由共用控制器执行。建图结束后通过“保存建图成果”调用 `/robot_1/optimize_and_save_map`，保存新版本地图，不覆盖输入旧图。
+**LiDAR 建图与区域搜索**：启动 FAST-LIO 和 lio_backend。FAST-LIO 的退化诊断字段（`level`、`degen_cond_thresh`、`K_enter/K_exit`）**仅用于日志告警和诊断**，不参与融合权重；速度融合使用 `geometry_fusion` 的连续几何谱映射（`rho_low/rho_high/w_min`）。留空 `map_path` 时新建地图；提供旧 PCD 时需先输入该地图坐标系下的 `initialpose`，待后端配准后再增量更新。FAST-LIO 输出 `Odometry`，`nav2_input_bridge` 建立 `odom → base_link`，map-to-odom adapter 接入地图校正；SLAM 同时发布实时 2D 栅格。前端的矩形区域以 ENU/map 坐标提交，经 `SearchRegion` 转成 co-search 搜索区域，生成的 `FollowPath` 由共用控制器执行。建图结束后通过“保存建图成果”调用 `/robot_1/optimize_and_save_map`，保存新版本地图，不覆盖输入旧图。
 
 **路网导航**：地图目录必须含 `net.yaml`，并包含以下定位地图之一：PCD（`optimized_map.pcd` 或 `map.pcd`），或 2D 栅格（`map.yaml` 及其图像）。PCD 模式需在地图系提供初始位姿，FAST-LIO + NDT 配准发布 `map → odom` 校正；栅格模式由 map_server 和 AMCL 定位，使用 2D 初始位姿。前端目标交给 `net_navigator`，由路网规划器生成路径，再按段交给共用 `controller_server`。`net.yaml` 路网坐标必须与定位地图坐标一致。
 

@@ -56,10 +56,15 @@ def test_analyze_reports_synthetic_session(tmp_path):
                'sport_vel_b_x', 'sport_vel_b_y', 'sport_vel_b_z',
                'lio_vel_b_x', 'lio_vel_b_y', 'lio_vel_b_z',
                'innov_norm', 'gate_result',
-               'cov_used_xx', 'cov_used_yy', 'cov_used_zz', 'source'],
-              [[1.0, 0.01, 0, 0, 0.4, 0, 0, 0.38, 0, 0, 0.02, 2, 0.01, 0.02, 0.03, 'sport_vel'],
-               [2.0, 0.02, 0, 0, 0.0, 0, 0, 0.0, 0, 0, 0.0, 1, 0.01, 0.02, 0.03, 'zupt'],
-               [3.0, 0.02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 'skip_timeout']])
+               'cov_used_xx', 'cov_used_yy', 'cov_used_zz', 'source',
+               'w_lidar_0', 'w_lidar_1', 'w_lidar_2',
+               'w_sport_0', 'w_sport_1', 'w_sport_2', 'c_pvel'],
+              [[1.0, 0.01, 0, 0, 0.4, 0, 0, 0.38, 0, 0, 0.02, 2, 0.01, 0.02, 0.03, 'sport_vel',
+                0.1, 0.5, 1.0, 0.9, 0.5, 0.0, 0.8],
+               [2.0, 0.02, 0, 0, 0.0, 0, 0, 0.0, 0, 0, 0.0, 1, 0.01, 0.02, 0.03, 'zupt',
+                0.2, 0.2, 1.0, 0.8, 0.8, 0.0, 0.9],
+               [3.0, 0.02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 'skip_timeout',
+                0, 0, 0, 0, 0, 0, 0]])
     write_csv(csv_dir, 'odom',
               ['stamp', 'pos_x', 'pos_y', 'pos_z', 'vel_x', 'vel_y', 'vel_z',
                'p_vel_xx', 'p_vel_yy', 'p_vel_zz'],
@@ -84,6 +89,8 @@ def test_analyze_reports_synthetic_session(tmp_path):
     assert report['zupt']['zupt_active_rows'] == 1
     assert report['gating']['source_counts'] == {
         'sport_vel': 1, 'skip_timeout': 1, 'zupt': 1}
+    assert report['gating']['c_pvel']['count'] == 3
+    assert report['gating']['w_lidar_0']['p50'] == pytest.approx(0.1, abs=1e-6)
     assert report['odom']['path_length_m'] == pytest.approx(2.0, abs=1e-6)
     assert report['odom']['displacement_m'] == pytest.approx(2.0, abs=1e-6)
     assert report['odom']['straightness'] == pytest.approx(1.0, abs=1e-6)
@@ -153,7 +160,9 @@ def test_fast_lio_debug_message_contract_exists():
     text = message.read_text(encoding='utf-8')
     for field in ('std_msgs/Header header', 'float64 sport_header_stamp',
                   'float32[3] p_vel', 'uint8 gate_result', 'uint8 skip_reason',
-                  'float32[9] cov_used', 'bool zupt_active'):
+                  'float32[9] cov_used', 'bool zupt_active',
+                  'float32[3] w_lidar', 'float32[3] w_sport',
+                  'float32 c_pvel'):
         assert field in text, field
 
 
