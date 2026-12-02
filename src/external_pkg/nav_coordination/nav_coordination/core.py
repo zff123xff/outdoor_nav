@@ -4,7 +4,8 @@ import math
 
 MODE_KINDS = {
     'lidar_mapping': frozenset({'indoor_explore'}),
-    'network_nav': frozenset({'road_network'}),
+    # Indoor map goals use NavigateToPose directly; legacy road tasks have no executor.
+    'network_nav': frozenset(),
 }
 
 

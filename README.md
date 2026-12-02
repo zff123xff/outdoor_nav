@@ -33,7 +33,7 @@ bash launch_real.sh robot_namespace:=robot_1
 |---|---|---|
 | `gps_navigation` | PX4/MAVROS GPS 里程计 | GPS/点目标 → `straight_planner` → `controller_server` |
 | `lidar_mapping` | MID360 点云 + IMU → FAST-LIO 里程计；lio_backend 新建地图或在旧 PCD 上增量更新 | ENU 矩形区域 → `SearchRegion` → co-search → `FollowPath` → `controller_server` |
-| `network_nav` | PCD 定位使用 FAST-LIO + lio_backend/NDT；2D 栅格定位使用 FAST-LIO 里程计 + 点云转 LaserScan + map_server/AMCL | 目标点 → `net_navigator` → 路网规划器 → `FollowPath` → `controller_server` |
+| `network_nav` | PCD 定位使用 FAST-LIO + lio_backend/NDT；2D 栅格定位使用 FAST-LIO 里程计 + 点云转 LaserScan + map_server/AMCL | 目标点 → `net_navigator` → Nav2 栅格规划器或 PCT 多层规划器 → `FollowPath` → `controller_server` |
 
 所有模式共用速度输出链：`controller_server → navigation_velocity_gate → twist_mux → Go2-W 驱动`。`network_nav` 不启动 `straight_planner`。同一时刻只运行一个导航模式。
 
@@ -57,7 +57,9 @@ ros2 launch map_editor map_editor.launch.py robot_namespace:=robot_1
 
 **LiDAR 建图与区域搜索**：启动 FAST-LIO 和 lio_backend。FAST-LIO 的退化诊断字段（`level`、`degen_cond_thresh`、`K_enter/K_exit`）**仅用于日志告警和诊断**，不参与融合权重；速度融合使用 `geometry_fusion` 的连续几何谱映射（`rho_low/rho_high/w_min`）。留空 `map_path` 时新建地图；提供旧 PCD 时需先输入该地图坐标系下的 `initialpose`，待后端配准后再增量更新。FAST-LIO 输出 `Odometry`，`nav2_input_bridge` 建立 `odom → base_link`，map-to-odom adapter 接入地图校正；SLAM 同时发布实时 2D 栅格。前端的矩形区域以 ENU/map 坐标提交，经 `SearchRegion` 转成 co-search 搜索区域，生成的 `FollowPath` 由共用控制器执行。建图结束后通过“保存建图成果”调用 `/robot_1/optimize_and_save_map`，保存新版本地图，不覆盖输入旧图。
 
-**路网导航**：地图目录必须含 `net.yaml`，并包含以下定位地图之一：PCD（`optimized_map.pcd` 或 `map.pcd`），或 2D 栅格（`map.yaml` 及其图像）。PCD 模式需在地图系提供初始位姿，FAST-LIO + NDT 配准发布 `map → odom` 校正；栅格模式由 map_server 和 AMCL 定位，使用 2D 初始位姿。前端目标交给 `net_navigator`，由路网规划器生成路径，再按段交给共用 `controller_server`。`net.yaml` 路网坐标必须与定位地图坐标一致。
+**室内地图导航**：PCD 模式读取 `optimized_map.pcd` 或 `map.pcd`，优先使用同一 `map_directory` 中已有的 `map.yaml`/图像供 Nav2 全局代价地图和规划使用；没有栅格文件时，才从 PCD 的地面与障碍点生成临时栅格。自动转换会把未观察到的区域保持为 unknown；点云缺少足够地面证据时拒绝启动。PCD 与栅格须使用同一地图坐标系。PCD 定位需提供地图系初始位姿，FAST-LIO + NDT 配准发布 `map → odom` 校正。`map_source:=grid` 则用 map_server 和 AMCL 定位。目标经 `net_navigator` 转给全局规划器，再由 `controller_server` 利用实时点云局部代价地图执行避障。规划没有路网回退。
+
+如已有 PCT 从同一 PCD 地图生成的多层层析地图，可加 `tomogram_path:=/data/maps/site_a/site_a_go2.pickle`。此时仍使用 PCD/NDT 定位，但全局规划直接读取 `.pickle` 的 `[5, 层, X, Y]` 可通行代价、地面高度和顶面高度网格，在相邻可通行层间搜索，不投影为单层 2D 地图。目标 `z` 为机器人底盘在地图系的高度，跨层目标应显式给出高度，并确认 PCD 与层析地图共用坐标系。局部避障仍使用二维滚动代价地图和实时点云；跨楼层实际行驶与重叠 XY 路径尚未经真机验证。
 
 ### 命令行直接启动
 
@@ -75,9 +77,12 @@ bash launch_real.sh --full-stack nav_mode:=lidar_mapping robot_namespace:=robot_
 bash launch_real.sh --full-stack nav_mode:=lidar_mapping robot_namespace:=robot_1 \
   map_path:=/data/maps/site_a/optimized_map.pcd map_output_dir:=/data/maps/sessions
 
-# 路网导航；map_source 可用 auto、pcd 或 grid
+# 室内地图导航；map_source 可用 auto、pcd 或 grid
 bash launch_real.sh --full-stack nav_mode:=network_nav robot_namespace:=robot_1 \
   map_directory:=/data/maps/site_a map_source:=pcd
+# 已有 PCT 层析地图时，直接在多层栅格上全局规划
+bash launch_real.sh --full-stack nav_mode:=network_nav robot_namespace:=robot_1 \
+  map_directory:=/data/maps/site_a map_source:=pcd tomogram_path:=site_a_go2.pickle
 ```
 
 ### 仿真运行
@@ -92,7 +97,7 @@ ros2 launch map_editor map_editor.launch.py robot_namespace:=robot_1 \
   navigation_params_file:=/home/nhy/Go2-w_nav/outdoor_nav_sim/simulation/config/nav.yaml
 ```
 
-仿真传感器输入已完成 FAST-LIO 所需的雷达/IMU 时间戳对齐及 MID360 点云字段适配。启动 `lidar_mapping` 或 PCD 路网定位后，可检查 `/<ns>/Odometry` 和 `map → odom → base_link` TF 链确认定位输出正常。GPS 仿真导航链不依赖 FAST-LIO。
+仿真传感器输入已完成 FAST-LIO 所需的雷达/IMU 时间戳对齐及 MID360 点云字段适配。启动 `lidar_mapping` 或 PCD 地图定位后，可检查 `/<ns>/Odometry` 和 `map → odom → base_link` TF 链确认定位输出正常。GPS 仿真导航链不依赖 FAST-LIO。
 
 三种模式的组件详情、TF 所有权、地图保存规则和当前验证边界见[三种工作模式与 SLAM 能力](docs/REAL_NAV_MODES_CURRENT.md)。map_editor 前端使用说明见 [map_editor README](src/external_pkg/map_editor/README.md)。
 

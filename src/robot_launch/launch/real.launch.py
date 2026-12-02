@@ -36,7 +36,7 @@ def generate_launch_description():
     share = get_package_share_directory('robot_launch')
     return LaunchDescription([
         DeclareLaunchArgument('nav_mode', default_value='gps_navigation', choices=list(MODES),
-                              description='GPS navigation, LiDAR mapping, or point-cloud-map road navigation.'),
+                              description='GPS navigation, LiDAR mapping, or indoor map navigation.'),
         DeclareLaunchArgument('describe_mode', default_value='false', choices=['true', 'false'],
                               description='Print selected components and return without creating nodes.'),
         DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
@@ -56,10 +56,13 @@ def generate_launch_description():
         DeclareLaunchArgument('mqtt_username', default_value=''),
         DeclareLaunchArgument('mqtt_passwd', default_value=''),
         DeclareLaunchArgument('inspection_search_mode', default_value='false'),
-        # Reserved inputs are visible for framework review; not claimed to be consumed.
-        DeclareLaunchArgument('map_directory', default_value='', description='Point-cloud map and road topology bundle.'),
+        DeclareLaunchArgument('map_directory', default_value='', description='Map directory with an optimized PCD or map.yaml.'),
         DeclareLaunchArgument('map_source', default_value='auto', choices=['auto', 'pcd', 'grid'],
-                              description='Road localization map: PCD or 2D map.yaml.'),
+                              description='PCD localization reuses map.yaml when present, otherwise generates a temporary grid; grid uses AMCL.'),
+        DeclareLaunchArgument('pcd_grid_resolution', default_value='0.2',
+                              description='Resolution in metres of the 2D planning grid generated from a PCD.'),
+        DeclareLaunchArgument('tomogram_path', default_value='',
+                              description='Optional PCT .pickle multilayer planning map paired with the localization PCD.'),
         DeclareLaunchArgument('map_path', default_value='', description='Optional existing PCD for incremental LiDAR mapping.'),
         DeclareLaunchArgument('map_output_dir', default_value='', description='LiDAR map version output directory.'),
         DeclareLaunchArgument('lio_config_file', default_value='', description='Reserved LIO algorithm YAML.'),

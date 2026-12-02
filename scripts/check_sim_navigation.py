@@ -21,7 +21,10 @@ for namespace in ('robot', 'robot_1', 'field_robot'):
         try:
             params = yaml.safe_load(rewritten.read_text())
             bridge = params['/'+namespace+'/nav2_input_bridge']['ros__parameters']
-            costmap = params['/'+namespace+'/local_costmap']['local_costmap']['ros__parameters']
+            costmap = params['/'+namespace+'/local_costmap/local_costmap']['ros__parameters']
+            global_costmap = params['/'+namespace+'/global_costmap/global_costmap']['ros__parameters']
+            assert global_costmap['static_layer']['map_topic'] == '/'+namespace+'/map'
+            assert global_costmap['global_frame'] == namespace+'/map'
             pointcloud = costmap['obstacle_layer']['pointcloud']
             configured_cloud = yaml.safe_load(source.read_text())['local_costmap']['local_costmap']['ros__parameters']['obstacle_layer']['pointcloud']
             assert pointcloud['observation_persistence'] == configured_cloud['observation_persistence']

@@ -10,7 +10,7 @@
 *****************************************************************************/
 
 #include "MainWindow.hpp"
-#include "TopoEditorView.hpp"
+#include "MapEditorView.hpp"
 #include "ros_map_bridge.hpp"
 
 #include <QAbstractButton>
@@ -66,11 +66,8 @@
 
 // ---- 常量 ----------------------------------------------------------------
 static constexpr int kToolSelect   = 0;
-static constexpr int kToolAddNode  = 1;
-static constexpr int kToolAddEdge  = 2;
-static constexpr int kToolKeepout  = 3;
-static constexpr int kToolPassable = 4;
 static constexpr int kToolMeasure  = 5;
+static constexpr int kToolInitialPose = 10;
 static constexpr int kToolRasterPaint   = 6;
 static constexpr int kToolRasterErase   = 7;
 static constexpr int kToolRasterUnscan  = 8;
@@ -156,7 +153,7 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle(tr("地图编辑器"));
     resize(1600, 900);
 
-    view_ = new TopoEditorView;
+    view_ = new MapEditorView;
     rosBridge_ = new RosMapBridge(this);
     connect(rosBridge_, &RosMapBridge::occupancyMapReceived, this, &MainWindow::onLiveMap);
     connect(rosBridge_, &RosMapBridge::robotPoseReceived, this, &MainWindow::onLivePose);
@@ -164,73 +161,8 @@ MainWindow::MainWindow(QWidget *parent)
             [this](const QString &node, int level, const QString &message) {
         appendLog(node, level, message);
     });
-    connect(view_, &TopoEditorView::mapGoalRequested, this, &MainWindow::onMapGoalRequested);
-    connect(view_, &TopoEditorView::gpsGoalRequested, this, &MainWindow::onGpsGoalRequested);
     rosBridge_->start();
     statusBar()->showMessage(tr("等待 ROS 地图 slam/occupancy_grid 或 map，以及位姿 slam/map_pose"));
-
-    // ---- 地图配置 ----
-    mapConfigGroup_ = new QGroupBox(tr("地图配置"));
-    auto *cfgLay = new QVBoxLayout(mapConfigGroup_);
-    coordButtonGroup_ = new QButtonGroup(this);
-    radioCoordLocal_ = new QRadioButton(tr("局部坐标系"));
-    radioCoordGeo_ = new QRadioButton(tr("经纬度坐标系"));
-    coordButtonGroup_->addButton(radioCoordLocal_, 0);
-    coordButtonGroup_->addButton(radioCoordGeo_, 1);
-    radioCoordLocal_->setChecked(true);
-    cfgLay->addWidget(radioCoordLocal_);
-    cfgLay->addWidget(radioCoordGeo_);
-
-    originPanel_ = new QWidget;
-    auto *originForm = new QFormLayout(originPanel_);
-    originForm->setContentsMargins(0, 0, 0, 0);
-    originLon_ = new QDoubleSpinBox;
-    originLon_->setRange(-180.0, 180.0);
-    originLon_->setDecimals(8);
-    originLat_ = new QDoubleSpinBox;
-    originLat_->setRange(-90.0, 90.0);
-    originLat_->setDecimals(8);
-    originAlt_ = new QDoubleSpinBox;
-    originAlt_->setRange(-1000.0, 10000.0);
-    originAlt_->setDecimals(3);
-    originForm->addRow(tr("原点经度"), originLon_);
-    originForm->addRow(tr("原点纬度"), originLat_);
-    originForm->addRow(tr("原点高度"), originAlt_);
-    originPanel_->setVisible(false);
-    cfgLay->addWidget(originPanel_);
-
-    QObject::connect(originLon_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &MainWindow::onOriginEdited);
-    QObject::connect(originLat_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &MainWindow::onOriginEdited);
-    QObject::connect(originAlt_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &MainWindow::onOriginEdited);
-
-    QObject::connect(coordButtonGroup_, QOverload<QAbstractButton *>::of(&QButtonGroup::buttonClicked), this,
-                     &MainWindow::onCoordButtonClicked);
-    QObject::connect(view_, &TopoEditorView::useLlaCoordinatesChanged, this, &MainWindow::syncMapConfigFromView);
-
-    // ---- 视图定位 ----
-    viewLocateGroup_ = new QGroupBox(tr("视图定位"));
-    auto *locOuter = new QVBoxLayout(viewLocateGroup_);
-    auto *locForm = new QFormLayout;
-    locForm->setContentsMargins(0, 0, 0, 0);
-    findNodeIdEdit_ = new QLineEdit;
-    findEdgeIdEdit_ = new QLineEdit;
-    locForm->addRow(tr("节点 ID"), findNodeIdEdit_);
-    locForm->addRow(tr("边 ID"), findEdgeIdEdit_);
-    locOuter->addLayout(locForm);
-    auto *locBtnRow = new QHBoxLayout;
-    auto *btnLocatePrev = new QPushButton(tr("上一个"));
-    auto *btnLocateNext = new QPushButton(tr("下一个"));
-    locBtnRow->addWidget(btnLocatePrev);
-    locBtnRow->addWidget(btnLocateNext);
-    locBtnRow->addStretch();
-    auto *btnFindJump = new QPushButton(tr("跳转"));
-    locBtnRow->addWidget(btnFindJump);
-    locOuter->addLayout(locBtnRow);
-    QObject::connect(btnLocatePrev, &QPushButton::clicked, this, &MainWindow::onLocatePrev);
-    QObject::connect(btnLocateNext, &QPushButton::clicked, this, &MainWindow::onLocateNext);
-    QObject::connect(btnFindJump, &QPushButton::clicked, this, &MainWindow::onFindJump);
-    QObject::connect(findNodeIdEdit_, &QLineEdit::returnPressed, this, &MainWindow::onFindJump);
-    QObject::connect(findEdgeIdEdit_, &QLineEdit::returnPressed, this, &MainWindow::onFindJump);
 
     // ---- YAML 预览 ----
     auto *yamlGroup = new QGroupBox(tr("栅格 YAML"));
@@ -360,17 +292,107 @@ MainWindow::MainWindow(QWidget *parent)
     auto *networkPage = new QWidget;
     auto *networkForm = new QFormLayout(networkPage);
     mapDirectoryEdit_ = new QLineEdit;
-    mapDirectoryEdit_->setPlaceholderText(tr("含 net.yaml 的地图目录"));
+    mapDirectoryEdit_->setPlaceholderText(tr("含优化 PCD 的地图目录；栅格定位需 map.yaml"));
+    pcdPathEdit_ = new QLineEdit;
+    pcdPathEdit_->setPlaceholderText(tr("可选；未填则自动查找 optimized_map.pcd 或 map.pcd"));
+    auto *pcdRow = new QWidget;
+    auto *pcdRowLayout = new QHBoxLayout(pcdRow);
+    pcdRowLayout->setContentsMargins(0, 0, 0, 0);
+    pcdRowLayout->addWidget(pcdPathEdit_);
+    auto *browsePcd = new QPushButton(tr("浏览…"));
+    pcdRowLayout->addWidget(browsePcd);
+    connect(browsePcd, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("选择点云地图"), {},
+                                                          tr("PCD 点云 (*.pcd);;All (*)"));
+        if (!path.isEmpty()) {
+            pcdPathEdit_->setText(path);
+            const QString directory = QFileInfo(path).absolutePath();
+            mapDirectoryEdit_->setText(directory);
+            const QString gridYaml = QDir(directory).filePath(QStringLiteral("map.yaml"));
+            if (QFileInfo(gridYaml).isFile()) {
+                QString error;
+                if (view_->loadRasterMap(gridYaml, &error))
+                    appendOperationLog(tr("已加载同目录栅格地图：%1").arg(gridYaml));
+                else
+                    appendOperationLog(tr("同目录栅格地图加载失败：%1").arg(error));
+            } else {
+                appendOperationLog(tr("同目录没有 map.yaml；启动二维规划时将从 PCD 生成栅格"));
+            }
+        }
+    });
     mapSourceCombo_ = new QComboBox;
     mapSourceCombo_->addItems({QStringLiteral("auto"), QStringLiteral("pcd"), QStringLiteral("grid")});
+    tomogramPathEdit_ = new QLineEdit;
+    tomogramPathEdit_->setPlaceholderText(tr("可选；PCT 多层规划地图 .pickle"));
+    auto *tomogramRow = new QWidget;
+    auto *tomogramRowLayout = new QHBoxLayout(tomogramRow);
+    tomogramRowLayout->setContentsMargins(0, 0, 0, 0);
+    tomogramRowLayout->addWidget(tomogramPathEdit_);
+    auto *browseTomogram = new QPushButton(tr("浏览…"));
+    tomogramRowLayout->addWidget(browseTomogram);
+    connect(browseTomogram, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("选择层析地图"), {},
+                                                          tr("PCT 层析地图 (*.pickle);;All (*)"));
+        if (!path.isEmpty())
+            tomogramPathEdit_->setText(path);
+    });
     networkX_ = makeSpin(-100000, 100000, 0);
     networkY_ = makeSpin(-100000, 100000, 0);
+    networkZ_ = makeSpin(-1000, 1000, 0);
     networkForm->addRow(tr("地图目录"), mapDirectoryEdit_);
+    networkForm->addRow(tr("PCD 地图"), pcdRow);
+    networkForm->addRow(tr("层析地图"), tomogramRow);
     networkForm->addRow(tr("地图来源"), mapSourceCombo_);
     networkForm->addRow(tr("目标 X / m"), networkX_);
     networkForm->addRow(tr("目标 Y / m"), networkY_);
-    modeTabs_->addTab(networkPage, tr("路网导航"));
+    networkForm->addRow(tr("目标 Z / m"), networkZ_);
+    modeTabs_->addTab(networkPage, tr("室内地图导航"));
     operatorLayout->addWidget(modeTabs_);
+    auto *initialPoseGroup = new QGroupBox(tr("地图初始位姿"));
+    auto *initialPoseForm = new QFormLayout(initialPoseGroup);
+    initialX_ = makeSpin(-100000, 100000, 0);
+    initialY_ = makeSpin(-100000, 100000, 0);
+    initialZ_ = makeSpin(-1000, 1000, 0);
+    initialPoseForm->addRow(tr("初始 X / m"), initialX_);
+    initialPoseForm->addRow(tr("初始 Y / m"), initialY_);
+    initialPoseForm->addRow(tr("初始 Z / m"), initialZ_);
+    auto *sendInitialPose = new QPushButton(tr("发送初始位姿"));
+    initialPoseForm->addRow(sendInitialPose);
+    connect(view_, &MapEditorView::initialPoseSelected, this, [this](double x, double y, double yaw) {
+        initialPoseSelected_ = true;
+        initialYawRadians_ = yaw;
+        initialX_->setValue(x);
+        initialY_->setValue(y);
+        view_->setInitialPoseMarker(x, y, yaw);
+        appendOperationLog(tr("已选择初始位姿 (%1, %2) m，朝向 %3°；设置高度后发送")
+            .arg(x, 0, 'f', 3).arg(y, 0, 'f', 3)
+            .arg(yaw * 180.0 / 3.141592653589793, 0, 'f', 1));
+    });
+    connect(view_, &MapEditorView::initialPoseCleared, this, [this] {
+        initialPoseSelected_ = false;
+    });
+    auto updateInitialMarker = [this](double) {
+        if (initialPoseSelected_)
+            view_->setInitialPoseMarker(initialX_->value(), initialY_->value(), initialYawRadians_);
+    };
+    connect(initialX_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, updateInitialMarker);
+    connect(initialY_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, updateInitialMarker);
+    connect(sendInitialPose, &QPushButton::clicked, this, [this] {
+        if (!initialPoseSelected_) {
+            appendOperationLog(tr("请先在地图上拖出初始位姿箭头"));
+            return;
+        }
+        if (!rosBridge_->publishInitialPose(initialX_->value(), initialY_->value(),
+                initialZ_->value(), initialYawRadians_)) {
+            appendOperationLog(tr("初始位姿未发送：请先启动建图或导航，等待定位节点订阅 initialpose"));
+            return;
+        }
+        appendOperationLog(tr("已发送初始位姿 (%1, %2, %3) m，朝向 %4°")
+            .arg(initialX_->value(), 0, 'f', 3).arg(initialY_->value(), 0, 'f', 3)
+            .arg(initialZ_->value(), 0, 'f', 3)
+            .arg(initialYawRadians_ * 180.0 / 3.141592653589793, 0, 'f', 1));
+    });
+    operatorLayout->addWidget(initialPoseGroup);
     auto *modeButtons = new QHBoxLayout;
     auto *startButton = new QPushButton(tr("启动导航"));
     auto *taskButton = new QPushButton(tr("下发任务"));
@@ -383,8 +405,6 @@ MainWindow::MainWindow(QWidget *parent)
     connect(taskButton, &QPushButton::clicked, this, &MainWindow::submitTask);
     connect(stopButton, &QPushButton::clicked, this, &MainWindow::stopMode);
     rightContentLay->addWidget(operatorGroup);
-    rightContentLay->addWidget(mapConfigGroup_);
-    rightContentLay->addWidget(viewLocateGroup_);
     rightContentLay->addWidget(yamlGroup);
     rightContentLay->addWidget(helpGroup_);
     rightContentLay->addStretch();
@@ -395,8 +415,8 @@ MainWindow::MainWindow(QWidget *parent)
     rightLay->addWidget(rightScroll);
     logSection->setMinimumWidth(360);
 
-    QObject::connect(view_, &TopoEditorView::operationLogged, this, &MainWindow::appendOperationLog);
-    QObject::connect(view_, &TopoEditorView::rasterStateChanged, this, &MainWindow::onRasterStateChanged);
+    QObject::connect(view_, &MapEditorView::operationLogged, this, &MainWindow::appendOperationLog);
+    QObject::connect(view_, &MapEditorView::rasterStateChanged, this, &MainWindow::onRasterStateChanged);
 
     // ---- 画布、任务和日志并列 ----
     auto *centerSplit = new QSplitter(Qt::Horizontal, this);
@@ -426,11 +446,8 @@ MainWindow::MainWindow(QWidget *parent)
         return b;
     };
     addLeftToolBtn(tr("选择"), kToolSelect)->setChecked(true);
-    addLeftToolBtn(tr("添加节点"), kToolAddNode);
-    addLeftToolBtn(tr("添加边"), kToolAddEdge);
-    addLeftToolBtn(tr("禁区"), kToolKeepout);
-    addLeftToolBtn(tr("可行区"), kToolPassable);
     addLeftToolBtn(tr("测距"), kToolMeasure);
+    addLeftToolBtn(tr("选初始位置"), kToolInitialPose);
     // 分隔
     auto *sep = new QFrame;
     sep->setFrameShape(QFrame::HLine);
@@ -458,10 +475,6 @@ MainWindow::MainWindow(QWidget *parent)
     QMenu *fileMenu = mb->addMenu(tr("文件"));
     fileMenu->addAction(tr("打开文件夹…"), this, &MainWindow::onOpenFolder);
     fileMenu->addSeparator();
-    fileMenu->addAction(tr("打开路网"), this, &MainWindow::onOpen);
-    fileMenu->addAction(tr("保存路网"), this, &MainWindow::onSave);
-    fileMenu->addAction(tr("路网另存为…"), this, &MainWindow::onSaveAs);
-    fileMenu->addSeparator();
     fileMenu->addAction(tr("打开栅格地图…"), this, &MainWindow::onOpenRasterMap);
     fileMenu->addAction(tr("保存栅格地图…"), this, &MainWindow::onSaveRasterMap);
     fileMenu->addAction(tr("保存禁区地图…"), this, &MainWindow::onSaveMask);
@@ -473,36 +486,13 @@ MainWindow::MainWindow(QWidget *parent)
     actRedo_->setShortcut(QKeySequence::Redo);
     addAction(actUndo_);
     addAction(actRedo_);
-    QObject::connect(actUndo_, &QAction::triggered, view_, [this]() {
-        if (isRasterToolId(leftToolGrp_->checkedId()))
-            view_->undoRaster();
-        else
-            view_->undo();
-    });
-    QObject::connect(actRedo_, &QAction::triggered, view_, [this]() {
-        if (isRasterToolId(leftToolGrp_->checkedId()))
-            view_->redoRaster();
-        else
-            view_->redo();
-    });
-
-    editMenu->addSeparator();
-    QAction *actSnap = editMenu->addAction(tr("坐标规整…"));
-    QObject::connect(actSnap, &QAction::triggered, this, [this]() {
-        if (!view_)
-            return;
-        bool ok = false;
-        const double step = QInputDialog::getDouble(this, tr("坐标规整"),
-                                                     tr("最小单位（米）:"), 0.1, 0.001, 100.0, 3, &ok);
-        if (ok && step > 0.0) {
-            view_->snapNodesToGrid(step);
-        }
-    });
+    QObject::connect(actUndo_, &QAction::triggered, view_, &MapEditorView::undoRaster);
+    QObject::connect(actRedo_, &QAction::triggered, view_, &MapEditorView::redoRaster);
 
     editMenu->addSeparator();
     actTranslate_ = editMenu->addAction(tr("平移…"));
     QObject::connect(actTranslate_, &QAction::triggered, this, [this]() {
-        if (!view_ || view_->useLlaCoordinates())
+        if (!view_)
             return;
         QDialog dlg(this);
         dlg.setWindowTitle(tr("平移地图"));
@@ -529,7 +519,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     actRotate_ = editMenu->addAction(tr("旋转…"));
     QObject::connect(actRotate_, &QAction::triggered, this, [this]() {
-        if (!view_ || view_->useLlaCoordinates())
+        if (!view_)
             return;
         // 默认旋转中心：有栅格时用地图中心，否则原点
         double defCx = 0, defCy = 0;
@@ -576,11 +566,11 @@ MainWindow::MainWindow(QWidget *parent)
     actShowRaster_ = layerMenu->addAction(tr("显示栅格地图"));
     actShowRaster_->setCheckable(true);
     actShowRaster_->setChecked(true);
-    QObject::connect(actShowRaster_, &QAction::toggled, view_, &TopoEditorView::setShowRaster);
+    QObject::connect(actShowRaster_, &QAction::toggled, view_, &MapEditorView::setShowRaster);
     actShowMask_ = layerMenu->addAction(tr("显示禁区"));
     actShowMask_->setCheckable(true);
     actShowMask_->setChecked(true);
-    QObject::connect(actShowMask_, &QAction::toggled, view_, &TopoEditorView::setShowMask);
+    QObject::connect(actShowMask_, &QAction::toggled, view_, &MapEditorView::setShowMask);
 
     // 占位菜单
     QMenu *winMenu = mb->addMenu(tr("窗口"));
@@ -612,9 +602,9 @@ MainWindow::MainWindow(QWidget *parent)
     auto *btnZoomOut = new QPushButton(tr("缩小"));
     auto *btnZoomIn = new QPushButton(tr("放大"));
     auto *btnZoomReset = new QPushButton(tr("重置缩放"));
-    QObject::connect(btnZoomOut, &QPushButton::clicked, view_, &TopoEditorView::zoomOut);
-    QObject::connect(btnZoomIn, &QPushButton::clicked, view_, &TopoEditorView::zoomIn);
-    QObject::connect(btnZoomReset, &QPushButton::clicked, view_, &TopoEditorView::zoomReset);
+    QObject::connect(btnZoomOut, &QPushButton::clicked, view_, &MapEditorView::zoomOut);
+    QObject::connect(btnZoomIn, &QPushButton::clicked, view_, &MapEditorView::zoomIn);
+    QObject::connect(btnZoomReset, &QPushButton::clicked, view_, &MapEditorView::zoomReset);
     zoomLay->addWidget(btnZoomOut);
     zoomLay->addWidget(btnZoomIn);
     zoomLay->addWidget(btnZoomReset);
@@ -641,12 +631,12 @@ MainWindow::MainWindow(QWidget *parent)
     addShapeBtn(tr("矩形"), 2);
     addShapeBtn(tr("多边形"), 3);
 
-    QObject::connect(rasterShapeGrp_, static_cast<void (QButtonGroup::*)(int)>(&QButtonGroup::buttonClicked),
+    QObject::connect(rasterShapeGrp_, &QButtonGroup::idClicked,
                      this, &MainWindow::updateRasterShape);
 
     // 填充复选框（橡皮时不显示，单点/直线时不显示）
     rasterFillCheck_ = new QCheckBox(tr("填充"));
-    QObject::connect(rasterFillCheck_, &QCheckBox::toggled, view_, &TopoEditorView::setRasterFill);
+    QObject::connect(rasterFillCheck_, &QCheckBox::toggled, view_, &MapEditorView::setRasterFill);
     rasterLay->addWidget(rasterFillCheck_);
     rasterFillCheck_->hide();
 
@@ -671,16 +661,13 @@ MainWindow::MainWindow(QWidget *parent)
     zoomPage->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
     // ---- 连接 ----
-    QObject::connect(leftToolGrp_, static_cast<void (QButtonGroup::*)(int)>(&QButtonGroup::buttonClicked), this,
+    QObject::connect(leftToolGrp_, &QButtonGroup::idClicked, this,
                      &MainWindow::updateLeftTool);
-    QObject::connect(view_, &TopoEditorView::undoRedoAvailabilityChanged, this, &MainWindow::syncUndoRedoActions);
+    QObject::connect(view_, &MapEditorView::undoRedoAvailabilityChanged, this, &MainWindow::syncUndoRedoActions);
 
-    auto *delSc = new QShortcut(QKeySequence::Delete, this);
-    QObject::connect(delSc, &QShortcut::activated, view_, &TopoEditorView::deleteSelection);
 
     updateLeftTool(leftToolGrp_->checkedId());
     syncUndoRedoActions();
-    syncMapConfigFromView();
     appendOperationLog(tr("就绪。可在下方查看操作记录。"));
 }
 
@@ -708,247 +695,23 @@ void MainWindow::onLivePose(double x, double y, double yaw, const QString &frame
 void MainWindow::syncUndoRedoActions()
 {
     if (!view_) return;
-    const bool isRaster = isRasterToolId(leftToolGrp_ ? leftToolGrp_->checkedId() : -1);
     if (actUndo_)
-        actUndo_->setEnabled(isRaster ? view_->canUndoRaster() : view_->canUndo());
+        actUndo_->setEnabled(view_->canUndoRaster());
     if (actRedo_)
-        actRedo_->setEnabled(isRaster ? view_->canRedoRaster() : view_->canRedo());
+        actRedo_->setEnabled(view_->canRedoRaster());
 }
 
-void MainWindow::syncMapConfigFromView()
-{
-    if (!view_ || !radioCoordLocal_ || !originLon_)
-        return;
-    suppressOriginSync_ = true;
-    {
-        QSignalBlocker b0(radioCoordLocal_);
-        QSignalBlocker b1(radioCoordGeo_);
-        if (view_->useLlaCoordinates())
-            radioCoordGeo_->setChecked(true);
-        else
-            radioCoordLocal_->setChecked(true);
-    }
-    originPanel_->setVisible(view_->useLlaCoordinates());
-    if (view_->useLlaCoordinates()) {
-        QSignalBlocker bl(originLon_);
-        QSignalBlocker bl2(originLat_);
-        QSignalBlocker bl3(originAlt_);
-        originLon_->setValue(view_->refLonDeg());
-        originLat_->setValue(view_->refLatDeg());
-        originAlt_->setValue(view_->refAltM());
-    }
-    suppressOriginSync_ = false;
-    if (actTranslate_)
-        actTranslate_->setEnabled(false);
-    if (actRotate_)
-        actRotate_->setEnabled(false);
-    refreshToolLegend();
-}
-
-bool MainWindow::runOriginSetupDialog(double *outLatDeg, double *outLonDeg, double *outAltM)
-{
-    QDialog dlg(this);
-    dlg.setWindowTitle(tr("请填写原点WGS84坐标"));
-    auto *lonSpin = new QDoubleSpinBox(&dlg);
-    lonSpin->setRange(-180.0, 180.0);
-    lonSpin->setDecimals(8);
-    auto *latSpin = new QDoubleSpinBox(&dlg);
-    latSpin->setRange(-90.0, 90.0);
-    latSpin->setDecimals(8);
-    auto *altSpin = new QDoubleSpinBox(&dlg);
-    altSpin->setRange(-1000.0, 10000.0);
-    altSpin->setDecimals(3);
-    lonSpin->setValue(view_->refLlaValid() ? view_->refLonDeg() : 0.0);
-    latSpin->setValue(view_->refLlaValid() ? view_->refLatDeg() : 0.0);
-    altSpin->setValue(view_->refLlaValid() ? view_->refAltM() : 0.0);
-    auto *form = new QFormLayout;
-    form->addRow(tr("经度"), lonSpin);
-    form->addRow(tr("纬度"), latSpin);
-    form->addRow(tr("高度"), altSpin);
-    auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    auto *vl = new QVBoxLayout(&dlg);
-    vl->addLayout(form);
-    vl->addWidget(bb);
-    if (dlg.exec() != QDialog::Accepted)
-        return false;
-    *outLatDeg = latSpin->value();
-    *outLonDeg = lonSpin->value();
-    *outAltM = altSpin->value();
-    return true;
-}
-
-void MainWindow::onCoordButtonClicked(QAbstractButton *btn)
-{
-    if (!view_)
-        return;
-    if (btn == radioCoordLocal_) {
-        const bool wasGeo = view_->useLlaCoordinates();
-        view_->setUseLlaCoordinates(false);
-        originPanel_->setVisible(false);
-        refreshToolLegend();
-        if (wasGeo)
-            appendOperationLog(tr("地图配置：切换为局部坐标系"));
-        return;
-    }
-    if (btn != radioCoordGeo_)
-        return;
-
-    if (view_->useLlaCoordinates()) {
-        originPanel_->setVisible(true);
-        refreshToolLegend();
-        return;
-    }
-
-    if (!view_->refLlaValid()) {
-        double la, lo, al;
-        if (!runOriginSetupDialog(&la, &lo, &al)) {
-            QSignalBlocker b0(radioCoordGeo_);
-            QSignalBlocker b1(radioCoordLocal_);
-            radioCoordLocal_->setChecked(true);
-            radioCoordGeo_->setChecked(false);
-            return;
-        }
-        view_->activateLlaModeWithOrigin(la, lo, al);
-    } else {
-        view_->resumeLlaModeWithStoredRef();
-    }
-    originPanel_->setVisible(true);
-    syncMapConfigFromView();
-}
-
-void MainWindow::onOriginEdited()
-{
-    if (suppressOriginSync_ || !view_ || !view_->useLlaCoordinates())
-        return;
-    view_->commitReferenceAndRecomputeNodes(originLat_->value(), originLon_->value(), originAlt_->value());
-}
-
-void MainWindow::onFindJump()
-{
-    if (!view_ || !findNodeIdEdit_ || !findEdgeIdEdit_)
-        return;
-    const QString ns = findNodeIdEdit_->text().trimmed();
-    const QString es = findEdgeIdEdit_->text().trimmed();
-    if (ns.isEmpty() && es.isEmpty()) {
-        resetLocateNavigation();
-        QMessageBox::information(this, tr("视图定位"), tr("请至少填写节点 ID 或边 ID。"));
-        return;
-    }
-    bool nodeOk = false;
-    bool edgeOk = false;
-    int nodeId = 0;
-    int edgeId = 0;
-    if (!ns.isEmpty()) {
-        nodeOk = true;
-        nodeId = ns.toInt(&nodeOk);
-        if (!nodeOk) {
-            QMessageBox::warning(this, tr("视图定位"), tr("节点 ID 不是有效整数。"));
-            return;
-        }
-    }
-    if (!es.isEmpty()) {
-        edgeOk = true;
-        edgeId = es.toInt(&edgeOk);
-        if (!edgeOk) {
-            QMessageBox::warning(this, tr("视图定位"), tr("边 ID 不是有效整数。"));
-            return;
-        }
-    }
-    bool ok = false;
-    if (nodeOk && edgeOk)
-        ok = view_->focusViewOnNodeAndEdge(nodeId, edgeId);
-    else if (nodeOk)
-        ok = view_->focusViewOnNodeId(nodeId);
-    else
-        ok = view_->focusViewOnEdgeId(edgeId);
-    if (!ok) {
-        QMessageBox::information(this, tr("视图定位"), tr("未找到该 ID（可能不在当前子图或不存在）。"));
-        resetLocateNavigation();
-        return;
-    }
-    if (nodeOk && edgeOk)
-        appendOperationLog(tr("视图定位：节点 %1，边 %2").arg(nodeId).arg(edgeId));
-    else if (nodeOk)
-        appendOperationLog(tr("视图定位：节点 %1").arg(nodeId));
-    else
-        appendOperationLog(tr("视图定位：边 %1").arg(edgeId));
-
-    if (nodeOk && edgeOk) {
-        locateNavKind_ = LocateNavKind::Node;
-        locateAnchorId_ = nodeId;
-    } else if (nodeOk) {
-        locateNavKind_ = LocateNavKind::Node;
-        locateAnchorId_ = nodeId;
-    } else {
-        locateNavKind_ = LocateNavKind::Edge;
-        locateAnchorId_ = edgeId;
-    }
-}
-
-void MainWindow::onLocatePrev() { locateStep(-1); }
-void MainWindow::onLocateNext() { locateStep(1); }
-
-void MainWindow::locateStep(int delta)
-{
-    if (!view_ || !findNodeIdEdit_ || !findEdgeIdEdit_)
-        return;
-    if (locateNavKind_ == LocateNavKind::None) {
-        QMessageBox::information(this, tr("视图定位"), tr("请先点击「跳转」定位到某一节点或边，再使用上一个/下一个。"));
-        return;
-    }
-    int nextId = 0;
-    if (locateNavKind_ == LocateNavKind::Node) {
-        if (!view_->stepVisibleNodeId(locateAnchorId_, delta, &nextId)) {
-            QMessageBox::information(this, tr("视图定位"), tr("无法切换节点（当前子图中没有可用节点，或锚点已失效）。"));
-            resetLocateNavigation();
-            return;
-        }
-        locateAnchorId_ = nextId;
-        findNodeIdEdit_->setText(QString::number(nextId));
-        if (!view_->focusViewOnNodeId(nextId)) {
-            QMessageBox::information(this, tr("视图定位"), tr("无法对准该节点。"));
-            resetLocateNavigation();
-        } else {
-            appendOperationLog(tr("视图定位：切换到节点 %1").arg(nextId));
-        }
-        return;
-    }
-    if (!view_->stepVisibleEdgeId(locateAnchorId_, delta, &nextId)) {
-        QMessageBox::information(this, tr("视图定位"), tr("无法切换边（当前子图中没有可用边，或锚点已失效）。"));
-        resetLocateNavigation();
-        return;
-    }
-    locateAnchorId_ = nextId;
-    findEdgeIdEdit_->setText(QString::number(nextId));
-    if (!view_->focusViewOnEdgeId(nextId)) {
-        QMessageBox::information(this, tr("视图定位"), tr("无法对准该边。"));
-        resetLocateNavigation();
-    } else {
-        appendOperationLog(tr("视图定位：切换到边 %1").arg(nextId));
-    }
-}
-
-void MainWindow::resetLocateNavigation()
-{
-    locateNavKind_ = LocateNavKind::None;
-    locateAnchorId_ = 0;
-}
 
 void MainWindow::updateLeftTool(int id)
 {
     switch (id) {
-    case kToolSelect:   view_->setTool(TopoEditorView::Tool::Select); break;
-    case kToolAddNode:  view_->setTool(TopoEditorView::Tool::AddNode); break;
-    case kToolAddEdge:  view_->setTool(TopoEditorView::Tool::AddEdge); break;
-    case kToolKeepout:  view_->setTool(TopoEditorView::Tool::KeepoutPoly); break;
-    case kToolPassable: view_->setTool(TopoEditorView::Tool::PassablePoly); break;
-    case kToolMeasure:  view_->setTool(TopoEditorView::Tool::Measure); break;
-    case kToolRasterPaint:  view_->setTool(TopoEditorView::Tool::RasterPaint); break;
-    case kToolRasterErase:  view_->setTool(TopoEditorView::Tool::RasterErase); break;
-    case kToolRasterUnscan: view_->setTool(TopoEditorView::Tool::RasterUnscan); break;
-    case kToolRasterMask:   view_->setTool(TopoEditorView::Tool::RasterMask); break;
+    case kToolSelect:   view_->setTool(MapEditorView::Tool::Select); break;
+    case kToolMeasure:  view_->setTool(MapEditorView::Tool::Measure); break;
+    case kToolInitialPose: view_->setTool(MapEditorView::Tool::InitialPose); break;
+    case kToolRasterPaint:  view_->setTool(MapEditorView::Tool::RasterPaint); break;
+    case kToolRasterErase:  view_->setTool(MapEditorView::Tool::RasterErase); break;
+    case kToolRasterUnscan: view_->setTool(MapEditorView::Tool::RasterUnscan); break;
+    case kToolRasterMask:   view_->setTool(MapEditorView::Tool::RasterMask); break;
     default: break;
     }
 
@@ -965,10 +728,10 @@ void MainWindow::updateLeftTool(int id)
 void MainWindow::updateRasterShape(int id)
 {
     switch (id) {
-    case 0: view_->setRasterShape(TopoEditorView::RasterShape::Point); break;
-    case 1: view_->setRasterShape(TopoEditorView::RasterShape::Line); break;
-    case 2: view_->setRasterShape(TopoEditorView::RasterShape::Rect); break;
-    case 3: view_->setRasterShape(TopoEditorView::RasterShape::Polygon); break;
+    case 0: view_->setRasterShape(MapEditorView::RasterShape::Point); break;
+    case 1: view_->setRasterShape(MapEditorView::RasterShape::Line); break;
+    case 2: view_->setRasterShape(MapEditorView::RasterShape::Rect); break;
+    case 3: view_->setRasterShape(MapEditorView::RasterShape::Polygon); break;
     }
     syncRasterFillVisibility();
     refreshToolLegend();
@@ -981,17 +744,17 @@ void MainWindow::refreshToolLegend()
 
     const int lid = leftToolGrp_->checkedId();
     const QString common =
-        tr("\n%1 / %2 撤销/重做；Shift+滚轮缩放视图；Delete 删除选中节点或边。")
+        tr("\n%1 / %2 撤销/重做；滚轮缩放视图。")
             .arg(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText),
                  QKeySequence(QKeySequence::Redo).toString(QKeySequence::NativeText));
 
     if (isRasterToolId(lid)) {
         QString shapeName;
         switch (view_->rasterShape()) {
-        case TopoEditorView::RasterShape::Point:    shapeName = tr("单点（左键点击即绘）"); break;
-        case TopoEditorView::RasterShape::Line:     shapeName = tr("直线（左键拖拽）"); break;
-        case TopoEditorView::RasterShape::Rect:     shapeName = tr("矩形（左键拖拽，%1）").arg(view_->rasterFill() ? tr("填充") : tr("轮廓")); break;
-        case TopoEditorView::RasterShape::Polygon:  shapeName = tr("多边形（左键加点，右键撤销，中键提交，%1）").arg(view_->rasterFill() ? tr("填充") : tr("轮廓")); break;
+        case MapEditorView::RasterShape::Point:    shapeName = tr("单点（左键点击即绘）"); break;
+        case MapEditorView::RasterShape::Line:     shapeName = tr("直线（左键拖拽）"); break;
+        case MapEditorView::RasterShape::Rect:     shapeName = tr("矩形（左键拖拽，%1）").arg(view_->rasterFill() ? tr("填充") : tr("轮廓")); break;
+        case MapEditorView::RasterShape::Polygon:  shapeName = tr("多边形（左键加点，右键撤销，中键提交，%1）").arg(view_->rasterFill() ? tr("填充") : tr("轮廓")); break;
         }
         QString toolName;
         switch (lid) {
@@ -1010,28 +773,14 @@ void MainWindow::refreshToolLegend()
 
     switch (lid) {
     case kToolSelect:
-        legendLabel_->setText(tr("【选择】框选或点选节点与边；左键拖动画布平移。\n"
-                                 "在节点或边上右键可打开菜单（编辑属性、删除）。\n"
-                                 "右侧「视图定位」可按 ID 跳转。\n"
+        legendLabel_->setText(tr("【选择】拖动画布平移。\n"
                                  "%1").arg(common));
-        return;
-    case kToolAddNode:
-        legendLabel_->setText(
-            view_->useLlaCoordinates()
-                ? tr("【添加节点】左键放置节点。经纬度模式下可在节点编辑里填经纬高。\n%1").arg(common)
-                : tr("【添加节点】左键在空白处放置节点（世界坐标，米）。\n%1").arg(common));
-        return;
-    case kToolAddEdge:
-        legendLabel_->setText(tr("【添加边】左键点第一个节点后虚线跟随光标；右键取消重选；再左键点另一节点完成连接。\n%1").arg(common));
-        return;
-    case kToolKeepout:
-        legendLabel_->setText(tr("【禁区】左键添加顶点；右键撤销上一个点；中键闭合（至少三点）。\n%1").arg(common));
-        return;
-    case kToolPassable:
-        legendLabel_->setText(tr("【可行区】操作同禁区，用于标出可通行区域。\n%1").arg(common));
         return;
     case kToolMeasure:
         legendLabel_->setText(tr("【测距】左键按下并拖曳至另一点后松开，显示两点间直线距离（米）；约 5 秒后清除。\n%1").arg(common));
+        return;
+    case kToolInitialPose:
+        legendLabel_->setText(tr("【选初始位置】在已导入的地图上按下并拖动：起点是 X/Y，箭头方向是朝向；在右侧设置 Z 后发送初始位姿。\n%1").arg(common));
         return;
     default:
         legendLabel_->setText(tr("请选择左侧工具。"));
@@ -1040,69 +789,6 @@ void MainWindow::refreshToolLegend()
 }
 
 // ---- 文件操作 ----
-
-void MainWindow::onOpen()
-{
-    const QString path = QFileDialog::getOpenFileName(this, tr("打开路网"), {},
-                                                      tr("工程 (*.topo *.txt *.yaml *.yml);;All (*)"));
-    if (path.isEmpty())
-        return;
-    QString err;
-    if (!view_->loadProject(path, &err)) {
-        QMessageBox::warning(this, tr("打开失败"), err.isEmpty() ? tr("未知错误") : err);
-        appendOperationLog(tr("打开失败：%1").arg(err.isEmpty() ? tr("未知错误") : err));
-    } else {
-        view_->setActiveMapId(-1);
-        resetLocateNavigation();
-    }
-}
-
-bool MainWindow::confirmSaveDespiteDisconnectedTopo()
-{
-    if (!view_ || view_->isUndirectedTopoConnected())
-        return true;
-    const int k = view_->undirectedTopoComponentCount();
-    const auto r = QMessageBox::question(
-        this, tr("路网未全连通"),
-        tr("当前路网把边视为无向边后，共有 %1 个互不相通的区块（连通分量）。\n\n是否仍要保存？").arg(k),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    return r == QMessageBox::Yes;
-}
-
-void MainWindow::onSave()
-{
-    if (view_->currentPath().isEmpty()) {
-        onSaveAs();
-        return;
-    }
-    if (!confirmSaveDespiteDisconnectedTopo())
-        return;
-    QString err;
-    if (!view_->saveProject(view_->currentPath(), &err)) {
-        QMessageBox::warning(this, tr("保存失败"), err);
-        appendOperationLog(tr("保存失败：%1").arg(err));
-    }
-}
-
-void MainWindow::onSaveAs()
-{
-    QString path = QFileDialog::getSaveFileName(this, tr("路网另存为"), view_->currentPath(),
-                                                tr("YAML 工程 (*.yaml *.yml);;Topo 文本 (*.topo);;文本 (*.txt);;All (*)"));
-    if (path.isEmpty())
-        return;
-    const QString pl = path.toLower();
-    const bool knownExt = pl.endsWith(QLatin1String(".yaml")) || pl.endsWith(QLatin1String(".yml"))
-                          || pl.endsWith(QLatin1String(".topo")) || pl.endsWith(QLatin1String(".txt"));
-    if (!knownExt)
-        path += QLatin1String(".yaml");
-    if (!confirmSaveDespiteDisconnectedTopo())
-        return;
-    QString err;
-    if (!view_->saveProject(path, &err)) {
-        QMessageBox::warning(this, tr("保存失败"), err);
-        appendOperationLog(tr("保存失败：%1").arg(err));
-    }
-}
 
 void MainWindow::onOpenFolder()
 {
@@ -1124,22 +810,9 @@ void MainWindow::onOpenFolder()
         }
     }
 
-    // 路网地图: net.yaml
-    const QString netYaml = d.filePath(QStringLiteral("net.yaml"));
-    if (QFile::exists(netYaml)) {
-        QString err;
-        if (view_->loadProject(netYaml, &err)) {
-            view_->setActiveMapId(-1);
-            loaded++;
-        } else {
-            appendOperationLog(tr("路网加载失败: %1").arg(err));
-        }
-    }
-
-    resetLocateNavigation();
 
     if (loaded == 0)
-        appendOperationLog(tr("文件夹中未找到 map.yaml 或 net.yaml: %1").arg(dir));
+        appendOperationLog(tr("文件夹中未找到 map.yaml: %1").arg(dir));
     else
         appendOperationLog(tr("从文件夹加载完成: %1（%2 项）").arg(dir).arg(loaded));
 }
@@ -1207,7 +880,6 @@ void MainWindow::onRasterStateChanged()
                                        ? tr("（无栅格数据）")
                                        : y.rawText);
     }
-    syncMapConfigFromView();
 }
 
 void MainWindow::syncRasterFillVisibility()
@@ -1217,8 +889,8 @@ void MainWindow::syncRasterFillVisibility()
     const int lid = leftToolGrp_ ? leftToolGrp_->checkedId() : -1;
     const bool isEraser = (lid == kToolRasterErase);
     const auto shape = view_->rasterShape();
-    const bool isAreaShape = (shape == TopoEditorView::RasterShape::Rect ||
-                               shape == TopoEditorView::RasterShape::Polygon);
+    const bool isAreaShape = (shape == MapEditorView::RasterShape::Rect ||
+                               shape == MapEditorView::RasterShape::Polygon);
     // 橡皮时隐藏（自动填充），单点/直线时隐藏，其他工具+矩形/多边形时显示
     const bool show = !isEraser && isAreaShape;
     rasterFillCheck_->setVisible(show);
@@ -1352,12 +1024,17 @@ void MainWindow::startMode()
         if (!oldPcdEdit_->text().trimmed().isEmpty())
             args << QStringLiteral("map_path:=") + oldPcdEdit_->text().trimmed();
     } else if (mode == QStringLiteral("network_nav")) {
-        if (mapDirectoryEdit_->text().trimmed().isEmpty()) {
-            appendOperationLog(tr("路网导航需要地图目录"));
+        const QString directory = mapDirectoryEdit_->text().trimmed();
+        if (directory.isEmpty()) {
+            appendOperationLog(tr("室内地图导航需要地图目录"));
             return;
         }
-        args << QStringLiteral("map_directory:=") + mapDirectoryEdit_->text().trimmed()
+        args << QStringLiteral("map_directory:=") + directory
              << QStringLiteral("map_source:=") + mapSourceCombo_->currentText();
+        if (!pcdPathEdit_->text().trimmed().isEmpty())
+            args << QStringLiteral("map_path:=") + pcdPathEdit_->text().trimmed();
+        if (!tomogramPathEdit_->text().trimmed().isEmpty())
+            args << QStringLiteral("tomogram_path:=") + tomogramPathEdit_->text().trimmed();
     }
     if (!navProcess_) {
         navProcess_ = new QProcess(this);
@@ -1446,9 +1123,10 @@ void MainWindow::submitTask()
     } else {
         const double x = mode == QStringLiteral("network_nav") ? networkX_->value() : gpsX_->value();
         const double y = mode == QStringLiteral("network_nav") ? networkY_->value() : gpsY_->value();
+        const double z = mode == QStringLiteral("network_nav") ? networkZ_->value() : 0.0;
         const QString goal = QStringLiteral(
-            "{pose: {header: {frame_id: '%1/map'}, pose: {position: {x: %2, y: %3, z: 0.0}, orientation: {w: 1.0}}}}")
-            .arg(ns).arg(x, 0, 'g', 16).arg(y, 0, 'g', 16);
+            "{pose: {header: {frame_id: '%1/map'}, pose: {position: {x: %2, y: %3, z: %4}, orientation: {w: 1.0}}}}")
+            .arg(ns).arg(x, 0, 'g', 16).arg(y, 0, 'g', 16).arg(z, 0, 'g', 16);
         pendingTaskArgs_ = QStringList{QStringLiteral("action"), QStringLiteral("send_goal"),
                             QStringLiteral("/") + ns + QStringLiteral("/navigate_to_pose"),
                             QStringLiteral("nav2_msgs/action/NavigateToPose"), goal,
@@ -1529,19 +1207,6 @@ void MainWindow::stopMode()
         stopProcessGroup(navProcess_, navProcessGroupId_, 5000);
     }
     activeMode_.clear();
-}
-
-void MainWindow::onMapGoalRequested(double x, double y, double)
-{
-    if (modeTabs_->currentIndex() == 1) {
-        appendOperationLog(tr("雷达建图请下发矩形区域任务"));
-        return;
-    }
-    QDoubleSpinBox *sx = modeTabs_->currentIndex() == 2 ? networkX_ : gpsX_;
-    QDoubleSpinBox *sy = modeTabs_->currentIndex() == 2 ? networkY_ : gpsY_;
-    sx->setValue(x);
-    sy->setValue(y);
-    submitTask();
 }
 
 void MainWindow::onGpsGoalRequested(double latitude, double longitude, double altitude)

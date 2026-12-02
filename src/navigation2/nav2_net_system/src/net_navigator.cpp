@@ -434,7 +434,7 @@ void NetNavigator::handlePlanning(const geometry_msgs::msg::PoseStamped & goal)
 
   // 发送规划请求
   ComputePathToPose::Goal cp_goal;
-  cp_goal.use_start = false;              // 规划器自动找最近路网节点
+  cp_goal.use_start = false;              // Planner server obtains the current map-frame pose.
   cp_goal.goal = goal;
   cp_goal.goal.header.stamp = now();
   cp_goal.goal.header.frame_id = global_frame_;

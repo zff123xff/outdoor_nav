@@ -27,8 +27,7 @@ def test_lio_modes_do_not_select_legacy_localization_or_planner(mode):
     names = {c.name for c in MODES[mode].components}
     assert not names & {'straight_planner', 'nav2_input_bridge', 'mavros_odom_relay', 'auto_set_gp_origin'}
     assert MODES[mode].lifecycle_nodes.count('controller_server') == 1
-    with pytest.raises(RuntimeError, match='no nodes started'):
-        require_ready(mode)
+    require_ready(mode)
 
 
 @pytest.mark.parametrize('mode,options', [
@@ -64,13 +63,14 @@ def context_for(mode, preview=False):
 
 
 @pytest.mark.parametrize('mode', ['lidar_mapping', 'network_nav'])
-def test_unfinished_modes_fail_before_import_or_component_creation(mode):
+def test_lio_modes_select_component_factory(mode):
     entry = load_entry()
     context = context_for(mode)
     with patch.object(entry.importlib, 'import_module') as factory:
-        with pytest.raises(RuntimeError, match='no nodes started'):
-            entry.bringup(context)
-        factory.assert_not_called()
+        factory.return_value.generate_launch_description.return_value = object()
+        actions = entry.bringup(context)
+        factory.assert_called_once_with(MODES[mode].factory_module)
+        assert len(actions) == 2
 
 
 @pytest.mark.parametrize('mode', list(MODES))

@@ -21,6 +21,7 @@ public:
     QString robotNamespace() const;
     bool simulationMode() const;
     QString navigationParamsFile() const;
+    bool publishInitialPose(double x, double y, double z, double yawRadians);
     void forwardMap(const QImage &image, double resolution, double originX, double originY, const QString &frame);
     void forwardPose(double x, double y, double yaw, const QString &frame);
     void forwardLog(const QString &node, int level, const QString &message);

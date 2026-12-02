@@ -10,6 +10,7 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
 find_package(rcl_interfaces REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(Threads REQUIRED)
@@ -17,13 +18,12 @@ find_package(Threads REQUIRED)
 add_executable(map_edit
   src/main.cpp
   src/MainWindow.cpp
-  src/TopoEditorView.cpp
-  src/region_io.cpp
+  src/MapEditorView.cpp
   src/pgm_io.cpp
   src/map_yaml.cpp
   src/ros_map_bridge.cpp
   include/MainWindow.hpp
-  include/TopoEditorView.hpp
+  include/MapEditorView.hpp
   include/ros_map_bridge.hpp
 )
 
@@ -35,7 +35,7 @@ target_link_libraries(map_edit
   Qt${QT_VERSION_MAJOR}::Widgets
   Threads::Threads
 )
-ament_target_dependencies(map_edit rclcpp nav_msgs rcl_interfaces tf2_ros)
+ament_target_dependencies(map_edit rclcpp nav_msgs geometry_msgs rcl_interfaces tf2_ros)
 install(TARGETS map_edit DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 ament_package()

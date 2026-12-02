@@ -26,6 +26,10 @@ class CoordinationCoreTests(unittest.TestCase):
         state.localization_ok = False
         self.assertIn('LOCALIZATION_NOT_READY', state.check(10.5)[1])
 
+    def test_indoor_mode_rejects_legacy_road_tasks(self):
+        lease = TaskLease('network_nav', 2.0)
+        self.assertEqual(lease.acquire('a', 'road_network', True, 10), (False, 'MODE_MISMATCH'))
+
     def test_gate_fails_closed_on_stale_or_missing_inputs(self):
         gate = VelocityGate(.35, .5, .5)
         self.assertTrue(gate.allowed(10.2, 10, 10, True, 10, True))

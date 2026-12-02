@@ -1,9 +1,10 @@
 # ROS 2 map editor
 
-This package carries the Qt route and raster editor from `~/ww/map_editor` into
-the workspace and adds a ROS 2 bridge for live 2D mapping data. It displays a
-live `nav_msgs/msg/OccupancyGrid`, the matching robot pose, the grid origin,
-and the existing editable topology. It does not render the 3D point cloud.
+This package provides a Qt raster map editor with a ROS 2 bridge for live 2D
+mapping data. It displays a
+live `nav_msgs/msg/OccupancyGrid`, the matching robot pose, and the grid origin.
+It does not render the 3D point cloud. Road topology project parsing and
+node/edge editing have been removed.
 The robot overlay also follows `map -> base_link` TF when GPS navigation or
 2D AMCL does not publish `slam/map_pose`.
 
@@ -25,8 +26,10 @@ ros2 launch map_editor map_editor.launch.py robot_namespace:=robot_1
 The **GPS navigation** tab accepts a map-frame X/Y goal via `NavigateToPose`
 or a latitude/longitude/altitude goal via `gp_goal`. **LiDAR mapping** accepts
 an output directory, optional old PCD, and an ENU rectangle. It starts the
-mapping stack and sends an `AreaSearch` action. **Network navigation** accepts
-a map directory containing `net.yaml`, chooses PCD or 2D grid localization,
+mapping stack and sends an `AreaSearch` action. **Indoor map navigation** accepts
+a map directory containing a PCD or `map.yaml`, optionally selects any PCD file
+and a PCT `.pickle` layered planning map, chooses PCD or 2D grid localization,
+and accepts an X/Y/Z goal (Z selects the requested traversable layer),
 and sends a `NavigateToPose` action. The **Start navigation** button starts
 the selected navigation stack without a task; **Send task** also starts it if
 needed. Only one navigation mode may run at a time. **Stop navigation** sends
@@ -40,10 +43,27 @@ its navigation stack is active. Closing the editor also stops the navigation,
 mapping, task, and save command process groups it started; a separately
 launched simulator remains running.
 
+Selecting a PCD fills its containing map directory and loads `map.yaml` from
+that directory into the canvas when present. Navigation also reuses that grid
+for planning. Without `map.yaml`, startup generates a temporary grid from the
+PCD for 2D planning.
+
+For saved PCD localization, open the matching `map.yaml` grid in the editor (or
+wait for its live occupancy grid), choose **Select initial position** on the
+left, then press at the robot's approximate location and drag toward its
+heading. The blue arrow shows the selected pose. Enter the map-frame height
+in **Map initial pose**, start LiDAR mapping with an old PCD or
+indoor map navigation, then click **Send initial pose** after the localization
+node is ready. The editor publishes `/<robot_namespace>/initialpose` as a
+`PoseWithCovarianceStamped`. New-map LiDAR mapping has no saved map to localize
+against and does not require an initial pose.
+
 In the LiDAR tab, **Save mapping results** calls `/<ns>/optimize_and_save_map`.
 After sufficient keyframes and live grid observations, a new session directory
-contains the optimized PCD, trajectory, and `map.pgm`/`map.yaml`. `net.yaml`
-is drawn and saved separately in the editor.
+contains the optimized PCD, trajectory, and `map.pgm`/`map.yaml`. PCD navigation
+reuses a `map.yaml` in the selected map directory; if it is absent, startup
+generates a planning grid from the optimized PCD. Live LiDAR clouds
+supply local avoidance.
 
 For command-line full-stack operation use `bash launch_real.sh --full-stack
 nav_mode:=...` instead of the hardware-only process.

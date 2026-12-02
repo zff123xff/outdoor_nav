@@ -46,6 +46,10 @@ def _rewrite_param_value(param_name, value, prefix):
         if value.startswith("/livox/"):
             return prefix + value
         return value
+    if param_name.endswith('static_layer.map_topic'):
+        # Costmap2DROS lives under /<robot>/global_costmap; a relative
+        # "map" would resolve there instead of the map_server's /<robot>/map.
+        return prefix + '/' + value
     if param_name.rsplit('.', 1)[-1] in FRAME_PARAM_NAMES:
         return prefix.lstrip("/") + "/" + value
     return value

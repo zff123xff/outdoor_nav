@@ -5,27 +5,13 @@
 * @author     Wei Wang -> shaxikai@outlook.com
 * @date       2026.4.10
 * @version    V1.0.0
-* @brief      ROS 地图 YAML 解析与序列化及路网 YAML 文本判别辅助。
+* @brief      ROS 地图 YAML 解析与序列化。
 *
 *****************************************************************************/
 
 #include "map_yaml.hpp"
 
 #include <QRegularExpression>
-
-bool looksLikeTopoYamlText(const QString &text)
-{
-    static const QRegularExpression nodeSec(QStringLiteral(R"((^|\r?\n)\s*node:\s*(\r?\n|$))"),
-                                            QRegularExpression::MultilineOption);
-    if (!text.contains(nodeSec))
-        return false;
-    const QString head = text.left(4000);
-    static const QRegularExpression imageLine(QStringLiteral(R"(^\s*image\s*:\s*\S+)"),
-                                                QRegularExpression::MultilineOption);
-    if (imageLine.match(head).hasMatch())
-        return false;
-    return true;
-}
 
 static bool parseOriginList(const QString &inside, QVector<double> &out)
 {

@@ -27,5 +27,3 @@ struct RosMapYaml {
 
 bool parseRosMapYaml(const QString &text, RosMapYaml &out, QString *errorMsg = nullptr);
 QString serializeRosMapYaml(const RosMapYaml &base, const QString &imageFilename);
-
-bool looksLikeTopoYamlText(const QString &text);

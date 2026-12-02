@@ -28,12 +28,15 @@ lidar_mapping    Indoor or outdoor LiDAR-IMU mapping and localization. Starts
                  SLAM mapping; map_path:=old.pcd is optional for incremental
                  updates; map_output_dir is required. Search with the
                  /<ns>/area_search action using coordinate_mode:=COORDINATE_ENU.
-network_nav      Road-network navigation on a PCD or 2D grid map. Requires
-                 map_directory/net.yaml plus optimized_map.pcd or map.yaml.
+network_nav      Indoor map navigation. PCD mode reads optimized_map.pcd and
+                 reuses map.yaml when present, otherwise derives a temporary
+                 2D planning grid; grid mode reads map.yaml.
                  map_source:=pcd|grid selects the localization source.
+                 tomogram_path:=site_go2.pickle selects PCT layered planning
+                 with PCD localization and an explicit goal height for upper floors.
 
 `lidar_mapping` starts the LiDAR SLAM and area-search stack. `network_nav`
-starts net_planner_action_server and net_navigator without straight_planner.
+starts map_server, planner_server and net_navigator without straight_planner.
 --describe-mode prints selected components, lifecycle nodes, action ownership
 and blockers without ROS, installed packages, device access or motion.
 

@@ -16,7 +16,7 @@
 #include <QStringList>
 #include <QVector>
 
-class TopoEditorView;
+class MapEditorView;
 class QLabel;
 class QButtonGroup;
 class QAction;
@@ -49,9 +49,6 @@ public slots:
     void onLivePose(double x, double y, double yaw, const QString &frame);
 
 private slots:
-    void onOpen();
-    void onSave();
-    void onSaveAs();
     void onOpenFolder();
     void onOpenRasterMap();
     void onSaveRasterMap();
@@ -60,12 +57,6 @@ private slots:
     void updateRasterShape(int id);
     void refreshToolLegend();
     void syncUndoRedoActions();
-    void syncMapConfigFromView();
-    void onCoordButtonClicked(QAbstractButton *btn);
-    void onOriginEdited();
-    void onFindJump();
-    void onLocatePrev();
-    void onLocateNext();
     void appendOperationLog(const QString &message);
     void onRasterStateChanged();
     void syncRasterFillVisibility();
@@ -73,18 +64,10 @@ private slots:
     void stopMode();
     void submitTask();
     void saveMappingResults();
-    void onMapGoalRequested(double x, double y, double z);
     void onGpsGoalRequested(double latitude, double longitude, double altitude);
 
 private:
-    enum class LocateNavKind { None, Node, Edge };
-
-    bool runOriginSetupDialog(double *outLatDeg, double *outLonDeg, double *outAltM);
-    void locateStep(int delta);
-    void resetLocateNavigation();
-    bool confirmSaveDespiteDisconnectedTopo();
-
-    TopoEditorView *view_ = nullptr;
+    MapEditorView *view_ = nullptr;
     RosMapBridge *rosBridge_ = nullptr;
     QLabel *legendLabel_ = nullptr;
     QButtonGroup *leftToolGrp_ = nullptr;
@@ -96,20 +79,7 @@ private:
     QAction *actRedo_ = nullptr;
     QStackedWidget *toolbarStack_ = nullptr;
 
-    QGroupBox *mapConfigGroup_ = nullptr;
-    QGroupBox *viewLocateGroup_ = nullptr;
     QGroupBox *helpGroup_ = nullptr;
-    QButtonGroup *coordButtonGroup_ = nullptr;
-    QRadioButton *radioCoordLocal_ = nullptr;
-    QRadioButton *radioCoordGeo_ = nullptr;
-    QWidget *originPanel_ = nullptr;
-    QDoubleSpinBox *originLon_ = nullptr;
-    QDoubleSpinBox *originLat_ = nullptr;
-    QDoubleSpinBox *originAlt_ = nullptr;
-    bool suppressOriginSync_ = false;
-
-    QLineEdit *findNodeIdEdit_ = nullptr;
-    QLineEdit *findEdgeIdEdit_ = nullptr;
     QPlainTextEdit *opLogEdit_ = nullptr;
     QComboBox *logNodeCombo_ = nullptr;
     QComboBox *logLevelCombo_ = nullptr;
@@ -119,10 +89,6 @@ private:
     QAction *actShowMask_ = nullptr;
     QAction *actTranslate_ = nullptr;
     QAction *actRotate_ = nullptr;
-    QMenu *subMapMenu_ = nullptr;
-
-    LocateNavKind locateNavKind_ = LocateNavKind::None;
-    int locateAnchorId_ = 0;
     QString liveMapFrame_;
     double liveOriginX_ = 0.0;
     double liveOriginY_ = 0.0;
@@ -130,6 +96,8 @@ private:
     QTabWidget *modeTabs_ = nullptr;
     QLineEdit *namespaceEdit_ = nullptr;
     QLineEdit *mapDirectoryEdit_ = nullptr;
+    QLineEdit *pcdPathEdit_ = nullptr;
+    QLineEdit *tomogramPathEdit_ = nullptr;
     QLineEdit *mapOutputEdit_ = nullptr;
     QLineEdit *oldPcdEdit_ = nullptr;
     QComboBox *mapSourceCombo_ = nullptr;
@@ -144,6 +112,12 @@ private:
     QDoubleSpinBox *mappingWidth_ = nullptr;
     QDoubleSpinBox *networkX_ = nullptr;
     QDoubleSpinBox *networkY_ = nullptr;
+    QDoubleSpinBox *networkZ_ = nullptr;
+    QDoubleSpinBox *initialX_ = nullptr;
+    QDoubleSpinBox *initialY_ = nullptr;
+    QDoubleSpinBox *initialZ_ = nullptr;
+    double initialYawRadians_ = 0.0;
+    bool initialPoseSelected_ = false;
     QProcess *navProcess_ = nullptr;
     QProcess *taskProcess_ = nullptr;
     QProcess *saveProcess_ = nullptr;

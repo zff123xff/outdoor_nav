@@ -1,24 +1,22 @@
 /**
 ******************************************************************************
 *
-* @file       TopoEditorView.hpp
+* @file       MapEditorView.hpp
 * @author     Wei Wang -> shaxikai@outlook.com
 * @date       2026.4.10
 * @version    V1.0.0
-* @brief      路网拓扑 QGraphicsView 编辑画布：节点/边/区域绘制与交互，栅格底图显示与编辑。
+* @brief      栅格地图显示与编辑画布。
 *
 *****************************************************************************/
 
 #pragma once
 
-#include "region_io.hpp"
 #include "pgm_io.hpp"
 #include "map_yaml.hpp"
 
 #include <QEvent>
 #include <QPoint>
 #include <QGraphicsView>
-#include <QPair>
 #include <QPointF>
 #include <QPixmap>
 #include <QRectF>
@@ -28,7 +26,6 @@
 #include <QSet>
 #include <QImage>
 
-#include "topo_map.hpp"
 
 class QFocusEvent;
 class QGraphicsItem;
@@ -39,58 +36,26 @@ class QGraphicsEllipseItem;
 class QGraphicsLineItem;
 class QGraphicsPixmapItem;
 
-class TopoEditorView : public QGraphicsView
+class MapEditorView : public QGraphicsView
 {
     Q_OBJECT
 public:
-    enum class Tool { Select, AddNode, AddEdge, KeepoutPoly, PassablePoly, Measure,
+    enum class Tool { Select, Measure, InitialPose,
                       RasterPaint, RasterErase, RasterUnscan, RasterMask };
     enum class RasterShape { Point, Line, Rect, Polygon };
 
-    explicit TopoEditorView(QWidget *parent = nullptr);
-
-    void setActiveMapId(int mapId);
-    int activeMapId() const { return mapId_; }
-    QVector<QPair<int, QString>> subMapOptions() const;
+    explicit MapEditorView(QWidget *parent = nullptr);
 
     void setTool(Tool t);
     Tool tool() const { return tool_; }
 
     void newProject();
-    bool loadProject(const QString &path, QString *err = nullptr);
-    bool saveProject(const QString &path, QString *err = nullptr);
-    QString currentPath() const { return path_; }
-    void setCurrentPath(const QString &p) { path_ = p; }
-
-    bool canUndo() const;
-    bool canRedo() const;
-
-    /// 无向图意义下路网是否全连通
-    bool isUndirectedTopoConnected() const { return topo_.isUndirectedTopoConnected(); }
-    int undirectedTopoComponentCount() const { return topo_.countUndirectedTopoComponents(); }
-
-    bool useLlaCoordinates() const { return topo_.useLlaCoordinates; }
-    bool refLlaValid() const { return topo_.refLlaValid; }
-    double refLatDeg() const { return topo_.refLatDeg; }
-    double refLonDeg() const { return topo_.refLonDeg; }
-    double refAltM() const { return topo_.refAltM; }
-
-    void activateLlaModeWithOrigin(double latDeg, double lonDeg, double altM);
-    void resumeLlaModeWithStoredRef();
-    void commitReferenceAndRecomputeNodes(double latDeg, double lonDeg, double altM);
-
-    bool focusViewOnNodeId(int nodeId);
-    bool focusViewOnEdgeId(int edgeId);
-    bool focusViewOnNodeAndEdge(int nodeId, int edgeId);
-
-    bool stepVisibleNodeId(int fromId, int delta, int *outId) const;
-    bool stepVisibleEdgeId(int fromId, int delta, int *outId) const;
-
     // ---- 栅格地图 ----
 
     bool hasRasterMap() const;
     void setLiveOccupancyMap(const QImage &image, double resolution, double originX, double originY);
     void setLiveRobotPose(double x, double y, double yaw);
+    void setInitialPoseMarker(double x, double y, double yawRadians);
     bool loadRasterMap(const QString &yamlPath, QString *err = nullptr);
     bool saveRasterMap(const QString &yamlAbsDir, const QString &pgmFilename, QString *err = nullptr);
     bool saveMaskMap(const QString &yamlAbsDir, const QString &pgmFilename, QString *err = nullptr);
@@ -110,8 +75,6 @@ public:
     bool canUndoRaster() const;
     bool canRedoRaster() const;
 
-    void snapNodesToGrid(double step);
-
     void translateMapData(double dx, double dy);
     void rotateMapData(double cx, double cy, double angleDeg);
 
@@ -123,26 +86,20 @@ public:
     QPointF pixelIdxToWorld(int idx) const;
 
 public slots:
-    void undo();
-    void redo();
-    void finishPolygon();
-    void deleteSelection();
     void zoomIn();
     void zoomOut();
     void zoomReset();
-    void setUseLlaCoordinates(bool on);
 
     // 栅格 undo/redo
     void undoRaster();
     void redoRaster();
 
 signals:
-    void mapGoalRequested(double x, double y, double z);
-    void gpsGoalRequested(double latitude, double longitude, double altitude);
     void undoRedoAvailabilityChanged();
-    void useLlaCoordinatesChanged();
     void operationLogged(const QString &message);
     void rasterStateChanged();
+    void initialPoseSelected(double x, double y, double yawRadians);
+    void initialPoseCleared();
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
@@ -156,11 +113,6 @@ protected:
     void focusOutEvent(QFocusEvent *event) override;
 
 private:
-    struct MapSnapshot {
-        TopoMap topo;
-        QVector<RegionPolygon> regions;
-    };
-
     struct PixelChange {
         bool isMask = false;
         int idx = 0;
@@ -168,40 +120,15 @@ private:
         quint16 next = 0;
     };
 
-    void recordUndoCheckpoint();
-    void clearUndoHistory();
     void rebuildScene();
-    void updatePolyDraft();
-    bool tryNodeScenePos(int nodeId, QPointF *outScene) const;
-    bool tryEdgeSceneRect(int edgeId, QRectF *outRect) const;
-    void updateEdgePreview(const QPointF &cursorScene);
-    void clearEdgePreview();
     void clearMeasureOverlay();
     void updateMeasureVisual(const QPointF &sceneA, const QPointF &sceneB);
+    void updateInitialPoseVisual(const QPointF &sceneA, const QPointF &sceneB);
     void updateCursorHud(const QPoint &viewportPos);
     QPointF sceneToWorld(const QPointF &scenePt) const;
     QPointF worldToScene(const QPointF &w) const;
-    int nextNodeId() const;
-    int nextEdgeId() const;
-    int nextRegionId() const;
-    QGraphicsItem *nodeItemAt(const QPointF &scenePos) const;
-    int nodeIdFromItem(QGraphicsItem *it) const;
-    QGraphicsItem *topoHitItemAt(const QPointF &scenePos) const;
-    void showSelectContextMenu(const QPoint &viewportPos, QGraphicsItem *hit);
-    void publishGoalPoseMapFrame(double eastM, double northM, double upM);
-    bool tryResolveNodeWgs84Lla(int nodeId, double *latDeg, double *lonDeg, double *altM) const;
-    void publishGpGoalNavSatFix(double latDeg, double lonDeg, double altM);
-    bool tryRosSetupBashPrefix(QString *outPrefix, QString *errOut) const;
-    void deleteTopoNodeId(int id);
-    void deleteTopoEdgeId(int edgeId);
-    void openEditNodeDialog(int nodeId);
-    void openEditEdgeDialog(int edgeId);
     void clearSpacePanState();
     void updateSpacePanCursor();
-
-    double sceneToViewportScale() const;
-    double effectiveNodeRadiusScene() const;
-    void updateTopoNodeVisualScale();
 
     // ---- 栅格渲染 ----
     void rebuildRasterCaches();
@@ -228,27 +155,21 @@ private:
     void clearRasterCursorCircle();
     void rotatePgmAndMask(double cx, double cy, double cosA, double sinA);
 
-    TopoMap topo_;
-    QVector<RegionPolygon> regions_;
-    QString path_;
-    int mapId_ = -1;
     Tool tool_ = Tool::Select;
-
-    int edgePickA_ = -1;
-    QVector<QPointF> polyDraft_;
-    bool polyIsKeepout_ = true;
-    QGraphicsPathItem *draftItem_ = nullptr;
-    QGraphicsLineItem *edgePreviewLine_ = nullptr;
 
     bool measureDragging_ = false;
     QPointF measureAnchorScene_;
     QGraphicsLineItem *measureLine_ = nullptr;
     QGraphicsTextItem *measureText_ = nullptr;
+    QGraphicsPathItem *initialPoseArrow_ = nullptr;
+    QPointF initialPoseAnchorScene_;
+    bool initialPoseDragging_ = false;
+    bool hasInitialPoseMarker_ = false;
+    double initialMarkerX_ = 0.0;
+    double initialMarkerY_ = 0.0;
+    double initialMarkerYaw_ = 0.0;
     QTimer measureClearTimer_;
     QLabel *cursorHud_ = nullptr;
-
-    QVector<MapSnapshot> undoStack_;
-    QVector<MapSnapshot> redoStack_;
 
     bool spaceDown_ = false;
     bool spacePanDragging_ = false;
@@ -304,5 +225,4 @@ private:
     static constexpr int kMaxRasterUndo = 100;
 
     static constexpr double kScale = 40.0;
-    static constexpr int kMaxUndo = 100;
 };

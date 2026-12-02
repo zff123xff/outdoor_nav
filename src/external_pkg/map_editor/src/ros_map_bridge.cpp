@@ -5,6 +5,7 @@
 #include <cmath>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 
 class RosMapBridge::BridgeNode : public rclcpp::Node
 {
@@ -54,6 +55,8 @@ public:
                     owner->forwardPose(x, y, yaw, frame);
                 }, Qt::QueuedConnection);
             });
+        initialPosePub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
+            "initialpose", rclcpp::QoS(10));
         logSub_ = create_subscription<rcl_interfaces::msg::Log>(
             "/rosout", rclcpp::QoS(100).reliable(),
             [this](rcl_interfaces::msg::Log::ConstSharedPtr msg) {
@@ -91,11 +94,35 @@ public:
         });
     }
 
+    bool publishInitialPose(double x, double y, double z, double yawRadians)
+    {
+        if (!initialPosePub_ || initialPosePub_->get_subscription_count() == 0)
+            return false;
+        geometry_msgs::msg::PoseWithCovarianceStamped message;
+        message.header.stamp = now();
+        const auto namespaceName = std::string(get_namespace()).substr(1);
+        message.header.frame_id = namespaceName.empty() ? "map" : namespaceName + "/map";
+        message.pose.pose.position.x = x;
+        message.pose.pose.position.y = y;
+        message.pose.pose.position.z = z;
+        message.pose.pose.orientation.z = std::sin(yawRadians / 2.0);
+        message.pose.pose.orientation.w = std::cos(yawRadians / 2.0);
+        message.pose.covariance[0] = 0.25 * 0.25;
+        message.pose.covariance[7] = 0.25 * 0.25;
+        message.pose.covariance[14] = 0.25 * 0.25;
+        message.pose.covariance[21] = 0.1 * 0.1;
+        message.pose.covariance[28] = 0.1 * 0.1;
+        message.pose.covariance[35] = 0.26 * 0.26;
+        initialPosePub_->publish(message);
+        return true;
+    }
+
 private:
     RosMapBridge *owner_;
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr mapSub_;
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr staticMapSub_;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr poseSub_;
+    rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initialPosePub_;
     rclcpp::Subscription<rcl_interfaces::msg::Log>::SharedPtr logSub_;
     std::string mapFrame_, baseFrame_;
     std::shared_ptr<tf2_ros::Buffer> tfBuffer_;
@@ -135,6 +162,11 @@ bool RosMapBridge::simulationMode() const
 QString RosMapBridge::navigationParamsFile() const
 {
     return node_ ? QString::fromStdString(node_->get_parameter("navigation_params_file").as_string()) : QString();
+}
+
+bool RosMapBridge::publishInitialPose(double x, double y, double z, double yawRadians)
+{
+    return node_ && node_->publishInitialPose(x, y, z, yawRadians);
 }
 
 void RosMapBridge::forwardMap(const QImage &image, double resolution, double originX, double originY, const QString &frame)
