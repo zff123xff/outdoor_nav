@@ -12,6 +12,7 @@
 #include "nav2_msgs/action/navigate_to_pose.hpp"
 #include "nav2_util/lifecycle_node.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
+#include "rclcpp_lifecycle/lifecycle_publisher.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
@@ -38,6 +39,7 @@ private:
   bool isActive();
   void finishGoal(bool success);
   void cancelFollowPath();
+  void clearGlobalPath();
   nav_msgs::msg::Path buildStraightPath(const geometry_msgs::msg::PoseStamped &, const geometry_msgs::msg::PoseStamped &) const;
   std::string global_frame_, robot_frame_, controller_id_, goal_checker_id_, action_name_;
   double path_step_m_, planning_period_s_, max_path_length_m_;
@@ -46,6 +48,7 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr stop_sub_, area_search_sub_;
+  rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr global_path_pub_;
   rclcpp_action::Client<FollowPath>::SharedPtr action_client_;
   rclcpp_action::Server<Navigate>::SharedPtr navigation_server_;
   std::shared_ptr<NavigationHandle> navigation_goal_;
