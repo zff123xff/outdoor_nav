@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <new>
+#include <exception>
 #include <chrono>
 #include <string>
 #include <limits>
@@ -23,6 +24,7 @@
 #include <utility>
 
 #include "nav2_regulated_pure_pursuit_controller/regulated_pure_pursuit_controller.hpp"
+#include "nav2_regulated_pure_pursuit_controller/planar_frame_utils.hpp"
 #include "nav2_core/exceptions.hpp"
 #include "nav2_util/node_utils.hpp"
 #include "nav2_util/geometry_utils.hpp"
@@ -33,7 +35,6 @@ using std::min;
 using std::max;
 using std::abs;
 using nav2_util::declare_parameter_if_not_declared;
-using nav2_util::geometry_utils::euclidean_distance;
 using namespace nav2_costmap_2d;  // NOLINT
 using rcl_interfaces::msg::ParameterType;
 
@@ -42,6 +43,63 @@ namespace nav2_regulated_pure_pursuit_controller
 
 namespace
 {
+double planarDistance(
+  const geometry_msgs::msg::PoseStamped & a,
+  const geometry_msgs::msg::PoseStamped & b)
+{
+  return std::hypot(a.pose.position.x - b.pose.position.x,
+                    a.pose.position.y - b.pose.position.y);
+}
+
+geometry_msgs::msg::TransformStamped identityTransform(
+  const std::string & frame, const builtin_interfaces::msg::Time & stamp)
+{
+  geometry_msgs::msg::TransformStamped transform;
+  transform.header.frame_id = frame;
+  transform.child_frame_id = frame;
+  transform.header.stamp = stamp;
+  transform.transform.rotation.w = 1.0;
+  return transform;
+}
+
+void setPlanMetadata(
+  nav_msgs::msg::Path & path, const std::string & frame,
+  const builtin_interfaces::msg::Time & stamp,
+  const geometry_msgs::msg::Quaternion * terminal_orientation = nullptr)
+{
+  path.header.frame_id = frame;
+  path.header.stamp = stamp;
+  for (size_t i = 0; i < path.poses.size(); ++i) {
+    auto & pose = path.poses[i];
+    pose.header.frame_id = frame;
+    pose.header.stamp = stamp;
+    if (i + 1 < path.poses.size()) {
+      const double dx = path.poses[i + 1].pose.position.x - pose.pose.position.x;
+      const double dy = path.poses[i + 1].pose.position.y - pose.pose.position.y;
+      if (std::hypot(dx, dy) > 1e-9) {
+        tf2::Quaternion orientation;
+        orientation.setRPY(0.0, 0.0, std::atan2(dy, dx));
+        pose.pose.orientation = tf2::toMsg(orientation);
+      }
+    }
+  }
+  if (!path.poses.empty()) {
+    if (terminal_orientation) {
+      path.poses.back().pose.orientation = *terminal_orientation;
+    } else if (path.poses.size() > 1) {
+      path.poses.back().pose.orientation = path.poses[path.poses.size() - 2].pose.orientation;
+    }
+    path.poses.back().header.frame_id = frame;
+    path.poses.back().header.stamp = stamp;
+  }
+}
+
+bool finitePath(const nav_msgs::msg::Path & path)
+{
+  return std::all_of(path.poses.begin(), path.poses.end(),
+    [](const auto & pose) {return planar_frame_utils::finitePose(pose);});
+}
+
 const char * motionModeLabel(const std::string & mode)
 {
   if (mode == "backup") {return "后退";}
@@ -268,7 +326,7 @@ void RegulatedPurePursuitController::configure(
   node->get_parameter(plugin_name_ + ".backup_recovery_distance", backup_recovery_distance_);
   node->get_parameter(plugin_name_ + ".backup_recovery_speed", backup_recovery_speed_);
   if (!std::isfinite(backup_recovery_trigger_cost_) || backup_recovery_trigger_cost_ <= 0.0 ||
-    backup_recovery_trigger_cost_ >= INSCRIBED_INFLATED_OBSTACLE ||
+    backup_recovery_trigger_cost_ > LETHAL_OBSTACLE ||
     !std::isfinite(backup_recovery_distance_) || backup_recovery_distance_ <= 0.0 ||
     !std::isfinite(backup_recovery_speed_) || backup_recovery_speed_ <= 0.0)
   {
@@ -321,6 +379,7 @@ void RegulatedPurePursuitController::configure(
   }
 
   global_path_pub_ = node->create_publisher<nav_msgs::msg::Path>("received_global_plan", 1);
+  local_plan_pub_ = node->create_publisher<nav_msgs::msg::Path>("local_plan", 1);
   carrot_pub_ = node->create_publisher<geometry_msgs::msg::PointStamped>("lookahead_point", 1);
   carrot_arc_pub_ = node->create_publisher<nav_msgs::msg::Path>("lookahead_collision_arc", 1);
 
@@ -333,12 +392,16 @@ void RegulatedPurePursuitController::configure(
 void RegulatedPurePursuitController::cleanup()
 {
   path_hysteresis_.reset();
+  global_plan_progress_index_ = 0;
+  global_base_s_ = 0.0;
+  have_last_planning_goal_ = false;
   RCLCPP_INFO(
     logger_,
     "Cleaning up controller: %s of type"
     " regulated_pure_pursuit_controller::RegulatedPurePursuitController",
     plugin_name_.c_str());
   global_path_pub_.reset();
+  local_plan_pub_.reset();
   carrot_pub_.reset();
   carrot_arc_pub_.reset();
 }
@@ -346,6 +409,9 @@ void RegulatedPurePursuitController::cleanup()
 void RegulatedPurePursuitController::activate()
 {
   path_hysteresis_.reset();
+  global_plan_progress_index_ = 0;
+  global_base_s_ = 0.0;
+  have_last_planning_goal_ = false;
   last_heading_mode_ = "idle";
   rotation_command_ = 0.0;
   reached_xy_tolerance_ = false;
@@ -359,6 +425,7 @@ void RegulatedPurePursuitController::activate()
     "regulated_pure_pursuit_controller::RegulatedPurePursuitController",
     plugin_name_.c_str());
   global_path_pub_->on_activate();
+  local_plan_pub_->on_activate();
   carrot_pub_->on_activate();
   carrot_arc_pub_->on_activate();
   // Add callback for dynamic parameters
@@ -372,12 +439,16 @@ void RegulatedPurePursuitController::activate()
 void RegulatedPurePursuitController::deactivate()
 {
   path_hysteresis_.reset();
+  global_plan_progress_index_ = 0;
+  global_base_s_ = 0.0;
+  have_last_planning_goal_ = false;
   RCLCPP_INFO(
     logger_,
     "Deactivating controller: %s of type "
     "regulated_pure_pursuit_controller::RegulatedPurePursuitController",
     plugin_name_.c_str());
   global_path_pub_->on_deactivate();
+  local_plan_pub_->on_deactivate();
   carrot_pub_->on_deactivate();
   carrot_arc_pub_->on_deactivate();
   dyn_params_handler_.reset();
@@ -417,8 +488,57 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
   ++cycle_seq_;
 
   nav2_costmap_2d::Costmap2D * costmap = costmap_ros_->getCostmap();
+  const std::string planning_frame = costmap_ros_->getGlobalFrameID();
+  const std::string base_frame = costmap_ros_->getBaseFrameID();
+  if (planning_frame.empty() || base_frame.empty() || pose.header.frame_id.empty() ||
+    global_plan_.header.frame_id.empty() || global_plan_.poses.empty())
+  {
+    throw nav2_core::PlannerException("RPP requires non-empty robot pose and global path frames");
+  }
+  const rclcpp::Time control_time(pose.header.stamp, clock_->get_clock_type());
+  geometry_msgs::msg::TransformStamped planning_from_robot;
+  geometry_msgs::msg::TransformStamped planning_from_path;
+  try {
+    // The controller server provides a common stamp. Do not spend multiple
+    // control periods waiting for an unavailable transform in the plugin.
+    const auto timeout = rclcpp::Duration::from_seconds(std::min(
+      tf2::durationToSec(transform_tolerance_), control_duration_ * 0.5));
+    planning_from_robot = pose.header.frame_id == planning_frame ?
+      identityTransform(planning_frame, pose.header.stamp) :
+      tf_->lookupTransform(planning_frame, pose.header.frame_id, control_time, timeout);
+    planning_from_path = global_plan_.header.frame_id == planning_frame ?
+      identityTransform(planning_frame, pose.header.stamp) :
+      tf_->lookupTransform(planning_frame, global_plan_.header.frame_id, control_time, timeout);
+  } catch (const tf2::TransformException & ex) {
+    RCLCPP_ERROR_THROTTLE(logger_, *clock_, 2000,
+      "RPP frame conversion failed at control stamp %.9f (%s <- %s / %s <- %s): %s",
+      control_time.seconds(), planning_frame.c_str(), pose.header.frame_id.c_str(),
+      planning_frame.c_str(), global_plan_.header.frame_id.c_str(), ex.what());
+    throw nav2_core::PlannerException("RPP could not obtain control-cycle TF snapshot");
+  }
+  geometry_msgs::msg::PoseStamped planning_pose;
+  nav_msgs::msg::Path planning_global_plan;
+  if (!planar_frame_utils::transformRobotPose(
+      pose, planning_from_robot, planning_frame, planning_pose) ||
+    !planar_frame_utils::transformPathToPlane(
+      global_plan_, planning_from_path, planning_frame, planning_pose.pose.position.z,
+      control_time, planning_global_plan) || !finitePath(planning_global_plan))
+  {
+    throw nav2_core::PlannerException("RPP rejected invalid pose or global path frame conversion");
+  }
+  // TF lookup is deliberately complete before taking the costmap lock.
   std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> lock(*(costmap->getMutex()));
+  // Roll back persistent decisions if any later check rejects this cycle.
+  auto state = std::tie(
+    global_plan_progress_index_, global_base_s_, global_geometry_rev_, path_hysteresis_,
+    anchor_start_, anchor_end_, anchor_pose_, last_planning_goal_, have_last_planning_goal_,
+    rotation_command_, rotation_direction_, rotating_to_path_, reached_xy_tolerance_,
+    last_heading_mode_, backup_active_, backup_exhausted_, backup_start_x_, backup_start_y_,
+    backup_target_distance_, backup_started_, candidate_source_);
+  auto previous = std::apply([](const auto & ... values) {return std::make_tuple(values ...);}, state);
+  auto old_plan = std::move(local_plan_);
   const char * allocation_stage = "goal checker";
+  bool command_collision = false;
   try {
 
   // Update for the current goal checker's state
@@ -432,11 +552,12 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
 
   double backup_linear = 0.0, backup_angular = 0.0;
   allocation_stage = "backup check";
-  if (computeBackupCommand(pose, backup_linear, backup_angular)) {
+  if (computeBackupCommand(planning_pose, backup_linear, backup_angular)) {
     path_hysteresis_.reset();
     if (use_collision_detection_ && isCollisionImminent(
-        pose, backup_linear, backup_angular, backup_recovery_distance_))
+        planning_pose, backup_linear, backup_angular, backup_recovery_distance_))
     {
+      command_collision = true;
       throw nav2_core::PlannerException("Backup recovery collision check blocked motion");
     }
     if (last_heading_mode_ != "backup") {
@@ -446,18 +567,31 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
       last_heading_mode_ = "backup";
     }
     geometry_msgs::msg::TwistStamped command;
-    command.header = pose.header;
+    command.header.frame_id = base_frame;
+    command.header.stamp = pose.header.stamp;
     command.twist.linear.x = backup_linear;
     return command;
   }
 
   // get local plan
   allocation_stage = "local path selection";
-  local_plan_ = getLocalPlan(pose);
+  local_plan_ = getLocalPlan(planning_pose, planning_global_plan);
+  if (local_plan_pub_) {local_plan_pub_->publish(local_plan_);}
+  if (log_path_trace_ && planning_global_plan.poses.size() > 1 && local_plan_.poses.size() > 1) {
+    RCLCPP_INFO(logger_, "[RPP_TRACE_PLAN] cycle=%llu source=%s guide_next=(%.3f,%.3f) "
+      "local_frame=%s start=(%.3f,%.3f) "
+      "next=(%.3f,%.3f) end=(%.3f,%.3f)",
+      static_cast<unsigned long long>(cycle_seq_), candidate_source_.c_str(),
+      planning_global_plan.poses[1].pose.position.x, planning_global_plan.poses[1].pose.position.y,
+      local_plan_.header.frame_id.c_str(),
+      local_plan_.poses.front().pose.position.x, local_plan_.poses.front().pose.position.y,
+      local_plan_.poses[1].pose.position.x, local_plan_.poses[1].pose.position.y,
+      local_plan_.poses.back().pose.position.x, local_plan_.poses.back().pose.position.y);
+  }
   
-  // Transform path to robot base frame
+  // Compute yaw-relative planar tracking coordinates.
   allocation_stage = "local path transform/publication";
-  auto transformed_plan = transformGlobalPlan(pose);
+  auto transformed_plan = transformGlobalPlan(planning_pose);
 
   // Find look ahead distance and point on path and publish
   allocation_stage = "lookahead";
@@ -475,7 +609,19 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
   }
 
   auto carrot_pose = getLookAheadPoint(lookahead_dist, transformed_plan);
-  carrot_pub_->publish(createCarrotMsg(carrot_pose));
+  const double pose_yaw = tf2::getYaw(planning_pose.pose.orientation);
+  const double carrot_planning_x = planning_pose.pose.position.x +
+    std::cos(pose_yaw) * carrot_pose.pose.position.x -
+    std::sin(pose_yaw) * carrot_pose.pose.position.y;
+  const double carrot_planning_y = planning_pose.pose.position.y +
+    std::sin(pose_yaw) * carrot_pose.pose.position.x +
+    std::cos(pose_yaw) * carrot_pose.pose.position.y;
+  auto display_carrot = createCarrotMsg(carrot_pose);
+  display_carrot->header = planning_pose.header;
+  display_carrot->point.x = carrot_planning_x;
+  display_carrot->point.y = carrot_planning_y;
+  display_carrot->point.z = planning_pose.pose.position.z;
+  carrot_pub_->publish(std::move(display_carrot));
 
   double linear_vel, angular_vel;
 
@@ -504,20 +650,26 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
   // The carrot and the end of a local detour are not necessarily the mission
   // goal. Only the actual final goal may trigger final-heading alignment.
   allocation_stage = "final goal transform";
-  geometry_msgs::msg::PoseStamped final_goal = global_plan_.poses.back();
-  final_goal.header = global_plan_.header;
-  final_goal.header.stamp = pose.header.stamp;
-  geometry_msgs::msg::PoseStamped final_goal_in_base;
-  if (!transformPose(costmap_ros_->getBaseFrameID(), final_goal, final_goal_in_base)) {
-    throw nav2_core::PlannerException("Unable to transform final goal into robot frame");
-  }
-  const double goal_distance = std::hypot(
-    final_goal_in_base.pose.position.x, final_goal_in_base.pose.position.y);
-  const double angle_to_goal = tf2::getYaw(final_goal_in_base.pose.orientation);
+  geometry_msgs::msg::PoseStamped relative_goal;
+  const auto & final_goal = planning_global_plan.poses.back();
+  const double robot_yaw = tf2::getYaw(planning_pose.pose.orientation);
+  const double dx_goal = final_goal.pose.position.x - planning_pose.pose.position.x;
+  const double dy_goal = final_goal.pose.position.y - planning_pose.pose.position.y;
+
+  relative_goal.header.stamp = pose.header.stamp;
+  tf2::Quaternion goal_relative;
+  goal_relative.setRPY(0.0, 0.0,
+    tf2::getYaw(final_goal.pose.orientation) - robot_yaw);
+  relative_goal.pose.orientation = tf2::toMsg(goal_relative);
+  const double goal_distance = std::hypot(dx_goal, dy_goal);
+  const double angle_to_goal = tf2::getYaw(relative_goal.pose.orientation);
   const double path_heading_error = std::atan2(
     carrot_pose.pose.position.y, carrot_pose.pose.position.x);
   const char * heading_mode;
-  if (shouldRotateToGoalHeading(final_goal_in_base)) {
+  // Evaluate the exact same XY boundary as SimpleGoalChecker before rotation.
+  relative_goal.pose.position.x = dx_goal;
+  relative_goal.pose.position.y = dy_goal;
+  if (shouldRotateToGoalHeading(relative_goal)) {
     heading_mode = "rotate_goal";
     rotating_to_path_ = false;
     if (last_heading_mode_ != heading_mode) {rotation_direction_ = 0.0; rotation_command_ = 0.0;}
@@ -532,7 +684,7 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
     allocation_stage = "velocity constraints";
     applyConstraints(
       curvature, speed,
-      costAtPose(pose.pose.position.x, pose.pose.position.y), transformed_plan,
+      costAtPose(planning_pose.pose.position.x, planning_pose.pose.position.y), transformed_plan,
       linear_vel, sign);
 
     // Apply curvature to angular velocity after constraining linear velocity
@@ -542,11 +694,22 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
     angular_vel = linear_vel * curvature;
   }
 
+  if (!std::isfinite(linear_vel) || !std::isfinite(angular_vel)) {
+    throw nav2_core::PlannerException("RPP generated non-finite velocity");
+  }
+
   // Collision checking on this velocity heading
   allocation_stage = "collision projection";
   const double & carrot_dist = hypot(carrot_pose.pose.position.x, carrot_pose.pose.position.y);
-  if (use_collision_detection_ && isCollisionImminent(pose, linear_vel, angular_vel, carrot_dist)) {
-    path_hysteresis_.reset();
+  if (use_collision_detection_ && isCollisionImminent(
+      planning_pose, linear_vel, angular_vel, carrot_dist)) {
+    command_collision = true;
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+      "[RPP_COMMAND_BLOCKED] mode=%s vx=%.4f wz=%.4f carrot=%.3f "
+      "robot=(%.3f,%.3f,%.3f) frame=%s source=%s",
+      heading_mode, linear_vel, angular_vel, carrot_dist,
+      planning_pose.pose.position.x, planning_pose.pose.position.y, pose_yaw,
+      planning_frame.c_str(), candidate_source_.c_str());
     throw nav2_core::PlannerException("RegulatedPurePursuitController detected collision ahead!");
   }
 
@@ -569,23 +732,18 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
 
   if (log_path_trace_) {
     const auto & decision = path_hysteresis_.decision();
-    const double pose_yaw = tf2::getYaw(pose.pose.orientation);
-    const double carrot_global_x = pose.pose.position.x +
-      std::cos(pose_yaw) * carrot_pose.pose.position.x -
-      std::sin(pose_yaw) * carrot_pose.pose.position.y;
-    const double carrot_global_y = pose.pose.position.y +
-      std::sin(pose_yaw) * carrot_pose.pose.position.x +
-      std::cos(pose_yaw) * carrot_pose.pose.position.y;
     RCLCPP_INFO(logger_,
-      "[RPP_TRACE] cycle=%llu plan=%llu path_frame=%s pose_frame=%s "
-      "robot=(%.3f,%.3f,%.3f) carrot_global=(%.3f,%.3f) "
-      "carrot=(%.3f,%.3f) mode=%s vx=%.3f wz=%.3f "
+      "[RPP_TRACE] cycle=%llu plan=%llu path_frame=%s input_pose_frame=%s "
+      "planning_frame=%s base_frame=%s tf_stamp=%.9f robot=(%.3f,%.3f,%.3f) "
+      "carrot_planning=(%.3f,%.3f) "
+      "carrot_planar=(%.3f,%.3f) mode=%s vx=%.3f wz=%.3f "
       "retained_id=%llu candidate_id=%llu current_cost=%.3f candidate_cost=%.3f "
       "current_valid=%d candidate_valid=%d reason=%s",
       static_cast<unsigned long long>(cycle_seq_),
       static_cast<unsigned long long>(plan_seq_), global_plan_.header.frame_id.c_str(),
-      pose.header.frame_id.c_str(), pose.pose.position.x, pose.pose.position.y, pose_yaw,
-      carrot_global_x, carrot_global_y, carrot_pose.pose.position.x,
+      pose.header.frame_id.c_str(), planning_frame.c_str(), base_frame.c_str(),
+      control_time.seconds(), planning_pose.pose.position.x, planning_pose.pose.position.y, pose_yaw,
+      carrot_planning_x, carrot_planning_y, carrot_pose.pose.position.x,
       carrot_pose.pose.position.y, heading_mode, linear_vel, angular_vel,
       static_cast<unsigned long long>(decision.current_id),
       static_cast<unsigned long long>(decision.candidate_id), decision.current_cost,
@@ -607,15 +765,35 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
 
   // populate and return message
   geometry_msgs::msg::TwistStamped cmd_vel;
-  cmd_vel.header = pose.header;
+  cmd_vel.header.frame_id = base_frame;
+  cmd_vel.header.stamp = pose.header.stamp;
   cmd_vel.twist.linear.x = linear_vel;
   cmd_vel.twist.angular.z = angular_vel;
   return cmd_vel;
-  } catch (const std::bad_alloc &) {
-    RCLCPP_ERROR(
-      logger_, "FollowPath allocation failed at %s: global_poses=%zu local_poses=%zu costmap=%ux%u",
-      allocation_stage, global_plan_.poses.size(), local_plan_.poses.size(),
-      costmap_->getSizeInCellsX(), costmap_->getSizeInCellsY());
+  } catch (...) {
+    // Capture the failing cycle before restoring the previously accepted state.
+    const size_t failed_local_poses = local_plan_.poses.size();
+    const size_t previous_local_poses = old_plan.poses.size();
+    const auto log_failure = [&](const char * detail) {
+      RCLCPP_ERROR_THROTTLE(
+        logger_, *clock_, 2000,
+        "FollowPath failed at %s: detail=%s global_poses=%zu failed_local_poses=%zu "
+        "previous_local_poses=%zu costmap=%ux%u origin=(%.3f,%.3f) resolution=%.4f "
+        "frame=%s stamp=%.9f source=%s",
+        allocation_stage, detail, global_plan_.poses.size(), failed_local_poses,
+        previous_local_poses, costmap_->getSizeInCellsX(), costmap_->getSizeInCellsY(),
+        costmap_->getOriginX(), costmap_->getOriginY(), costmap_->getResolution(),
+        planning_frame.c_str(), control_time.seconds(), candidate_source_.c_str());
+    };
+    try {throw;} catch (const std::exception & e) {log_failure(e.what());}
+    catch (...) {log_failure("non-standard exception");}
+    state = std::move(previous);
+    local_plan_ = std::move(old_plan);
+    if (command_collision) {
+      // A collision invalidates a sticky route even when other decisions roll back.
+      path_hysteresis_.reset();
+      have_last_planning_goal_ = false;
+    }
     throw;
   }
 }
@@ -727,8 +905,8 @@ bool RegulatedPurePursuitController::shouldRotateToGoalHeading(
   if (!use_rotate_to_heading_ || !use_rotate_to_goal_heading_) {
     return false;
   }
-  const double dist_to_goal = std::hypot(goal_pose.pose.position.x, goal_pose.pose.position.y);
-  const bool within_xy_tolerance = dist_to_goal <= goal_dist_tol_;
+  const auto & p = goal_pose.pose.position;
+  const bool within_xy_tolerance = p.x * p.x + p.y * p.y <= goal_dist_tol_ * goal_dist_tol_;
   reached_xy_tolerance_ = reached_xy_tolerance_ || within_xy_tolerance;
   // Match SimpleGoalChecker's stateful position -> heading handover. Position
   // noise around the tolerance must not restart translation during alignment.
@@ -847,77 +1025,74 @@ bool RegulatedPurePursuitController::isCollisionImminent(
   const double & linear_vel, const double & angular_vel,
   const double & carrot_dist)
 {
-  // Note(stevemacenski): This may be a bit unusual, but the robot_pose is in
-  // odom frame and the carrot_pose is in robot base frame.
-
-  // check current point is OK
-  if (inCollision(
-      robot_pose.pose.position.x, robot_pose.pose.position.y,
-      tf2::getYaw(robot_pose.pose.orientation)))
+  // Simulate in the costmap frame, with the actual robot yaw (not path tangent).
+  const double x0 = robot_pose.pose.position.x;
+  const double y0 = robot_pose.pose.position.y;
+  const double yaw0 = tf2::getYaw(robot_pose.pose.orientation);
+  const double resolution = costmap_->getResolution();
+  const double radius = costmap_ros_->getLayeredCostmap()->getCircumscribedRadius();
+  const double horizon = max_allowed_time_to_collision_up_to_carrot_;
+  if (robot_pose.header.frame_id != costmap_ros_->getGlobalFrameID() ||
+    !std::isfinite(linear_vel) || !std::isfinite(angular_vel) ||
+    !std::isfinite(carrot_dist) || carrot_dist < 0.0 ||
+    !std::isfinite(resolution) || resolution <= 0.0 ||
+    !std::isfinite(radius) || radius < 0.0 || !std::isfinite(horizon) || horizon <= 0.0)
   {
+    throw nav2_core::PlannerException("Invalid collision projection inputs");
+  }
+  if (inCollision(x0, y0, yaw0)) {
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+      "[RPP_COLLISION_STAGE] stage=current_pose pose=(%.3f,%.3f,%.3f)", x0, y0, yaw0);
     return true;
   }
 
-  // visualization messages
-  nav_msgs::msg::Path arc_pts_msg;
-  arc_pts_msg.header.frame_id = costmap_ros_->getGlobalFrameID();
-  arc_pts_msg.header.stamp = robot_pose.header.stamp;
-  geometry_msgs::msg::PoseStamped pose_msg;
-  pose_msg.header.frame_id = arc_pts_msg.header.frame_id;
-  pose_msg.header.stamp = arc_pts_msg.header.stamp;
-
-  double projection_time = 0.0;
-  if (fabs(linear_vel) < 0.01 && fabs(angular_vel) > 0.01) {
-    // rotating to heading at goal or toward path
-    // Equation finds the angular distance required for the largest
-    // part of the robot radius to move to another costmap cell:
-    // theta_min = 2.0 * sin ((res/2) / r_max)
-    // via isosceles triangle r_max-r_max-resolution,
-    // dividing by angular_velocity gives us a timestep.
-    double max_radius = costmap_ros_->getLayeredCostmap()->getCircumscribedRadius();
-    projection_time =
-      2.0 * sin((costmap_->getResolution() / 2) / max_radius) / fabs(angular_vel);
-  } else {
-    // Normal path tracking
-    projection_time = costmap_->getResolution() / fabs(linear_vel);
+  nav_msgs::msg::Path arc;
+  arc.header = robot_pose.header;
+  // Bound the displacement of any footprint vertex by half a grid cell.
+  // Including both translation and rotation prevents skipping cells on tight turns.
+  const double sweep_speed = std::abs(linear_vel) + radius * std::abs(angular_vel);
+  if (sweep_speed == 0.0) {
+    if (carrot_arc_pub_) {carrot_arc_pub_->publish(arc);}
+    return false;
   }
-
-  const geometry_msgs::msg::Point & robot_xy = robot_pose.pose.position;
-  geometry_msgs::msg::Pose2D curr_pose;
-  curr_pose.x = robot_pose.pose.position.x;
-  curr_pose.y = robot_pose.pose.position.y;
-  curr_pose.theta = tf2::getYaw(robot_pose.pose.orientation);
-
-  // only forward simulate within time requested
-  int i = 1;
-  while (i * projection_time < max_allowed_time_to_collision_up_to_carrot_) {
-    i++;
-
-    // apply velocity at curr_pose over distance
-    curr_pose.x += projection_time * (linear_vel * cos(curr_pose.theta));
-    curr_pose.y += projection_time * (linear_vel * sin(curr_pose.theta));
-    curr_pose.theta += projection_time * angular_vel;
-
-    // check if past carrot pose, where no longer a thoughtfully valid command
-    if (hypot(curr_pose.x - robot_xy.x, curr_pose.y - robot_xy.y) > carrot_dist) {
-      break;
-    }
-
-    // store it for visualization
-    pose_msg.pose.position.x = curr_pose.x;
-    pose_msg.pose.position.y = curr_pose.y;
-    pose_msg.pose.position.z = 0.01;
-    arc_pts_msg.poses.push_back(pose_msg);
-
-    // check for collision at the projected pose
-    if (inCollision(curr_pose.x, curr_pose.y, curr_pose.theta)) {
-      carrot_arc_pub_->publish(arc_pts_msg);
+  const double samples = std::max(1.0, std::ceil(horizon * sweep_speed / (0.5 * resolution)));
+  if (!std::isfinite(samples) || samples > 4096.0) {
+    throw nav2_core::PlannerException("Collision projection exceeds bounded sample budget");
+  }
+  const int count = static_cast<int>(samples);
+  const double dt = horizon / count;
+  for (int i = 1; i <= count; ++i) {
+    const double t = i * dt;
+    // Exact constant body-twist integration, numerically stable near omega=0.
+    const double half_angle = 0.5 * angular_vel * t;
+    const double sinc = std::abs(half_angle) < 1e-8 ? 1.0 : std::sin(half_angle) / half_angle;
+    const double travel = linear_vel * t * sinc;
+    const double x = x0 + travel * std::cos(yaw0 + half_angle);
+    const double y = y0 + travel * std::sin(yaw0 + half_angle);
+    const double yaw = yaw0 + angular_vel * t;
+    geometry_msgs::msg::PoseStamped sample;
+    sample.header = arc.header;
+    sample.pose.position.x = x;
+    sample.pose.position.y = y;
+    sample.pose.position.z = robot_pose.pose.position.z;
+    tf2::Quaternion orientation;
+    orientation.setRPY(0.0, 0.0, yaw);
+    sample.pose.orientation = tf2::toMsg(orientation);
+    arc.poses.push_back(sample);
+    if (inCollision(x, y, yaw)) {
+      RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+        "[RPP_COLLISION_STAGE] stage=predicted_pose t=%.3f pose=(%.3f,%.3f,%.3f) "
+        "vx=%.3f wz=%.3f", t, x, y, yaw, linear_vel, angular_vel);
+      if (carrot_arc_pub_) {carrot_arc_pub_->publish(arc);}
       return true;
     }
+    // Check the first sample crossing the carrot distance before stopping;
+    // rotation-only commands still check the full angular sweep.
+    if (std::abs(linear_vel) > 0.0 && std::hypot(x - x0, y - y0) >= carrot_dist) {
+      break;
+    }
   }
-
-  carrot_arc_pub_->publish(arc_pts_msg);
-
+  if (carrot_arc_pub_) {carrot_arc_pub_->publish(arc);}
   return false;
 }
 
@@ -926,27 +1101,57 @@ bool RegulatedPurePursuitController::inCollision(
   const double & y,
   const double & theta)
 {
-  unsigned int mx, my;
-
-  if (!costmap_->worldToMap(x, y, mx, my)) {
-    RCLCPP_WARN_THROTTLE(
-      logger_, *(clock_), 30000,
-      "The dimensions of the costmap is too small to successfully check for "
-      "collisions as far ahead as requested. Proceed at your own risk, slow the robot, or "
-      "increase your costmap size.");
-    return false;
-  }
-
-  double footprint_cost = collision_checker_->footprintCostAtPose(
-    x, y, theta, costmap_ros_->getRobotFootprint());
-  if (footprint_cost == static_cast<double>(NO_INFORMATION) &&
-    costmap_ros_->getLayeredCostmap()->isTrackingUnknown())
+  unsigned int mx = 0, my = 0;
+  if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(theta) ||
+    !costmap_->worldToMap(x, y, mx, my))
   {
-    return false;
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+      "[RPP_COLLISION] reason=center_outside_or_invalid pose=(%.3f,%.3f,%.3f) "
+      "frame=%s origin=(%.3f,%.3f) size=%ux%u resolution=%.4f",
+      x, y, theta, costmap_ros_->getGlobalFrameID().c_str(),
+      costmap_->getOriginX(), costmap_->getOriginY(), costmap_->getSizeInCellsX(),
+      costmap_->getSizeInCellsY(), costmap_->getResolution());
+    return true;
   }
-
-  // if occupied or unknown and not to traverse unknown space
-  return footprint_cost >= static_cast<double>(LETHAL_OBSTACLE);
+  const auto footprint = costmap_ros_->getRobotFootprint();
+  if (footprint.size() < 3) {
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+      "[RPP_COLLISION] reason=invalid_footprint vertices=%zu", footprint.size());
+    return true;
+  }
+  const double c = std::cos(theta), s = std::sin(theta);
+  for (const auto & vertex : footprint) {
+    unsigned int vx = 0, vy = 0;
+    const double wx = x + c * vertex.x - s * vertex.y;
+    const double wy = y + s * vertex.x + c * vertex.y;
+    if (!std::isfinite(wx) || !std::isfinite(wy) || !costmap_->worldToMap(wx, wy, vx, vy)) {
+      RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+        "[RPP_COLLISION] reason=footprint_outside pose=(%.3f,%.3f,%.3f) "
+        "vertex=(%.3f,%.3f) grid=(%u,%u)", x, y, theta, wx, wy, mx, my);
+      return true;
+    }
+  }
+  const auto center_cost = costmap_->getCost(mx, my);
+  const bool tracking_unknown = costmap_ros_->getLayeredCostmap()->isTrackingUnknown();
+  const double footprint_cost = collision_checker_->footprintCostAtPose(x, y, theta, footprint);
+  // Preserve the existing unknown-space policy and 253/254 distinction.
+  // An explicitly lethal center must never be masked by unknown footprint cost.
+  const bool blocked = center_cost == LETHAL_OBSTACLE ||
+    (center_cost == NO_INFORMATION && !tracking_unknown) ||
+    !std::isfinite(footprint_cost) || footprint_cost < 0.0 ||
+    (footprint_cost >= static_cast<double>(LETHAL_OBSTACLE) &&
+    !(footprint_cost == static_cast<double>(NO_INFORMATION) && tracking_unknown));
+  if (blocked) {
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+      "[RPP_COLLISION] reason=%s pose=(%.3f,%.3f,%.3f) grid=(%u,%u) "
+      "center_cost=%u footprint_cost=%.1f unknown_tracking=%d footprint_vertices=%zu",
+      center_cost == LETHAL_OBSTACLE ? "lethal_center" :
+      (center_cost == NO_INFORMATION && !tracking_unknown ? "unknown_center" :
+      (footprint_cost == NO_INFORMATION ? "unknown_footprint" : "footprint_cost")),
+      x, y, theta, mx, my, static_cast<unsigned int>(center_cost), footprint_cost,
+      tracking_unknown, footprint.size());
+  }
+  return blocked;
 }
 
 double RegulatedPurePursuitController::costAtPose(const double & x, const double & y)
@@ -1044,22 +1249,51 @@ void RegulatedPurePursuitController::applyConstraints(
 
 void RegulatedPurePursuitController::setPlan(const nav_msgs::msg::Path & path)
 {
+  if (path.poses.empty()) {
+    global_plan_ = path;
+    local_plan_ = nav_msgs::msg::Path{};
+    global_plan_progress_index_ = 0;
+    global_base_s_ = 0.0;
+    have_last_planning_goal_ = false;
+    path_hysteresis_.setGoal(path);
+    ++plan_seq_;
+    ++global_geometry_rev_;
+    rotation_command_ = 0.0;
+    reached_xy_tolerance_ = false;
+    rotating_to_path_ = false;
+    rotation_direction_ = 0.0;
+    backup_active_ = false;
+    backup_exhausted_ = false;
+    return;
+  }
   if (path.header.frame_id.empty()) {
     throw nav2_core::PlannerException(
             "RPP received a path with empty header.frame_id.");
   }
-  if (path.poses.empty()) {
-    throw nav2_core::PlannerException("RPP received a path with no poses.");
+  nav_msgs::msg::Path normalized = path;
+  for (auto & pose : normalized.poses) {
+    if (!pose.header.frame_id.empty() && pose.header.frame_id != normalized.header.frame_id) {
+      throw nav2_core::PlannerException("RPP path pose frame conflicts with Path header");
+    }
+    pose.header.frame_id = normalized.header.frame_id;
+    if (pose.header.stamp.sec == 0 && pose.header.stamp.nanosec == 0) {
+      pose.header.stamp = normalized.header.stamp;
+    }
+    if (!planar_frame_utils::finitePose(pose)) {
+      throw nav2_core::PlannerException("RPP received a path containing invalid pose data");
+    }
   }
   ++plan_seq_;
   ++global_geometry_rev_;
   global_base_s_ = 0.0;
   if (log_path_trace_) {
     RCLCPP_INFO(logger_, "[RPP_TRACE_PLAN] plan=%llu points=%zu frame=%s",
-      static_cast<unsigned long long>(plan_seq_), path.poses.size(), path.header.frame_id.c_str());
+      static_cast<unsigned long long>(plan_seq_), normalized.poses.size(), normalized.header.frame_id.c_str());
   }
-  path_hysteresis_.setGoal(path);
-  global_plan_ = path;
+  path_hysteresis_.setGoal(normalized);
+  global_plan_ = std::move(normalized);
+  global_plan_progress_index_ = 0;
+  have_last_planning_goal_ = false;
   rotation_command_ = 0.0;
   // ControllerServer resets its goal checker on every setPlan as well.
   reached_xy_tolerance_ = false;
@@ -1090,71 +1324,62 @@ void RegulatedPurePursuitController::setSpeedLimit(
 nav_msgs::msg::Path RegulatedPurePursuitController::transformGlobalPlan(
   const geometry_msgs::msg::PoseStamped & pose)
 {
-  if (local_plan_.poses.empty()) {
-    throw nav2_core::PlannerException("Received plan with zero length");
+  if (local_plan_.poses.empty() || pose.header.frame_id != local_plan_.header.frame_id ||
+    !planar_frame_utils::finitePose(pose) || !finitePath(local_plan_))
+  {
+    throw nav2_core::PlannerException("RPP cannot track an empty or inconsistent local plan");
   }
-
-  // let's get the pose of the robot in the frame of the plan
-  geometry_msgs::msg::PoseStamped robot_pose;
-  if (!transformPose(local_plan_.header.frame_id, pose, robot_pose)) {
-    throw nav2_core::PlannerException("Unable to transform robot pose into global plan's frame");
+  const double robot_yaw = tf2::getYaw(pose.pose.orientation);
+  auto begin = local_plan_.poses.begin();
+  double accumulated = 0.0;
+  size_t nearest_index = 0;
+  double nearest_distance = std::numeric_limits<double>::infinity();
+  for (size_t i = 0; i < local_plan_.poses.size(); ++i) {
+    const double distance = planarDistance(pose, local_plan_.poses[i]);
+    if (distance < nearest_distance) {nearest_distance = distance; nearest_index = i;}
+    if (i + 1 < local_plan_.poses.size()) {
+      accumulated += planarDistance(local_plan_.poses[i], local_plan_.poses[i + 1]);
+      if (accumulated > max_robot_pose_search_dist_) {break;}
+    }
   }
+  std::advance(begin, static_cast<std::ptrdiff_t>(nearest_index));
+  auto end = begin;
+  const double max_extent = getCostmapMaxExtent();
+  while (end != local_plan_.poses.end() &&
+    planarDistance(pose, *end) <= max_extent)
+  {
+    ++end;
+  }
+  if (end == begin) {throw nav2_core::PlannerException("RPP local plan has no trackable points");}
 
-  // We'll discard points on the plan that are outside the local costmap
-  double max_costmap_extent = getCostmapMaxExtent();
-
-  auto closest_pose_upper_bound =
-    nav2_util::geometry_utils::first_after_integrated_distance(
-    local_plan_.poses.begin(), local_plan_.poses.end(), max_robot_pose_search_dist_);
-
-  auto transformation_begin =
-    nav2_util::geometry_utils::min_by(
-    local_plan_.poses.begin(), closest_pose_upper_bound,
-    [&robot_pose](const geometry_msgs::msg::PoseStamped & ps) {
-      return euclidean_distance(robot_pose, ps);
-    });
-
-  // Find points up to max_transform_dist so we only transform them.
-  auto transformation_end = std::find_if(
-    transformation_begin, local_plan_.poses.end(),
-    [&](const auto & pose) {
-      return euclidean_distance(pose, robot_pose) > max_costmap_extent;
-    });
-
-  // Lambda to transform a PoseStamped from global frame to local
-  auto transformGlobalPoseToLocal = [&](const auto & local_plan_pose) {
-      geometry_msgs::msg::PoseStamped stamped_pose, transformed_pose;
-      stamped_pose.header.frame_id = local_plan_.header.frame_id;
-      stamped_pose.header.stamp = robot_pose.header.stamp;
-      stamped_pose.pose = local_plan_pose.pose;
-      // FollowPath is planar. A map path at z=0 and a robot at a very
-      // different map height must share the robot's height before a full 3D
-      // TF transform; otherwise roll/pitch turns that height gap into a
-      // spurious horizontal carrot offset and endless rotate-to-path.
-      stamped_pose.pose.position.z = robot_pose.pose.position.z;
-      transformPose(costmap_ros_->getBaseFrameID(), stamped_pose, transformed_pose);
-      transformed_pose.pose.position.z = 0.0;
-      return transformed_pose;
-    };
-
-  // Transform the near part of the global plan into the robot's frame of reference.
+  // Apply the inverse planar robot pose. TF for this control cycle was already
+  // sampled once at the input pose stamp; no per-waypoint time drift is possible.
   nav_msgs::msg::Path transformed_plan;
-  std::transform(
-    transformation_begin, transformation_end,
-    std::back_inserter(transformed_plan.poses),
-    transformGlobalPoseToLocal);
-  transformed_plan.header.frame_id = costmap_ros_->getBaseFrameID();
-  transformed_plan.header.stamp = robot_pose.header.stamp;
-
-  // Remove the portion of the global plan that we've already passed so we don't
-  // process it on the next iteration (this is called path pruning)
-  local_plan_.poses.erase(begin(local_plan_.poses), transformation_begin);
-  global_path_pub_->publish(transformed_plan);
-
-  if (transformed_plan.poses.empty()) {
-    throw nav2_core::PlannerException("Resulting plan has 0 poses in it.");
+  // Internal yaw-relative coordinates have no ROS frame.
+  transformed_plan.header.stamp = pose.header.stamp;
+  transformed_plan.poses.reserve(static_cast<size_t>(std::distance(begin, end)));
+  for (auto it = begin; it != end; ++it) {
+    geometry_msgs::msg::PoseStamped target = *it;
+    const double dx = it->pose.position.x - pose.pose.position.x;
+    const double dy = it->pose.position.y - pose.pose.position.y;
+    target.header.frame_id = transformed_plan.header.frame_id;
+    target.header.stamp = pose.header.stamp;
+    target.pose.position.x = std::cos(robot_yaw) * dx + std::sin(robot_yaw) * dy;
+    target.pose.position.y = -std::sin(robot_yaw) * dx + std::cos(robot_yaw) * dy;
+    target.pose.position.z = 0.0;
+    tf2::Quaternion relative;
+    relative.setRPY(0.0, 0.0, tf2::getYaw(it->pose.orientation) - robot_yaw);
+    target.pose.orientation = tf2::toMsg(relative);
+    if (!planar_frame_utils::finitePose(target)) {
+      throw nav2_core::PlannerException("RPP local-to-base projection produced an invalid pose");
+    }
+    transformed_plan.poses.push_back(std::move(target));
   }
-
+  nav_msgs::msg::Path display;
+  display.header = local_plan_.header;
+  display.poses.assign(begin, end);
+  for (auto & point : display.poses) {point.pose.position.z = pose.pose.position.z;}
+  global_path_pub_->publish(display);
   return transformed_plan;
 }
 
@@ -1188,32 +1413,6 @@ double RegulatedPurePursuitController::findVelocitySignChange(
   return std::numeric_limits<double>::max();
 }
 
-bool RegulatedPurePursuitController::transformPose(
-  const std::string frame,
-  const geometry_msgs::msg::PoseStamped & in_pose,
-  geometry_msgs::msg::PoseStamped & out_pose) const
-{
-  if (frame.empty() || in_pose.header.frame_id.empty()) {
-    RCLCPP_ERROR(
-      logger_, "Refusing TF transform with empty frame: target='%s' source='%s'",
-      frame.c_str(), in_pose.header.frame_id.c_str());
-    return false;
-  }
-  if (in_pose.header.frame_id == frame) {
-    out_pose = in_pose;
-    return true;
-  }
-
-  try {
-    tf_->transform(in_pose, out_pose, frame, transform_tolerance_);
-    out_pose.header.frame_id = frame;
-    return true;
-  } catch (tf2::TransformException & ex) {
-    RCLCPP_ERROR(logger_, "Exception in transformPose: %s", ex.what());
-  }
-  return false;
-}
-
 double RegulatedPurePursuitController::getCostmapMaxExtent() const
 {
   const double max_costmap_dim_meters = std::max(
@@ -1224,10 +1423,28 @@ double RegulatedPurePursuitController::getCostmapMaxExtent() const
 nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
   const geometry_msgs::msg::PoseStamped & robot_pose)
 {
+  if (robot_pose.header.frame_id.empty() || robot_pose.header.frame_id != global_plan_.header.frame_id) {
+    throw nav2_core::PlannerException("Same-frame getLocalPlan test seam received mismatched frames");
+  }
+  return getLocalPlan(robot_pose, global_plan_);
+}
+
+nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
+  const geometry_msgs::msg::PoseStamped & robot_pose,
+  const nav_msgs::msg::Path & planning_global_plan)
+{
   local_plan_.poses.clear();
+  local_plan_.header.frame_id = planning_global_plan.header.frame_id;
+  local_plan_.header.stamp = robot_pose.header.stamp;
+  if (planning_global_plan.header.frame_id.empty() || robot_pose.header.frame_id.empty() ||
+    planning_global_plan.header.frame_id != robot_pose.header.frame_id ||
+    !planar_frame_utils::finitePose(robot_pose) || !finitePath(planning_global_plan))
+  {
+    throw nav2_core::PlannerException("Local planner inputs must be finite and share the costmap frame");
+  }
   const auto blocked_cost = block_inscribed_cost_ ?
     nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE : nav2_costmap_2d::LETHAL_OBSTACLE;
-  if (global_plan_.poses.size() < 1)
+  if (planning_global_plan.poses.empty())
   {
     RCLCPP_WARN(logger_, "Global plan is empty, cannot find goal");
     path_hysteresis_.reset();
@@ -1237,29 +1454,37 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
   // A rolling costmap eventually excludes the original start of a long leg.
   // Prune passed points before looking for a local goal; otherwise the first
   // out-of-map point aborts the search even when the remaining path is nearby.
-  auto closest = nav2_util::geometry_utils::min_by(
-    global_plan_.poses.begin(), global_plan_.poses.end(),
-    [&robot_pose](const auto & point) {return euclidean_distance(robot_pose, point);});
-  const auto closest_idx = static_cast<size_t>(std::distance(global_plan_.poses.begin(), closest));
+  const size_t start_index = std::min(global_plan_progress_index_, planning_global_plan.poses.size() - 1);
+  size_t closest_idx = start_index;
+  double closest_error = std::numeric_limits<double>::infinity();
+  for (size_t i = start_index; i < planning_global_plan.poses.size(); ++i) {
+    const double error = planarDistance(robot_pose, planning_global_plan.poses[i]);
+    if (error < closest_error) {closest_error = error; closest_idx = i;}
+  }
   double pruned_s = 0.0;
-  for (size_t i = 1; i <= closest_idx; ++i) {
-    pruned_s += euclidean_distance(global_plan_.poses[i - 1], global_plan_.poses[i]);
+  for (size_t i = start_index + 1; i <= closest_idx; ++i) {
+    pruned_s += planarDistance(planning_global_plan.poses[i - 1], planning_global_plan.poses[i]);
   }
   global_base_s_ += pruned_s;
-  if (closest_idx > 0) {++global_geometry_rev_;}
+  if (closest_idx > global_plan_progress_index_) {++global_geometry_rev_;}
+  global_plan_progress_index_ = closest_idx;
+  nav_msgs::msg::Path remaining_plan = planning_global_plan;
+  remaining_plan.poses.erase(remaining_plan.poses.begin(),
+    remaining_plan.poses.begin() + static_cast<std::ptrdiff_t>(closest_idx));
+  setPlanMetadata(remaining_plan, planning_global_plan.header.frame_id,
+    robot_pose.header.stamp, &planning_global_plan.poses.back().pose.orientation);
   if (log_path_trace_) {
     RCLCPP_INFO(logger_,
       "[RPP_TRACE_MATCH] cycle=%llu plan=%llu rev=%llu closest_idx=%zu err=%.3f "
       "s_base=%.3f pruned_s=%.3f remaining_before=%zu",
       static_cast<unsigned long long>(cycle_seq_), static_cast<unsigned long long>(plan_seq_),
       static_cast<unsigned long long>(global_geometry_rev_), closest_idx,
-      euclidean_distance(robot_pose, *closest), global_base_s_, pruned_s,
-      global_plan_.poses.size());
+      closest_error, global_base_s_, pruned_s,
+      remaining_plan.poses.size());
   }
-  global_plan_.poses.erase(global_plan_.poses.begin(), closest);
 
   bool found_goal = false;
-  auto goal_end = global_plan_.poses.begin();
+  auto goal_end = remaining_plan.poses.begin();
   geometry_msgs::msg::PoseStamped goal;
   // Keep the entire footprint inside the rolling costmap. A center point on
   // its edge passes worldToMap(), but the path selector rejects its footprint.
@@ -1277,8 +1502,8 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
       }
       return true;
     };
-  auto it = global_plan_.poses.begin();
-  for (; it != global_plan_.poses.end(); ++it)
+  auto it = remaining_plan.poses.begin();
+  for (; it != remaining_plan.poses.end(); ++it)
   {
     unsigned int cx, cy;
     if (!costmap_->worldToMap(it->pose.position.x, it->pose.position.y, cx, cy))
@@ -1286,11 +1511,11 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
       break;
     }
     const auto next = std::next(it);
-    const auto & previous = it == global_plan_.poses.begin() ? robot_pose : *std::prev(it);
+    const auto & previous = it == remaining_plan.poses.begin() ? robot_pose : *std::prev(it);
     const double incoming = std::atan2(
       it->pose.position.y - previous.pose.position.y,
       it->pose.position.x - previous.pose.position.x);
-    const double outgoing = next == global_plan_.poses.end() ? incoming : std::atan2(
+    const double outgoing = next == remaining_plan.poses.end() ? incoming : std::atan2(
       next->pose.position.y - it->pose.position.y,
       next->pose.position.x - it->pose.position.x);
     if (!footprint_inside_map(it->pose.position.x, it->pose.position.y, incoming) ||
@@ -1314,11 +1539,19 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
     return local_plan_;
   }
 
-  // if (transformation_end == global_plan_.poses.end())
-  //   goal = global_plan_.poses.back();
-  // else
-  //   goal = *transformation_end;
-  
+  // Compare identical source indices across cycles. Keep the original anchor
+  // through small corrections so sub-cell updates accumulate.
+  if (have_last_planning_goal_ && (anchor_start_ >= planning_global_plan.poses.size() ||
+    anchor_end_ >= planning_global_plan.poses.size() ||
+    planarDistance(anchor_pose_, planning_global_plan.poses[anchor_start_]) >
+    costmap_->getResolution() ||
+    planarDistance(last_planning_goal_, planning_global_plan.poses[anchor_end_]) >
+    costmap_->getResolution()))
+  {
+    path_hysteresis_.reset();
+    have_last_planning_goal_ = false;
+  }
+
   // Preserve the task planner's optimized guide instead of replacing every
   // curve by a new start-to-end Theta* path. Newly blocked guides still use
   // Theta*; all existing footprint/command collision checks remain in place.
@@ -1326,7 +1559,7 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
   std::vector<coordsW> supplied{{robot_pose.pose.position.x, robot_pose.pose.position.y}};
   unsigned int previous_x = 0, previous_y = 0;
   bool have_previous = false;
-  for (auto point = global_plan_.poses.begin(); supplied_safe && point != goal_end; ++point) {
+  for (auto point = remaining_plan.poses.begin(); supplied_safe && point != goal_end; ++point) {
     const coordsW next{point->pose.position.x, point->pose.position.y};
     const auto previous = supplied.back();
     const int samples = std::max(1, static_cast<int>(std::ceil(
@@ -1366,12 +1599,20 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
     return local_plan_;
   }
 
-  if (it == global_plan_.poses.end())
-    local_plan_.poses.back().pose.orientation = global_plan_.poses.back().pose.orientation;
-
-  local_plan_.header.stamp = clock_->now();
-  local_plan_.header.frame_id = global_plan_.header.frame_id;
+  setPlanMetadata(local_plan_, planning_global_plan.header.frame_id,
+    robot_pose.header.stamp, &goal.pose.orientation);
   local_plan_ = selectLocalPath(local_plan_, robot_pose);
+  if (!local_plan_.poses.empty() &&
+    (!have_last_planning_goal_ || path_hysteresis_.decision().switched ||
+    path_hysteresis_.decision().reason == "horizon_continue" ||
+    path_hysteresis_.decision().reason == "initial"))
+  {
+    anchor_start_ = closest_idx;
+    anchor_end_ = closest_idx + std::distance(remaining_plan.poses.begin(), goal_end) - 1;
+    anchor_pose_ = planning_global_plan.poses[anchor_start_];
+    last_planning_goal_ = goal;
+    have_last_planning_goal_ = true;
+  }
   return local_plan_;
 }
 
@@ -1386,6 +1627,16 @@ nav_msgs::msg::Path RegulatedPurePursuitController::selectLocalPath(
       return isRetainedPathPoseSafe(x, y, heading);
     });
   const auto & choice = path_hysteresis_.decision();
+  if (log_path_trace_) {
+    RCLCPP_INFO(logger_, "[RPP_TRACE_PLAN] selection source=%s frame=%s poses=%zu "
+      "first=(%.3f,%.3f) last=(%.3f,%.3f) valid=%d cost=%.3f reason=%s",
+      candidate_source_.c_str(), candidate.header.frame_id.c_str(), candidate.poses.size(),
+      candidate.poses.empty() ? 0.0 : candidate.poses.front().pose.position.x,
+      candidate.poses.empty() ? 0.0 : candidate.poses.front().pose.position.y,
+      candidate.poses.empty() ? 0.0 : candidate.poses.back().pose.position.x,
+      candidate.poses.empty() ? 0.0 : candidate.poses.back().pose.position.y,
+      choice.candidate_valid, choice.candidate_cost, choice.reason.c_str());
+  }
   if (log_path_switch_) {
     // Both switches and repeated holds are throttled; normal operation logs nothing.
     RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
@@ -1398,6 +1649,7 @@ nav_msgs::msg::Path RegulatedPurePursuitController::selectLocalPath(
   }
   // A retained path has today's common endpoint, stamp, and final orientation.
   chosen.header = candidate.header;
+  for (auto & point : chosen.poses) {point.header = chosen.header;}
   if (!chosen.poses.empty() && !candidate.poses.empty()) {
     chosen.poses.back().pose.orientation = candidate.poses.back().pose.orientation;
   }
@@ -1446,6 +1698,8 @@ std::vector<coordsW> RegulatedPurePursuitController::smoothLocalPath(
       }
       return true;
     };
+  unsigned char first_peak = 0;
+  if (path.size() > 1 && !safe(path.front(), path[1], first_peak)) {return {};}
   auto current = path;
   for (int iteration = 0; iteration < local_path_smoothing_iterations_ && current.size() > 2;
     ++iteration)
@@ -1580,7 +1834,7 @@ RegulatedPurePursuitController::dynamicParametersCallback(
       if (parameter.get_type() != ParameterType::PARAMETER_DOUBLE ||
         !std::isfinite(parameter.as_double()) || parameter.as_double() <= 0.0 ||
         (name == plugin_name_ + ".backup_recovery_trigger_cost" &&
-        parameter.as_double() >= INSCRIBED_INFLATED_OBSTACLE))
+        parameter.as_double() > LETHAL_OBSTACLE))
       {
         result.successful = false;
         result.reason = "Invalid backup recovery parameter";

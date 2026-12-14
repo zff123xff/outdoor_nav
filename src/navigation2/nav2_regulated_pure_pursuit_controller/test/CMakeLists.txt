@@ -21,3 +21,6 @@ ament_target_dependencies(test_path_utils nav_msgs geometry_msgs tf2_geometry_ms
 ament_add_gtest(test_path_hysteresis test_path_hysteresis.cpp)
 ament_target_dependencies(test_path_hysteresis ${dependencies})
 target_link_libraries(test_path_hysteresis ${library_name})
+
+ament_add_gtest(test_planar_frame_utils test_planar_frame_utils.cpp)
+ament_target_dependencies(test_planar_frame_utils ${dependencies})

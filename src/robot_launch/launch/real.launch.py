@@ -13,6 +13,7 @@ from robot_launch.bringup.source import ComponentSource
 MODE_ARGUMENTS = (
     'robot_namespace', 'localization_source', 'use_go2w_driver', 'use_mid360',
     'use_foxglove', 'use_mavros', 'use_auto_origin', 'mqtt', 'inspection_search_mode',
+    'enable_area_search', 'pcd_only',
 )
 
 
@@ -56,6 +57,8 @@ def generate_launch_description():
         DeclareLaunchArgument('mqtt_username', default_value=''),
         DeclareLaunchArgument('mqtt_passwd', default_value=''),
         DeclareLaunchArgument('inspection_search_mode', default_value='false'),
+        DeclareLaunchArgument('enable_area_search', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('pcd_only', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('map_directory', default_value='', description='Map directory with an optimized PCD or map.yaml.'),
         DeclareLaunchArgument('map_source', default_value='auto', choices=['auto', 'pcd', 'grid'],
                               description='PCD localization reuses map.yaml when present, otherwise generates a temporary grid; grid uses AMCL.'),
@@ -65,7 +68,6 @@ def generate_launch_description():
                               description='Optional PCT .pickle multilayer planning map paired with the localization PCD.'),
         DeclareLaunchArgument('map_path', default_value='', description='Optional existing PCD for incremental LiDAR mapping.'),
         DeclareLaunchArgument('map_output_dir', default_value='', description='LiDAR map version output directory.'),
-        DeclareLaunchArgument('lio_config_file', default_value='', description='Reserved LIO algorithm YAML.'),
         DeclareLaunchArgument('area_search_config', default_value=os.path.join(
             get_package_share_directory('co_search_nav'), 'config', 'area_search.yaml'),
             description='Optional co-search task/search configuration YAML.'),

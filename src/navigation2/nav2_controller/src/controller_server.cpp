@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
 #include <chrono>
 #include <vector>
 #include <memory>
 #include <string>
 #include <utility>
 #include <limits>
+#include <cmath>
 
 #include "lifecycle_msgs/msg/state.hpp"
 #include "nav2_core/exceptions.hpp"
@@ -31,8 +33,41 @@ using namespace std::chrono_literals;
 using rcl_interfaces::msg::ParameterType;
 using std::placeholders::_1;
 
+#include "nav2_util/planar_frame_utils.hpp"
+
 namespace nav2_controller
 {
+namespace
+{
+nav_msgs::msg::Path projectGuide(
+  const nav_msgs::msg::Path & guide, const geometry_msgs::msg::PoseStamped & robot,
+  nav2_costmap_2d::Costmap2DROS & map, rcl_clock_type_t clock_type)
+{
+  const rclcpp::Time stamp(robot.header.stamp, clock_type);
+  geometry_msgs::msg::TransformStamped tf;
+  try {
+    if (robot.header.frame_id == guide.header.frame_id) {
+      tf.header = robot.header;
+      tf.child_frame_id = guide.header.frame_id;
+      tf.transform.rotation.w = 1.0;
+    } else {
+      tf = map.getTfBuffer()->lookupTransform(
+        robot.header.frame_id, guide.header.frame_id, stamp,
+        rclcpp::Duration::from_seconds(0.0));
+    }
+  } catch (const tf2::TransformException & error) {
+    throw nav2_core::PlannerException(error.what());
+  }
+  nav_msgs::msg::Path result;
+  if (!nav2_util::planar_frame_utils::transformPathToPlane(
+      guide, tf, robot.header.frame_id, robot.pose.position.z, stamp, result))
+  {
+    throw nav2_core::PlannerException("Invalid projected task path");
+  }
+  return result;
+}
+}  // namespace
+
 
 ControllerServer::ControllerServer(const rclcpp::NodeOptions & options)
 : nav2_util::LifecycleNode("controller_server", "", options),
@@ -61,6 +96,9 @@ ControllerServer::ControllerServer(const rclcpp::NodeOptions & options)
 
   declare_parameter("failure_tolerance", rclcpp::ParameterValue(0.0));
   declare_parameter("publish_zero_velocity", rclcpp::ParameterValue(true));
+  // Independent of costmap transform tolerance and controller failure tolerance.
+  declare_parameter("navigation_data_timeout", 3.0);
+  declare_parameter("max_pose_age", 0.3);
 
   // The costmap node is used in the implementation of the controller
   costmap_ros_ = std::make_shared<nav2_costmap_2d::Costmap2DROS>(
@@ -121,6 +159,15 @@ ControllerServer::on_configure(const rclcpp_lifecycle::State & /*state*/)
   get_parameter("speed_limit_topic", speed_limit_topic);
   get_parameter("failure_tolerance", failure_tolerance_);
   get_parameter("publish_zero_velocity", publish_zero_velocity_);
+  const double data_timeout = get_parameter("navigation_data_timeout").as_double();
+  const double max_pose_age = get_parameter("max_pose_age").as_double();
+  if (!std::isfinite(data_timeout) || data_timeout <= 0.0 ||
+    !std::isfinite(max_pose_age) || max_pose_age <= 0.0 ||
+    !std::isfinite(controller_frequency_) || controller_frequency_ <= 0.0)
+  {
+    RCLCPP_ERROR(get_logger(), "Invalid controller timing parameters");
+    return nav2_util::CallbackReturn::FAILURE;
+  }
 
   const auto & costmap_state = costmap_ros_->configure();
   if (costmap_state.id() != lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE) {
@@ -396,6 +443,9 @@ void ControllerServer::computeControl()
 
     last_valid_cmd_time_ = now();
     bool waiting_for_navigation_data = false;
+    auto navigation_data_lost_at = std::chrono::steady_clock::now();
+    const double navigation_data_timeout =
+      get_parameter("navigation_data_timeout").as_double();
     rclcpp::WallRate loop_rate(controller_frequency_);
     while (rclcpp::ok()) {
       const auto cycle_start = std::chrono::steady_clock::now();
@@ -411,42 +461,62 @@ void ControllerServer::computeControl()
         return;
       }
 
-      // A temporary odometry/TF outage must stop motion without consuming the
-      // goal. Poll in the outer loop so cancellation and shutdown remain live.
-      geometry_msgs::msg::PoseStamped available_pose;
+      // Accept path updates before selecting a common stamp: a preempted path
+      // can have a different frame. Never combine an old pose with a new path.
+      updateGlobalPath();
+      geometry_msgs::msg::PoseStamped pose;
+      nav_msgs::msg::Path guide;
       const bool costmap_current = costmap_ros_->isCurrent();
-      const bool pose_available = getRobotPose(available_pose);
-      if (!costmap_current || !pose_available) {
+      const bool pose_available = getRobotPose(pose);
+      bool guide_available = false;
+      std::string unavailable_detail;
+      if (costmap_current && pose_available) {
+        try {
+          guide = projectGuide(current_path_, pose, *costmap_ros_, get_clock()->get_clock_type());
+          guide_available = !guide.poses.empty() && isPoseFresh(pose);
+        } catch (const nav2_core::PlannerException & e) {
+          unavailable_detail = e.what();
+        }
+      }
+      if (!costmap_current || !pose_available || !guide_available) {
         if (!waiting_for_navigation_data) {
+          navigation_data_lost_at = std::chrono::steady_clock::now();
           RCLCPP_WARN(get_logger(),
             "zero_cmd reason=navigation_data_unavailable costmap_current=%d pose_available=%d "
-            "global_frame=%s base_frame=%s tf_tolerance=%.3fs",
-            costmap_current, pose_available, costmap_ros_->getGlobalFrameID().c_str(),
-            costmap_ros_->getBaseFrameID().c_str(), costmap_ros_->getTransformTolerance());
+            "guide_available=%d local_frame=%s path_frame=%s detail=%s",
+            costmap_current, pose_available, guide_available,
+            costmap_ros_->getGlobalFrameID().c_str(), current_path_.header.frame_id.c_str(),
+            unavailable_detail.c_str());
         }
         waiting_for_navigation_data = true;
         publishZeroVelocity();
-        progress_checker_->reset();
-        last_valid_cmd_time_ = now();
+        const double unavailable_s = std::chrono::duration<double>(
+          std::chrono::steady_clock::now() - navigation_data_lost_at).count();
+        if (unavailable_s >= navigation_data_timeout) {
+          throw nav2_core::PlannerException("Navigation data timeout");
+        }
+        // No progress reset, and no refresh of the valid-command clock.
         loop_rate.sleep();
         continue;
       }
       if (waiting_for_navigation_data) {
         RCLCPP_INFO(get_logger(),
-          "Navigation data recovered: resuming current goal with a fresh progress baseline.");
-        progress_checker_->reset();
-        last_valid_cmd_time_ = now();
+          "Navigation data recovered; preserving progress and valid-command timers.");
         waiting_for_navigation_data = false;
       }
 
-      updateGlobalPath();
-
-      if (isGoalReached()) {
+      // The odometry subscriber provides latest velocity, not a time-indexed
+      // history. Read it once; do not misrepresent it as synchronized odometry.
+      const auto twist = getThresholdedTwist(odom_sub_->getTwist());
+      if (isGoalReached(pose, guide, twist)) {
         RCLCPP_INFO(get_logger(), "Reached the goal!");
         break;
       }
-
-      computeAndPublishVelocity();
+      if (!progress_checker_->check(pose)) {
+        throw nav2_core::PlannerException(
+                "Failed to make progress (loaded checker=" + progress_checker_type_ + ")");
+      }
+      computeAndPublishVelocity(pose, guide, twist);
 
       if (!loop_rate.sleep()) {
         const auto elapsed_ms = std::chrono::duration<double, std::milli>(
@@ -470,6 +540,11 @@ void ControllerServer::computeControl()
     return;
   }
 
+  if (!rclcpp::ok()) {
+    publishZeroVelocity();
+    action_server_->terminate_current();
+    return;
+  }
   RCLCPP_DEBUG(get_logger(), "Controller succeeded, setting result");
 
   if (publish_zero_velocity_) {
@@ -492,6 +567,12 @@ void ControllerServer::setPlannerPath(const nav_msgs::msg::Path & path)
     throw nav2_core::PlannerException(
             "Invalid path, header.frame_id is empty; refusing to pass it to the controller.");
   }
+  for (const auto & pose : path.poses) {
+    if (!pose.header.frame_id.empty() && pose.header.frame_id != path.header.frame_id) {
+      throw nav2_core::PlannerException(
+              "Invalid path, pose frame conflicts with Path header.frame_id.");
+    }
+  }
   controllers_[current_controller_]->setPlan(path);
 
   end_pose_ = path.poses.back();
@@ -505,38 +586,53 @@ void ControllerServer::setPlannerPath(const nav_msgs::msg::Path & path)
   current_path_ = path;
 }
 
-void ControllerServer::computeAndPublishVelocity()
+void ControllerServer::computeAndPublishVelocity(
+  const geometry_msgs::msg::PoseStamped & pose,
+  const nav_msgs::msg::Path & guide,
+  const nav_2d_msgs::msg::Twist2D & twist)
 {
-  geometry_msgs::msg::PoseStamped pose;
-
-  if (!getRobotPose(pose)) {
-    // TF can expire between the readiness check and this lookup. The next
-    // outer iteration enters the same cancellable wait instead of aborting.
-    publishZeroVelocity();
-    RCLCPP_WARN_THROTTLE(
-      get_logger(), *get_clock(), 2000,
-      "zero_cmd reason=pose_lost_between_readiness_and_control");
-    progress_checker_->reset();
-    last_valid_cmd_time_ = now();
-    return;
-  }
-
-  if (!progress_checker_->check(pose)) {
-    throw nav2_core::PlannerException(
-            "Failed to make progress (loaded checker=" + progress_checker_type_ + ")");
-  }
-
-  nav_2d_msgs::msg::Twist2D twist = getThresholdedTwist(odom_sub_->getTwist());
-
   geometry_msgs::msg::TwistStamped cmd_vel_2d;
+  std::shared_ptr<Action::Feedback> feedback = std::make_shared<Action::Feedback>();
   bool controller_exception = false;
 
   try {
+    size_t nearest = 0;
+    double best = std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < guide.poses.size(); ++i) {
+      const auto & p = guide.poses[i].pose.position;
+      const double d = std::hypot(p.x - pose.pose.position.x, p.y - pose.pose.position.y);
+      if (d < best) {best = d; nearest = i;}
+    }
+    feedback->distance_to_goal = nav2_util::geometry_utils::calculate_path_length(guide, nearest);
+    if (!std::isfinite(feedback->distance_to_goal)) {
+      throw nav2_core::PlannerException("Invalid feedback distance");
+    }
+    if (!isPoseFresh(pose) || !costmap_ros_->isCurrent()) {
+      throw nav2_core::PlannerException("Control snapshot expired before controller computation");
+    }
     cmd_vel_2d =
       controllers_[current_controller_]->computeVelocityCommands(
       pose,
       nav_2d_utils::twist2Dto3D(twist),
       goal_checkers_[current_goal_checker_].get());
+    // A long Theta*/collision cycle can consume the remaining freshness budget.
+    // Reject the computed command instead of publishing it from an old pose.
+    const auto & v = cmd_vel_2d.twist;
+    if (!std::isfinite(v.linear.x) || !std::isfinite(v.linear.y) ||
+      !std::isfinite(v.linear.z) || !std::isfinite(v.angular.x) ||
+      !std::isfinite(v.angular.y) || !std::isfinite(v.angular.z))
+    {
+      throw nav2_core::PlannerException("Controller produced non-finite velocity");
+    }
+    if (!isPoseFresh(pose) || !costmap_ros_->isCurrent()) {
+      throw nav2_core::PlannerException("Control snapshot expired before velocity publication");
+    }
+    if (action_server_->is_cancel_requested() || !action_server_->is_server_active() ||
+      !rclcpp::ok())
+    {
+      publishZeroVelocity();
+      return;
+    }
     last_valid_cmd_time_ = now();
   } catch (nav2_core::PlannerException & e) {
     if (failure_tolerance_ > 0 || failure_tolerance_ == -1.0) {
@@ -555,14 +651,14 @@ void ControllerServer::computeAndPublishVelocity()
       if ((now() - last_valid_cmd_time_).seconds() > failure_tolerance_ &&
         failure_tolerance_ != -1.0)
       {
-        throw nav2_core::PlannerException("Controller patience exceeded");
+        throw nav2_core::PlannerException(
+                std::string("Controller patience exceeded; last error: ") + e.what());
       }
     } else {
       throw nav2_core::PlannerException(e.what());
     }
   }
 
-  std::shared_ptr<Action::Feedback> feedback = std::make_shared<Action::Feedback>();
   feedback->speed = std::hypot(cmd_vel_2d.twist.linear.x, cmd_vel_2d.twist.linear.y);
 
   if (!controller_exception && std::abs(cmd_vel_2d.twist.linear.x) < 1e-4 &&
@@ -576,25 +672,10 @@ void ControllerServer::computeAndPublishVelocity()
       twist.x, twist.theta, current_path_.poses.size());
   }
 
-  // Find the closest pose to current pose on global path
-  nav_msgs::msg::Path & current_path = current_path_;
-  auto find_closest_pose_idx =
-    [&pose, &current_path]() {
-      size_t closest_pose_idx = 0;
-      double curr_min_dist = std::numeric_limits<double>::max();
-      for (size_t curr_idx = 0; curr_idx < current_path.poses.size(); ++curr_idx) {
-        double curr_dist = nav2_util::geometry_utils::euclidean_distance(
-          pose, current_path.poses[curr_idx]);
-        if (curr_dist < curr_min_dist) {
-          curr_min_dist = curr_dist;
-          closest_pose_idx = curr_idx;
-        }
-      }
-      return closest_pose_idx;
-    };
-
-  feedback->distance_to_goal =
-    nav2_util::geometry_utils::calculate_path_length(current_path_, find_closest_pose_idx());
+  if (controller_exception) {
+    publishZeroVelocity();
+    return;
+  }
   action_server_->publish_feedback(feedback);
 
   RCLCPP_DEBUG(get_logger(), "Publishing velocity at time %.2f", now().seconds());
@@ -606,6 +687,9 @@ void ControllerServer::updateGlobalPath()
   if (action_server_->is_preempt_requested()) {
     RCLCPP_INFO(get_logger(), "Passing new path to controller.");
     auto goal = action_server_->accept_pending_goal();
+    if (!goal) {
+      throw nav2_core::PlannerException("No pending FollowPath goal after preemption");
+    }
     std::string current_controller;
     if (findControllerId(goal->controller_id, current_controller)) {
       current_controller_ = current_controller;
@@ -613,8 +697,7 @@ void ControllerServer::updateGlobalPath()
       RCLCPP_INFO(
         get_logger(), "Terminating action, invalid controller %s requested.",
         goal->controller_id.c_str());
-      action_server_->terminate_current();
-      return;
+      throw nav2_core::PlannerException("Invalid preempted FollowPath plugin ID");
     }
     std::string current_goal_checker;
     if (findGoalCheckerId(goal->goal_checker_id, current_goal_checker)) {
@@ -623,8 +706,7 @@ void ControllerServer::updateGlobalPath()
       RCLCPP_INFO(
         get_logger(), "Terminating action, invalid goal checker %s requested.",
         goal->goal_checker_id.c_str());
-      action_server_->terminate_current();
-      return;
+      throw nav2_core::PlannerException("Invalid preempted FollowPath plugin ID");
     }
     setPlannerPath(goal->path);
   }
@@ -652,48 +734,78 @@ void ControllerServer::publishZeroVelocity()
   publishVelocity(velocity);
 }
 
-bool ControllerServer::isGoalReached()
+bool ControllerServer::isGoalReached(
+  const geometry_msgs::msg::PoseStamped & pose,
+  const nav_msgs::msg::Path & guide,
+  const nav_2d_msgs::msg::Twist2D & twist)
 {
-  geometry_msgs::msg::PoseStamped pose;
-
-  if (!getRobotPose(pose)) {
+  if (guide.poses.empty() || !isPoseFresh(pose) || !costmap_ros_->isCurrent()) {
     return false;
   }
-
-  nav_2d_msgs::msg::Twist2D twist = getThresholdedTwist(odom_sub_->getTwist());
-  geometry_msgs::msg::Twist velocity = nav_2d_utils::twist2Dto3D(twist);
-
-  geometry_msgs::msg::PoseStamped transformed_end_pose;
-  rclcpp::Duration tolerance(rclcpp::Duration::from_seconds(costmap_ros_->getTransformTolerance()));
-  nav_2d_utils::transformPose(
-    costmap_ros_->getTfBuffer(), costmap_ros_->getGlobalFrameID(),
-    end_pose_, transformed_end_pose, tolerance);
-
   return goal_checkers_[current_goal_checker_]->isGoalReached(
-    pose.pose, transformed_end_pose.pose,
-    velocity);
+    pose.pose, guide.poses.back().pose, nav_2d_utils::twist2Dto3D(twist));
+}
+
+bool ControllerServer::isPoseFresh(const geometry_msgs::msg::PoseStamped & pose)
+{
+  const auto stamp = rclcpp::Time(pose.header.stamp, get_clock()->get_clock_type());
+  const double age = (now() - stamp).seconds();
+  const double max_age = get_parameter("max_pose_age").as_double();
+  return stamp.nanoseconds() != 0 &&
+         nav2_util::planar_frame_utils::finitePose(pose) &&
+         std::isfinite(age) && std::isfinite(max_age) && max_age > 0.0 &&
+         std::abs(age) <= max_age;
 }
 
 bool ControllerServer::getRobotPose(geometry_msgs::msg::PoseStamped & pose)
 {
+  const auto & local_frame = costmap_ros_->getGlobalFrameID();
+  const auto & base_frame = costmap_ros_->getBaseFrameID();
+  const auto & path_frame = current_path_.header.frame_id.empty() ?
+    local_frame : current_path_.header.frame_id;
+  const auto clock_type = get_clock()->get_clock_type();
+  const auto tf = costmap_ros_->getTfBuffer();
   geometry_msgs::msg::PoseStamped current_pose;
-  if (!costmap_ros_->getRobotPose(current_pose)) {
-    RCLCPP_WARN_THROTTLE(
-      get_logger(), *get_clock(), 2000,
-      "pose_unavailable reason=tf_lookup_failed global_frame=%s base_frame=%s",
-      costmap_ros_->getGlobalFrameID().c_str(), costmap_ros_->getBaseFrameID().c_str());
+  try {
+    // Query the whole path->base chain first. Its latest common stamp is
+    // bounded by both map->odom and odom->base, not just the faster odometry.
+    // No waiting for a future sample: the outer control loop can stop/retry.
+    const auto common = tf->lookupTransform(
+      path_frame, base_frame, rclcpp::Time(0, 0, clock_type),
+      rclcpp::Duration::from_seconds(0.0));
+    const rclcpp::Time stamp(common.header.stamp, clock_type);
+    if (stamp.nanoseconds() == 0) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+        "pose_unavailable reason=zero_common_stamp path_frame=%s base_frame=%s",
+        path_frame.c_str(), base_frame.c_str());
+      return false;
+    }
+    // Express the robot in the local costmap frame at exactly this stamp.
+    const auto local_from_base = path_frame == local_frame ? common :
+      tf->lookupTransform(local_frame, base_frame, stamp,
+        rclcpp::Duration::from_seconds(0.0));
+    current_pose.header.frame_id = local_frame;
+    current_pose.header.stamp = common.header.stamp;
+    current_pose.pose.position.x = local_from_base.transform.translation.x;
+    current_pose.pose.position.y = local_from_base.transform.translation.y;
+    current_pose.pose.position.z = local_from_base.transform.translation.z;
+    current_pose.pose.orientation = local_from_base.transform.rotation;
+  } catch (const tf2::TransformException & e) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+      "pose_unavailable reason=common_tf_lookup_failed path_frame=%s local_frame=%s "
+      "base_frame=%s detail=%s", path_frame.c_str(), local_frame.c_str(),
+      base_frame.c_str(), e.what());
     return false;
   }
-  // A latest-TF lookup can succeed indefinitely after its publisher stops.
-  // Treat cached poses outside the configured TF tolerance as unavailable.
-  const double pose_age = (now() - rclcpp::Time(current_pose.header.stamp)).seconds();
-  if (std::abs(pose_age) > costmap_ros_->getTransformTolerance()) {
-    RCLCPP_WARN_THROTTLE(
-      get_logger(), *get_clock(), 2000,
-      "pose_unavailable reason=stale_tf age=%.3fs tolerance=%.3fs "
-      "pose_stamp=%.3f now=%.3f",
-      pose_age, costmap_ros_->getTransformTolerance(),
-      rclcpp::Time(current_pose.header.stamp).seconds(), now().seconds());
+  const double pose_age = (now() - rclcpp::Time(current_pose.header.stamp, clock_type)).seconds();
+  const double max_pose_age = get_parameter("max_pose_age").as_double();
+  if (!isPoseFresh(current_pose))
+  {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+      "pose_unavailable reason=invalid_or_stale_common_tf age=%.3fs max_age=%.3fs "
+      "pose_stamp=%.3f now=%.3f path_frame=%s local_frame=%s",
+      pose_age, max_pose_age, rclcpp::Time(current_pose.header.stamp, clock_type).seconds(),
+      now().seconds(), path_frame.c_str(), local_frame.c_str());
     return false;
   }
   pose = current_pose;
@@ -721,6 +833,18 @@ ControllerServer::dynamicParametersCallback(std::vector<rclcpp::Parameter> param
     // as they handle parameter changes themselves and don't need to lock the mutex
     if (name.find('.') != std::string::npos) {
       continue;
+    }
+
+    if (name == "navigation_data_timeout" || name == "max_pose_age" ||
+      name == "controller_frequency")
+    {
+      if (type != ParameterType::PARAMETER_DOUBLE ||
+        !std::isfinite(parameter.as_double()) || parameter.as_double() <= 0.0)
+      {
+        result.successful = false;
+        result.reason = "Timing parameters must be finite positive doubles";
+        return result;
+      }
     }
 
     if (!dynamic_params_lock_.try_lock()) {

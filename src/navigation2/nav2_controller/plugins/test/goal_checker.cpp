@@ -37,6 +37,8 @@
 
 #include "gtest/gtest.h"
 #include "nav2_controller/plugins/simple_goal_checker.hpp"
+#include "nav2_util/planar_frame_utils.hpp"
+#include "tf2/utils.h"
 #include "nav2_controller/plugins/stopped_goal_checker.hpp"
 #include "nav2_controller/plugins/position_goal_checker.hpp"
 #include "nav_2d_utils/conversions.hpp"
@@ -269,4 +271,37 @@ int main(int argc, char ** argv)
   rclcpp::init(argc, argv);
   testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+TEST(GoalProjection, TiltAndStatefulBoundary)
+{
+  auto node = std::make_shared<TestLifecycleNode>("projected_goal");
+  SimpleGoalChecker checker;
+  checker.initialize(node, "checker", nullptr);
+  geometry_msgs::msg::TransformStamped tf;
+  tf.header.frame_id = "fleet/local";
+  tf.child_frame_id = "fleet/world";
+  tf2::Quaternion rotation;
+  rotation.setRPY(.3, -.2, .6);
+  tf.transform.rotation = tf2::toMsg(rotation);
+  tf.transform.translation.x = .25;
+  nav_msgs::msg::Path path, projected;
+  path.header.frame_id = tf.child_frame_id;
+  path.poses.resize(1);
+  path.poses.front().pose.position.z = 45.;
+  ASSERT_TRUE(nav2_util::planar_frame_utils::transformPathToPlane(
+    path, tf, tf.header.frame_id, -3., node->now(), projected));
+  auto goal = projected.poses.front().pose;
+  EXPECT_DOUBLE_EQ(goal.position.x, .25);
+  EXPECT_NEAR(tf2::getYaw(goal.orientation), .6, 1e-9);
+  geometry_msgs::msg::Pose robot;
+  robot.position.x = -.001;
+  robot.orientation = goal.orientation;
+  EXPECT_FALSE(checker.isGoalReached(robot, goal, geometry_msgs::msg::Twist{}));
+  robot.position.x = 0.;
+  robot.orientation = geometry_msgs::msg::Quaternion{};
+  EXPECT_FALSE(checker.isGoalReached(robot, goal, geometry_msgs::msg::Twist{}));
+  robot.position.x = -.001;
+  robot.orientation = goal.orientation;
+  EXPECT_TRUE(checker.isGoalReached(robot, goal, geometry_msgs::msg::Twist{}));
 }

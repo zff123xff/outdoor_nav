@@ -1,0 +1,136 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Fixed Frame: "@ROBOT_NS@/map"
+    Background Color: 35; 35; 35
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Plane: XY
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/TF
+      Name: TF tree
+      Enabled: true
+      Show Names: true
+      Show Axes: true
+      Show Arrows: true
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Real-time registered cloud
+      Enabled: true
+      Topic:
+        Value: "/@ROBOT_NS@/cloud_registered_body"
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0.2
+    - Class: rviz_default_plugins/PointCloud2
+      Name: FAST-LIO accumulated map cloud
+      Enabled: true
+      Topic:
+        Value: "/@ROBOT_NS@/Laser_map"
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
+    - Class: rviz_default_plugins/Map
+      Name: Navigation map
+      Enabled: true
+      Alpha: 0.7
+      Color Scheme: map
+      Draw Behind: true
+      Topic:
+        Value: "/@ROBOT_NS@/map"
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+    - Class: rviz_default_plugins/Map
+      Name: Local obstacle costmap
+      Enabled: true
+      Alpha: 0.65
+      Color Scheme: costmap
+      Draw Behind: false
+      Topic:
+        Value: "/@ROBOT_NS@/local_costmap/costmap"
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+      Update Topic:
+        Value: "/@ROBOT_NS@/local_costmap/costmap_updates"
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Path
+      Name: Planned path
+      Enabled: true
+      Topic:
+        Value: "/@ROBOT_NS@/global_path"
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Color: 30; 255; 80
+      Line Style: Billboards
+      Line Width: 0.04
+      Buffer Length: 1
+    - Class: rviz_default_plugins/Path
+      Name: Local planner path (costmap frame)
+      Enabled: true
+      Topic:
+        Value: "/@ROBOT_NS@/local_plan"
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Color: 190; 80; 255
+      Line Style: Billboards
+      Line Width: 0.035
+      Buffer Length: 1
+    - Class: rviz_default_plugins/Path
+      Name: Controller path
+      Enabled: true
+      Topic:
+        Value: "/@ROBOT_NS@/received_global_plan"
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Color: 255; 190; 30
+      Line Style: Billboards
+      Line Width: 0.025
+      Buffer Length: 1
+    - Class: rviz_default_plugins/Path
+      Name: Lookahead collision arc
+      Enabled: true
+      Topic:
+        Value: "/@ROBOT_NS@/lookahead_collision_arc"
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Color: 255; 60; 60
+      Line Style: Billboards
+      Line Width: 0.025
+      Buffer Length: 1
+    - Class: rviz_default_plugins/Polygon
+      Name: Robot footprint
+      Enabled: true
+      Topic:
+        Value: "/@ROBOT_NS@/local_costmap/published_footprint"
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Color: 80; 200; 255
+      Alpha: 1
+  Enabled: true
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 20
+      Pitch: 0.7
+      Yaw: 0.8
+      Target Frame: "@ROBOT_NS@/base_link"

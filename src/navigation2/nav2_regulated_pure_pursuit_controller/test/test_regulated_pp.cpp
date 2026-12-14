@@ -25,6 +25,7 @@
 #include "nav2_util/lifecycle_node.hpp"
 #include "path_utils/path_utils.hpp"
 #include "nav2_regulated_pure_pursuit_controller/regulated_pure_pursuit_controller.hpp"
+#include "nav2_regulated_pure_pursuit_controller/planar_frame_utils.hpp"
 #include "nav2_costmap_2d/costmap_filters/filter_values.hpp"
 #include "nav2_core/exceptions.hpp"
 
@@ -39,6 +40,71 @@ RclCppFixture g_rclcppfixture;
 class BasicAPIRPP : public nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
 {
 public:
+  auto verifyRollback()
+  {
+    return [this, saved = std::make_tuple(
+        global_plan_progress_index_,
+        global_base_s_,
+        global_geometry_rev_,
+        anchor_start_,
+        anchor_end_,
+        anchor_pose_,
+        last_planning_goal_,
+        have_last_planning_goal_,
+        rotation_command_,
+        rotation_direction_,
+        rotating_to_path_,
+        reached_xy_tolerance_,
+        last_heading_mode_,
+        backup_active_,
+        backup_exhausted_,
+        backup_start_x_,
+        backup_start_y_,
+        backup_target_distance_,
+        backup_started_,
+        candidate_source_,
+        local_plan_,
+        global_plan_), route = path_hysteresis_.currentId(), choice = path_hysteresis_.decision()]() {
+        EXPECT_EQ(std::get<0>(saved), global_plan_progress_index_);
+        EXPECT_EQ(std::get<1>(saved), global_base_s_);
+        EXPECT_EQ(std::get<2>(saved), global_geometry_rev_);
+        EXPECT_EQ(std::get<3>(saved), anchor_start_);
+        EXPECT_EQ(std::get<4>(saved), anchor_end_);
+        EXPECT_EQ(std::get<5>(saved), anchor_pose_);
+        EXPECT_EQ(std::get<6>(saved), last_planning_goal_);
+        EXPECT_EQ(std::get<7>(saved), have_last_planning_goal_);
+        EXPECT_EQ(std::get<8>(saved), rotation_command_);
+        EXPECT_EQ(std::get<9>(saved), rotation_direction_);
+        EXPECT_EQ(std::get<10>(saved), rotating_to_path_);
+        EXPECT_EQ(std::get<11>(saved), reached_xy_tolerance_);
+        EXPECT_EQ(std::get<12>(saved), last_heading_mode_);
+        EXPECT_EQ(std::get<13>(saved), backup_active_);
+        EXPECT_EQ(std::get<14>(saved), backup_exhausted_);
+        EXPECT_EQ(std::get<15>(saved), backup_start_x_);
+        EXPECT_EQ(std::get<16>(saved), backup_start_y_);
+        EXPECT_EQ(std::get<17>(saved), backup_target_distance_);
+        EXPECT_EQ(std::get<18>(saved), backup_started_);
+        EXPECT_EQ(std::get<19>(saved), candidate_source_);
+        EXPECT_EQ(std::get<20>(saved), local_plan_);
+        EXPECT_EQ(std::get<21>(saved), global_plan_);
+        EXPECT_EQ(route, path_hysteresis_.currentId());
+        const auto & d = path_hysteresis_.decision();
+        EXPECT_EQ(choice.current_id, d.current_id);
+        EXPECT_EQ(choice.candidate_id, d.candidate_id);
+        EXPECT_EQ(choice.current_valid, d.current_valid);
+        EXPECT_EQ(choice.candidate_valid, d.candidate_valid);
+        EXPECT_EQ(choice.current_cost, d.current_cost);
+        EXPECT_EQ(choice.candidate_cost, d.candidate_cost);
+        EXPECT_EQ(choice.switched, d.switched);
+        EXPECT_EQ(choice.reason, d.reason);
+      };
+  }
+
+  auto decision() {return path_hysteresis_.decision();}
+  auto source() {return candidate_source_;}
+  auto progress() {return global_plan_progress_index_;}
+  auto anchor() {return anchor_pose_.pose.position.y;}
+  auto local() {return local_plan_;}
   BasicAPIRPP()
   : nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController() {}
 
@@ -111,9 +177,31 @@ public:
   nav_msgs::msg::Path transformGlobalPlanWrapper(
     const geometry_msgs::msg::PoseStamped & pose)
   {
-    // Isolate frame transformation/pruning from the preceding local planner.
-    local_plan_ = global_plan_;
-    return transformGlobalPlan(pose);
+    // Isolate base-frame projection while keeping the production frame contract.
+    const auto planning_frame = costmap_ros_->getGlobalFrameID();
+    const auto stamp = rclcpp::Time(pose.header.stamp, clock_->get_clock_type());
+    auto transform = tf_->lookupTransform(
+      planning_frame, global_plan_.header.frame_id, stamp,
+      rclcpp::Duration::from_seconds(0.1));
+    geometry_msgs::msg::PoseStamped planning_pose;
+    if (pose.header.frame_id == planning_frame) {
+      planning_pose = pose;
+    } else {
+      auto robot_tf = tf_->lookupTransform(
+        planning_frame, pose.header.frame_id, stamp,
+        rclcpp::Duration::from_seconds(0.1));
+      if (!nav2_regulated_pure_pursuit_controller::planar_frame_utils::transformRobotPose(
+          pose, robot_tf, planning_frame, planning_pose))
+      {
+        throw nav2_core::PlannerException("test robot pose transform failed");
+      }
+    }
+    if (!nav2_regulated_pure_pursuit_controller::planar_frame_utils::transformPathToPlane(
+        global_plan_, transform, planning_frame, planning_pose.pose.position.z, stamp, local_plan_))
+    {
+      throw nav2_core::PlannerException("test path transform failed");
+    }
+    return transformGlobalPlan(planning_pose);
   }
 };
 
@@ -134,6 +222,7 @@ TEST(RegulatedPurePursuitTest, basicAPI)
 
   // setPlan and get plan
   nav_msgs::msg::Path path;
+  path.header.frame_id = "fake_frame";
   path.poses.resize(2);
   path.poses[0].header.frame_id = "fake_frame";
   ctrl->setPlan(path);
@@ -764,20 +853,32 @@ TEST_F(TransformGlobalPlanTest, nearby_carrot_does_not_trigger_final_goal_rotati
   configure_costmap(10u, 0.1);
   node_->declare_parameter("test_rpp.lookahead_dist", 0.1);
   node_->declare_parameter("test_rpp.use_collision_detection", false);
+  node_->declare_parameter("test_rpp.log_path_trace", true);
   configure_controller(100.0);
   ctrl_->activate();
   auto * map = costmap_->getCostmap();
   map->resetMap(0, 0, map->getSizeInCellsX(), map->getSizeInCellsY());
 
   const auto stamp = node_->get_clock()->now();
-  geometry_msgs::msg::TransformStamped transform;
-  transform.header.frame_id = PATH_FRAME;
-  transform.header.stamp = stamp;
-  transform.child_frame_id = ROBOT_FRAME;
-  transform.transform.translation.x = 0.05;
-  transform.transform.translation.y = 0.05;
-  transform.transform.rotation.w = 1.0;
-  tf_buffer_->setTransform(transform, "test", true);
+  // map<-odom includes a 10 m translation and 90 degree rotation. The map
+  // guide is vertical, while the equivalent local odom path is along +X.
+  geometry_msgs::msg::TransformStamped map_from_costmap;
+  map_from_costmap.header.frame_id = PATH_FRAME;
+  map_from_costmap.header.stamp = stamp;
+  map_from_costmap.child_frame_id = COSTMAP_FRAME;
+  map_from_costmap.transform.translation.x = 10.0;
+  map_from_costmap.transform.translation.y = -5.0;
+  map_from_costmap.transform.rotation.z = std::sin(M_PI_2 / 2.0);
+  map_from_costmap.transform.rotation.w = std::cos(M_PI_2 / 2.0);
+  tf_buffer_->setTransform(map_from_costmap, "test", true);
+  geometry_msgs::msg::TransformStamped costmap_from_robot;
+  costmap_from_robot.header.frame_id = COSTMAP_FRAME;
+  costmap_from_robot.header.stamp = stamp;
+  costmap_from_robot.child_frame_id = ROBOT_FRAME;
+  costmap_from_robot.transform.translation.x = 0.55;
+  costmap_from_robot.transform.translation.y = 0.55;
+  costmap_from_robot.transform.rotation.w = 1.0;
+  tf_buffer_->setTransform(costmap_from_robot, "test", true);
   tf_buffer_->setUsingDedicatedThread(true);
 
   nav_msgs::msg::Path path;
@@ -786,9 +887,10 @@ TEST_F(TransformGlobalPlanTest, nearby_carrot_does_not_trigger_final_goal_rotati
   for (int i = 0; i <= 50; ++i) {
     geometry_msgs::msg::PoseStamped point;
     point.header = path.header;
-    point.pose.position.x = 0.05 + i * 0.1;
-    point.pose.position.y = 0.05;
-    point.pose.orientation.w = 1.0;
+    point.pose.position.x = 9.45;
+    point.pose.position.y = -4.45 + i * 0.1;
+    point.pose.orientation.z = std::sin(M_PI_2 / 2.0);
+    point.pose.orientation.w = std::cos(M_PI_2 / 2.0);
     path.poses.push_back(point);
   }
   // A distant final goal requests a different heading, but a nearby carrot
@@ -796,13 +898,39 @@ TEST_F(TransformGlobalPlanTest, nearby_carrot_does_not_trigger_final_goal_rotati
   path.poses.back().pose.orientation.z = std::sin(0.5);
   path.poses.back().pose.orientation.w = std::cos(0.5);
   ctrl_->setPlan(path);
-  geometry_msgs::msg::PoseStamped robot = path.poses.front();
+  geometry_msgs::msg::PoseStamped robot;
+  robot.header.frame_id = ROBOT_FRAME;
+  robot.header.stamp = stamp;
+  robot.pose.orientation.w = 1.0;
   HeadingGoalChecker checker;
   auto command = ctrl_->computeVelocityCommands(robot, geometry_msgs::msg::Twist(), &checker);
   EXPECT_GT(command.twist.linear.x, 0.0);
   EXPECT_NEAR(command.twist.angular.z, 0.0, 1e-6);
   ctrl_->deactivate();
   ctrl_->cleanup();
+}
+
+TEST_F(TransformGlobalPlanTest, missingControlCycleTransformFailsClosed)
+{
+  configure_costmap(20u, 0.1);
+  configure_controller(5.0);
+  nav_msgs::msg::Path path;
+  path.header.frame_id = PATH_FRAME;
+  path.header.stamp = node_->get_clock()->now();
+  auto start = geometry_msgs::msg::PoseStamped();
+  start.header = path.header;
+  start.pose.orientation.w = 1.0;
+  path.poses = {start};
+  ctrl_->setPlan(path);
+
+  geometry_msgs::msg::PoseStamped robot;
+  robot.header.frame_id = ROBOT_FRAME;
+  robot.header.stamp = path.header.stamp;
+  robot.pose.orientation.w = 1.0;
+  HeadingGoalChecker checker;
+  EXPECT_THROW(
+    ctrl_->computeVelocityCommands(robot, geometry_msgs::msg::Twist(), &checker),
+    nav2_core::PlannerException);
 }
 
 TEST_F(TransformGlobalPlanTest, large_height_gap_does_not_shift_plan_sideways)
@@ -819,6 +947,12 @@ TEST_F(TransformGlobalPlanTest, large_height_gap_does_not_shift_plan_sideways)
   transform.transform.rotation.x = std::sin(0.13 / 2.0);
   transform.transform.rotation.w = std::cos(0.13 / 2.0);
   tf_buffer_->setTransform(transform, "test", true);
+  geometry_msgs::msg::TransformStamped costmap_from_path;
+  costmap_from_path.header.frame_id = COSTMAP_FRAME;
+  costmap_from_path.header.stamp = stamp;
+  costmap_from_path.child_frame_id = PATH_FRAME;
+  costmap_from_path.transform.rotation.w = 1.0;
+  tf_buffer_->setTransform(costmap_from_path, "test", true);
   tf_buffer_->setUsingDedicatedThread(true);
 
   nav_msgs::msg::Path path;
@@ -1107,4 +1241,212 @@ TEST_F(TransformGlobalPlanTest, prune_after_leaving_costmap)
   EXPECT_NEAR(transformed_plan.poses.size(), 10u, 1);
   EXPECT_NEAR(transformed_plan.poses[0].pose.position.x, 0.0, 0.5);
   EXPECT_NEAR(transformed_plan.poses[0].pose.position.y, 0.0, 0.5);
+}
+
+TEST_F(TransformGlobalPlanTest, EquivalentCurvesAndBlockedGuides)
+{
+  configure_costmap(10u, 0.1);
+  configure_controller(100.);
+  auto * map = costmap_->getCostmap();
+  tf_buffer_->setUsingDedicatedThread(true);
+  HeadingGoalChecker checker;
+  geometry_msgs::msg::PoseStamped robot;
+  robot.header.frame_id = COSTMAP_FRAME;
+  robot.header.stamp = node_->now();
+  robot.pose.position.x = 2.05;
+  robot.pose.position.y = 2.05;
+  robot.pose.position.z = 3.;
+  tf2::Quaternion q;
+  q.setRPY(.3, -.2, 0.);
+  robot.pose.orientation = tf2::toMsg(q);
+  using Point = geometry_msgs::msg::PointStamped;
+  using Path = nav_msgs::msg::Path;
+  auto points = node_->create_subscription<Point>("lookahead_point", 1, [](Point::SharedPtr) {});
+  auto paths = node_->create_subscription<Path>("received_global_plan", 1, [](Path::SharedPtr) {});
+  ctrl_->activate();
+  auto step = [&]() {return ctrl_->computeVelocityCommands(robot, geometry_msgs::msg::Twist{}, &checker).twist;};
+  for (bool blocked : {false, true}) {
+    for (unsigned x = 0; x < 100; ++x) {
+      for (unsigned y = 0; y < 100; ++y) {map->setCost(x, y, 0);}
+    }
+    if (blocked) {map->setCost(35, 24, 254);}
+    std::vector<double> reference;
+    for (int k = 0; k < 4; ++k) {
+      const double angle = k & 2 ? M_PI_2 : 0.;
+      const double offset = k & 1 ? 10. : 0.;
+      geometry_msgs::msg::TransformStamped tf;
+      tf.header = robot.header;
+      tf.child_frame_id = "unit_" + std::to_string(k) + "/map";
+      tf.transform.translation.x = offset;
+      q.setRPY(0., 0., angle);
+      tf.transform.rotation = tf2::toMsg(q);
+      Path guide;
+      guide.header.frame_id = tf.child_frame_id;
+      for (int i = 0; i <= 20; ++i) {
+        auto point = robot;
+        point.header = guide.header;
+        double x = 2.05 + .15*i - offset, y = 2.05 + .004*i*i;
+        point.pose.position.x = cos(angle)*x + sin(angle)*y;
+        point.pose.position.y = -sin(angle)*x + cos(angle)*y;
+        point.pose.orientation = tf2::toMsg(q.inverse());
+        guide.poses.push_back(point);
+      }
+      ctrl_->setPlan(Path{});
+      ctrl_->setPlan(guide);
+      if (!blocked) {
+        EXPECT_THROW(step(), nav2_core::PlannerException);
+        EXPECT_EQ(ctrl_->progress(), 0u);
+      }
+      tf_buffer_->setTransform(tf, "fixture", true);
+      auto command = step();
+      EXPECT_EQ(ctrl_->source(), blocked ? "theta_star" : "supplied");
+      if (blocked) {
+        // The detour starts above the rotate-to-path threshold.
+        EXPECT_DOUBLE_EQ(command.linear.x, 0.);
+        EXPECT_GT(command.angular.z, 0.);
+      } else {
+        EXPECT_GT(command.linear.x, 0.);
+        EXPECT_GT(command.angular.z, 0.);
+      }
+      auto decision = ctrl_->decision();
+      ASSERT_TRUE(decision.candidate_valid);
+      Point carrot;
+      Path tracking;
+      rclcpp::MessageInfo info;
+      ASSERT_TRUE(points->take(carrot, info));
+      ASSERT_TRUE(paths->take(tracking, info));
+      EXPECT_EQ(carrot.header.frame_id, COSTMAP_FRAME);
+      EXPECT_EQ(tracking.header.frame_id, COSTMAP_FRAME);
+      ASSERT_FALSE(tracking.poses.empty());
+      EXPECT_NEAR(tracking.poses.front().pose.position.x, 2.05, 1e-6);
+      EXPECT_DOUBLE_EQ(carrot.point.z, 3.);
+      double dx = carrot.point.x - 2.05, dy = carrot.point.y - 2.05;
+      std::vector<double> values{command.linear.x, command.angular.z, dx, dy,
+        2*dy/(dx*dx+dy*dy), decision.candidate_cost};
+      auto local = ctrl_->local();
+      for (const auto & point : local.poses) {
+        values.push_back(point.pose.position.x);
+        values.push_back(point.pose.position.y);
+      }
+      if (!k) {reference = values;}
+      ASSERT_EQ(values.size(), reference.size());
+      for (size_t j = 0; j < values.size(); ++j) {EXPECT_NEAR(values[j], reference[j], 1e-6);}
+      step();
+      EXPECT_TRUE(ctrl_->decision().current_valid);
+      const double initial = ctrl_->anchor();
+      for (double shift : {.04, .08, .12, .65}) {
+        tf.transform.translation.y = shift;
+        tf_buffer_->setTransform(tf, "fixture", true);
+        step();
+        EXPECT_NEAR(ctrl_->anchor(), initial + (shift < .1 ? 0. : shift), 1e-6);
+      }
+      auto progress = ctrl_->progress();
+      auto local_before_failure = ctrl_->local().poses.size();
+      robot.pose.position.x += 1.;
+      for (unsigned x = 0; x < 100; ++x) {
+        for (unsigned y = 0; y < 100; ++y) {map->setCost(x, y, 254);}
+      }
+      auto verify = ctrl_->verifyRollback();
+      map->setCost(30, 20, 0);
+      EXPECT_THROW(step(), nav2_core::PlannerException);
+      verify();
+      EXPECT_EQ(ctrl_->progress(), progress);
+      EXPECT_EQ(ctrl_->local().poses.size(), local_before_failure);
+      robot.pose.position.x -= 1.;
+      for (unsigned x = 0; x < 100; ++x) {
+        for (unsigned y = 0; y < 100; ++y) {map->setCost(x, y, 0);}
+      }
+      tf.transform.translation.y = 0.;
+      tf_buffer_->setTransform(tf, "fixture", true);
+      ctrl_->setPlan(Path{});
+      guide.poses.resize(4);
+      q.setRPY(0., 0., .9 - angle);
+      guide.poses.back().pose.orientation = tf2::toMsg(q);
+      ctrl_->setPlan(guide);
+      const auto turn = step();
+      EXPECT_DOUBLE_EQ(turn.linear.x, 0.);
+      EXPECT_GT(turn.angular.z, 0.);
+      map->setCost(20, 20, 210);
+      const auto reverse = step();
+      EXPECT_LT(reverse.linear.x, 0.);
+      EXPECT_DOUBLE_EQ(reverse.angular.z, 0.);
+      map->setCost(20, 20, 0);
+      if (blocked) {map->setCost(35, 24, 254);}
+    }
+  }
+  ctrl_->deactivate();
+  ctrl_->cleanup();
+}
+
+TEST_F(TransformGlobalPlanTest, DynamicSamplesInterpolateFailAndRecover)
+{
+  configure_costmap(10u, .1);
+  configure_controller(100.);
+  ctrl_->activate();
+  auto * map = costmap_->getCostmap();
+  for (unsigned x = 0; x < 100; ++x) {
+    for (unsigned y = 0; y < 100; ++y) {map->setCost(x, y, 0);}
+  }
+  tf_buffer_->setUsingDedicatedThread(true);
+  geometry_msgs::msg::PoseStamped robot;
+  robot.header.frame_id = COSTMAP_FRAME;
+  robot.pose.position.x = robot.pose.position.y = 2.05;
+  nav_msgs::msg::Path guide;
+  guide.header.frame_id = "dynamic/map";
+  for (int i = 0; i < 20; ++i) {
+    auto point = robot;
+    point.header = guide.header;
+    point.pose.position.x += .15 * i;
+    guide.poses.push_back(point);
+  }
+  ctrl_->setPlan(guide);
+  HeadingGoalChecker checker;
+  auto step = [&](int second) {
+      robot.header.stamp = rclcpp::Time(second, 0);
+      return ctrl_->computeVelocityCommands(robot, geometry_msgs::msg::Twist{}, &checker);
+    };
+  auto insert = [&](int second, double y) {
+      geometry_msgs::msg::TransformStamped tf;
+      tf.header.frame_id = COSTMAP_FRAME;
+      tf.child_frame_id = guide.header.frame_id;
+      tf.header.stamp = rclcpp::Time(second, 0);
+      tf.transform.translation.y = y;
+      ASSERT_TRUE(tf_buffer_->setTransform(tf, "dynamic_fixture", false));
+    };
+  EXPECT_THROW(step(11), nav2_core::PlannerException);
+  insert(10, -.1);
+  insert(12, .3);
+  EXPECT_GT(step(11).twist.linear.x, 0.);
+  EXPECT_NEAR(ctrl_->local().poses.back().pose.position.y, 2.15, 1e-6);
+  auto verify = ctrl_->verifyRollback();
+  EXPECT_THROW(step(9), nav2_core::PlannerException);
+  verify();
+  EXPECT_THROW(step(13), nav2_core::PlannerException);
+  verify();
+  insert(14, -.3);
+  EXPECT_GT(step(13).twist.linear.x, 0.);
+  EXPECT_NEAR(ctrl_->local().poses.back().pose.position.y, 2.05, 1e-6);
+  // A lateral footprint obstacle leaves the centerline free. Force failure
+  // after progress, heading alignment and path selection have all run.
+  robot.pose.position.x = 4.55;
+  auto footprint = costmap_->getRobotFootprint();
+  ASSERT_FALSE(footprint.empty());
+  auto side = std::max_element(footprint.begin(), footprint.end(),
+    [](const auto & a, const auto & b) {return a.y < b.y;});
+  unsigned int mx, my;
+  ASSERT_TRUE(map->worldToMap(robot.pose.position.x + side->x,
+    robot.pose.position.y + side->y, mx, my));
+  map->setCost(mx, my, nav2_costmap_2d::LETHAL_OBSTACLE);
+  auto before_collision = ctrl_->verifyRollback();
+  try {
+    step(13);
+    FAIL() << "Expected collision rejection";
+  } catch (const nav2_core::PlannerException & error) {
+    EXPECT_NE(std::string(error.what()).find("collision ahead"), std::string::npos);
+  }
+  before_collision();
+  map->setCost(mx, my, 0);
+  EXPECT_NO_THROW(step(13));
+  ctrl_->deactivate();
+  ctrl_->cleanup();
 }

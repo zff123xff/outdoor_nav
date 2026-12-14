@@ -1,0 +1,85 @@
+"""Read the physical sensor mounts shared by TF and FAST-LIO."""
+
+import math
+
+import yaml
+
+
+def _section(data, namespace, name):
+    key = f'/{namespace}/{name}' if namespace else name
+    value = data.get(key, data.get(name, {}))
+    if not isinstance(value, dict):
+        raise RuntimeError(f'{name} must be a YAML mapping')
+    parameters = value.get('ros__parameters', {})
+    if not isinstance(parameters, dict):
+        raise RuntimeError(f'{name}.ros__parameters must be a YAML mapping')
+    return parameters
+
+
+def _vector(values, name, length):
+    if not isinstance(values, list) or len(values) != length:
+        raise RuntimeError(f'{name} must contain {length} numbers')
+    result = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise RuntimeError(f'{name} must contain finite numbers')
+        result.append(float(value))
+    return result
+
+
+def _rotation(rpy):
+    roll, pitch, yaw = rpy
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    return [
+        [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+        [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+        [-sp, cp * sr, cp * cr],
+    ]
+
+
+def _inverse(rotation, translation):
+    inverse_rotation = [[rotation[j][i] for j in range(3)] for i in range(3)]
+    inverse_translation = [
+        -sum(inverse_rotation[i][j] * translation[j] for j in range(3))
+        for i in range(3)
+    ]
+    return inverse_rotation, inverse_translation
+
+
+def _rpy_from_rotation(rotation):
+    pitch = math.asin(max(-1.0, min(1.0, -rotation[2][0])))
+    if abs(math.cos(pitch)) > 1e-8:
+        roll = math.atan2(rotation[2][1], rotation[2][2])
+        yaw = math.atan2(rotation[1][0], rotation[0][0])
+    else:
+        roll = 0.0
+        yaw = math.atan2(-rotation[0][1], rotation[1][1])
+    return [roll, pitch, yaw]
+
+
+def read_mounts(path, namespace):
+    """Return TF mounts and FAST-LIO's inverse-convention LiDAR extrinsic.
+
+    TF uses T_livox_imu (parent livox, child IMU). FAST-LIO's state update
+    uses p_imu = R_imu_livox * p_livox + t_imu_livox, which is its inverse.
+    """
+    with open(path, encoding='utf-8') as stream:
+        data = yaml.safe_load(stream) or {}
+    lidar = _section(data, namespace, 'lidar_mount')
+    imu = _section(data, namespace, 'lidar_imu_mount')
+    lidar_xyz = _vector(lidar.get('xyz'), 'lidar_mount.xyz', 3)
+    lidar_rpy = _vector(lidar.get('rpy'), 'lidar_mount.rpy', 3)
+    imu_xyz = _vector(imu.get('xyz'), 'lidar_imu_mount.xyz', 3)
+    imu_rpy = _vector(imu.get('rpy'), 'lidar_imu_mount.rpy', 3)
+    imu_rotation = _rotation(imu_rpy)  # T_livox_imu
+    fastlio_rotation, fastlio_translation = _inverse(imu_rotation, imu_xyz)
+    return {
+        'lidar_xyz': lidar_xyz,
+        'lidar_rpy': lidar_rpy,
+        'imu_xyz': imu_xyz,
+        'imu_rpy': imu_rpy,
+        'fastlio_extrinsic_T': fastlio_translation,
+        'fastlio_extrinsic_R': [v for row in fastlio_rotation for v in row],
+    }

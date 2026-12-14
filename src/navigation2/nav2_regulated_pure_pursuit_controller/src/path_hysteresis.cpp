@@ -99,7 +99,12 @@ nav_msgs::msg::Path PathHysteresis::remaining(
   nav2_costmap_2d::Costmap2D & map) const
 {
   nav_msgs::msg::Path result;
-  if (path.poses.empty() || !finite(robot) || !finite(goal)) {return result;}
+  if (path.poses.empty() || path.header.frame_id.empty() ||
+    path.header.frame_id != robot.header.frame_id ||
+    path.header.frame_id != goal.header.frame_id || !finite(robot) || !finite(goal))
+  {
+    return result;
+  }
   const auto start = project(robot, path);
   const auto finish = project(goal, path);
   // A robot far away from the retained route must not be pulled back onto it.
@@ -161,7 +166,13 @@ double PathHysteresis::score(
   const nav_msgs::msg::Path & path, nav2_costmap_2d::Costmap2D & map,
   double euclidean_weight, double traversal_weight, const SafetyCheck & safety) const
 {
-  if (path.poses.empty()) {return INFINITY;}
+  if (path.poses.empty() || path.header.frame_id.empty() ||
+    std::any_of(path.poses.begin(), path.poses.end(), [&path](const auto & pose) {
+      return !pose.header.frame_id.empty() && pose.header.frame_id != path.header.frame_id;
+    }))
+  {
+    return INFINITY;
+  }
   double total = 0.0;
   for (size_t i = 0; i < path.poses.size(); ++i) {
     const auto & a = path.poses[i];
@@ -192,7 +203,11 @@ bool PathHysteresis::sameRoute(
   const nav_msgs::msg::Path & a, const nav_msgs::msg::Path & b,
   nav2_costmap_2d::Costmap2D & map) const
 {
-  if (a.poses.empty() || b.poses.empty()) {return false;}
+  if (a.poses.empty() || b.poses.empty() || a.header.frame_id.empty() ||
+    a.header.frame_id != b.header.frame_id)
+  {
+    return false;
+  }
   const double tolerance = std::max(.3, 3.0*map.getResolution());
   auto matches = [&](const nav_msgs::msg::Path & from, const nav_msgs::msg::Path & to) {
       double last_progress = 0.0;
@@ -223,9 +238,19 @@ nav_msgs::msg::Path PathHysteresis::select(
   double euclidean_weight, double traversal_weight, const SafetyCheck & retained_safety)
 {
   decision_ = Decision{};
+  const bool frame_valid = !candidate.header.frame_id.empty() &&
+    robot.header.frame_id == candidate.header.frame_id &&
+    std::none_of(candidate.poses.begin(), candidate.poses.end(), [&candidate](const auto & pose) {
+      return !pose.header.frame_id.empty() && pose.header.frame_id != candidate.header.frame_id;
+    });
   if (!enabled || candidate.poses.empty()) {
     reset(); decision_.reason = enabled ? "planner_failed" : "disabled";
     return candidate;  // In particular, planner failure never resurrects a cached path.
+  }
+  if (!frame_valid) {
+    reset();
+    decision_.reason = "frame_mismatch";
+    return nav_msgs::msg::Path{};
   }
   decision_.current_id = current_id_;
   auto previous = remaining(selected_, robot, candidate.poses.back(), map);

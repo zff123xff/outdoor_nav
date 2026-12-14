@@ -13,6 +13,7 @@
 //  limitations under the License.
 
 #include <vector>
+#include <stdexcept>
 #include "nav2_regulated_pure_pursuit_controller/theta_star.hpp"
 
 namespace theta_star
@@ -28,57 +29,72 @@ ThetaStar::ThetaStar()
   size_y_(0),
   index_generated_(0)
 {
-  exp_node = new tree_node;
 }
 
 void ThetaStar::setStartAndGoal(
   const geometry_msgs::msg::PoseStamped & start,
   const geometry_msgs::msg::PoseStamped & goal)
 {
-  unsigned int s[2], d[2];
-  costmap_->worldToMap(start.pose.position.x, start.pose.position.y, s[0], s[1]);
-  costmap_->worldToMap(goal.pose.position.x, goal.pose.position.y, d[0], d[1]);
+  valid_start_goal_ = false;
+  unsigned int s[2]{}, d[2]{};
+  if (costmap_ == nullptr || start.header.frame_id.empty() || start.header.frame_id != goal.header.frame_id ||
+    !std::isfinite(start.pose.position.x) || !std::isfinite(start.pose.position.y) ||
+    !std::isfinite(goal.pose.position.x) || !std::isfinite(goal.pose.position.y) ||
+    !costmap_->worldToMap(start.pose.position.x, start.pose.position.y, s[0], s[1]) ||
+    !costmap_->worldToMap(goal.pose.position.x, goal.pose.position.y, d[0], d[1]))
+  {
+    return;
+  }
   src_ = {static_cast<int>(s[0]), static_cast<int>(s[1])};
   dst_ = {static_cast<int>(d[0]), static_cast<int>(d[1])};
+  start_world_ = {start.pose.position.x, start.pose.position.y};
+  valid_start_goal_ = true;
 }
 
 bool ThetaStar::generatePath(std::vector<coordsW> & raw_path)
 {
+  raw_path.clear();
+  clearQueue();
+  nodes_opened = 0;
+  if (isUnsafeToPlan()) {
+    return false;
+  }
   resetContainers();
   addToNodesData(index_generated_);
   double src_g_cost = getTraversalCost(src_.x, src_.y), src_h_cost = getHCost(src_.x, src_.y);
   nodes_data_[index_generated_] =
   {src_.x, src_.y, src_g_cost, src_h_cost, &nodes_data_[index_generated_], true,
     src_g_cost + src_h_cost};
-  queue_.push({&nodes_data_[index_generated_]});
+  queue_.push({&nodes_data_[index_generated_], nodes_data_[index_generated_].f});
   addIndex(src_.x, src_.y, &nodes_data_[index_generated_]);
-  tree_node * curr_data = &nodes_data_[index_generated_];
   index_generated_++;
   nodes_opened = 0;
 
+  // Pop exactly once per iteration. An empty queue after popping the goal
+  // does not mean that the search failed.
   while (!queue_.empty()) {
-    nodes_opened++;
-
-    if (isGoal(*curr_data)) {
-      break;
-    }
-
-    resetParent(curr_data);
-    setNeighbors(curr_data);
-
-    curr_data = queue_.top();
+    const auto entry = queue_.top();
     queue_.pop();
+    tree_node * curr_data = entry.node;
+    if (!curr_data->is_in_queue || entry.f != curr_data->f) {
+      continue;  // a better priority was inserted after this entry
+    }
+    nodes_opened++;
+    resetParent(curr_data);
+    if (isGoal(*curr_data)) {
+      backtrace(raw_path, curr_data);
+      clearQueue();
+      if (raw_path.empty()) {
+        return false;
+      }
+      // The robot start is continuous; grid centers are search coordinates.
+      raw_path.front() = start_world_;
+      return true;
+    }
+    setNeighbors(curr_data);
   }
 
-  if (queue_.empty()) {
-    raw_path.clear();
-    return false;
-  }
-
-  backtrace(raw_path, curr_data);
-  clearQueue();
-
-  return true;
+  return false;
 }
 
 void ThetaStar::resetParent(tree_node * curr_data)
@@ -106,7 +122,7 @@ void ThetaStar::setNeighbors(const tree_node * curr_data)
   tree_node * m_id = nullptr;
   double g_cost, h_cost, cal_cost;
 
-  for (int i = 0; i < how_many_corners_; i++) {
+  for (int i = 0; i < std::min(how_many_corners_, 8); i++) {
     mx = curr_data->x + moves[i].x;
     my = curr_data->y + moves[i].y;
 
@@ -145,33 +161,36 @@ void ThetaStar::setNeighbors(const tree_node * curr_data)
       exp_node->h = h_cost;
       exp_node->f = cal_cost;
       exp_node->parent_id = curr_data;
-      if (!exp_node->is_in_queue) {
-        exp_node->x = mx;
-        exp_node->y = my;
-        exp_node->is_in_queue = true;
-        queue_.push({m_id});
-      }
+      exp_node->x = mx;
+      exp_node->y = my;
+      exp_node->is_in_queue = true;
+      // Reinsert after improvement; stale entries are skipped on pop.
+      queue_.push({m_id, cal_cost});
     }
   }
 }
 
 void ThetaStar::backtrace(std::vector<coordsW> & raw_points, const tree_node * curr_n) const
 {
+  raw_points.clear();
   std::vector<coordsW> path_rev;
-  coordsW world{};
-  do {
+  while (curr_n != nullptr) {
+    // Every parent must belong to the finite search tree. Bound traversal
+    // so a corrupted parent cycle cannot stall the control thread.
+    if (path_rev.size() >= static_cast<std::size_t>(index_generated_)) {
+      return;
+    }
+    coordsW world{};
     costmap_->mapToWorld(curr_n->x, curr_n->y, world.x, world.y);
     path_rev.push_back(world);
-    if (path_rev.size() > 1) {
-      curr_n = curr_n->parent_id;
+    if (curr_n->parent_id == curr_n) {
+      if (curr_n->x != src_.x || curr_n->y != src_.y) {
+        return;
+      }
+      raw_points.assign(path_rev.rbegin(), path_rev.rend());
+      return;
     }
-  } while (curr_n->parent_id != curr_n);
-  costmap_->mapToWorld(curr_n->x, curr_n->y, world.x, world.y);
-  path_rev.push_back(world);
-
-  raw_points.reserve(path_rev.size());
-  for (int i = static_cast<int>(path_rev.size()) - 1; i >= 0; i--) {
-    raw_points.push_back(path_rev[i]);
+    curr_n = curr_n->parent_id;
   }
 }
 
@@ -256,32 +275,27 @@ bool ThetaStar::losCheck(
 void ThetaStar::resetContainers()
 {
   index_generated_ = 0;
-  int last_size_x = size_x_;
-  int last_size_y = size_y_;
-  int curr_size_x = static_cast<int>(costmap_->getSizeInCellsX());
-  int curr_size_y = static_cast<int>(costmap_->getSizeInCellsY());
-  if (((last_size_x != curr_size_x) || (last_size_y != curr_size_y)) &&
-    static_cast<int>(node_position_.size()) < (curr_size_x * curr_size_y))
-  {
-    initializePosn(curr_size_y * curr_size_x - last_size_y * last_size_x);
-    nodes_data_.reserve(curr_size_x * curr_size_y);
-  } else {
-    initializePosn();
+  const auto width = costmap_->getSizeInCellsX();
+  const auto height = costmap_->getSizeInCellsY();
+  const auto limit = static_cast<unsigned int>(std::numeric_limits<int>::max());
+  if (width == 0 || height == 0 || width > limit / height) {
+    throw std::length_error("ThetaStar costmap dimensions exceed index capacity");
   }
-  size_x_ = curr_size_x;
-  size_y_ = curr_size_y;
+  const size_t cells = static_cast<size_t>(width) * height;
+  size_x_ = static_cast<int>(width);
+  size_y_ = static_cast<int>(height);
+  // Clear the entire active index; reserve before taking any node addresses.
+  node_position_.assign(cells, nullptr);
+  nodes_data_.clear();
+  nodes_data_.reserve(cells);
 }
 
 void ThetaStar::initializePosn(int size_inc)
 {
-  if (!node_position_.empty()) {
-    for (int i = 0; i < size_x_ * size_y_; i++) {
-      node_position_[i] = nullptr;
-    }
-  }
-
-  for (int i = 0; i < size_inc; i++) {
-    node_position_.push_back(nullptr);
+  // Retain the helper for source compatibility; resetContainers now handles resizing.
+  std::fill(node_position_.begin(), node_position_.end(), nullptr);
+  if (size_inc > 0) {
+    node_position_.insert(node_position_.end(), static_cast<size_t>(size_inc), nullptr);
   }
 }
 }  //  namespace theta_star

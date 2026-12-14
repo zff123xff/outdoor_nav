@@ -14,6 +14,7 @@ from launch.substitutions import LaunchConfiguration, TextSubstitution, PathJoin
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
+from robot_launch.bringup.tf_extrinsics import read_mounts
 
 
 # Param names whose values are TF frame_ids. TF frame strings are literal —
@@ -164,26 +165,27 @@ def _lidar_transform(context):
     """Publish the mount supplied by the active navigation YAML."""
     namespace = LaunchConfiguration('robot_namespace').perform(context).strip('/')
     path = LaunchConfiguration('params_file').perform(context)
-    with open(path) as stream:
-        data = yaml.safe_load(stream) or {}
-    key = '/'+namespace+'/lidar_mount' if namespace else 'lidar_mount'
-    mount = data.get(key, data.get('lidar_mount', {})).get('ros__parameters', {})
-    def vector(name):
-        raw = mount.get(name)
-        if not isinstance(raw, list) or len(raw) != 3:
-            raise RuntimeError(f'{path}: lidar_mount.{name} must contain three numbers')
-        if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) for value in raw):
-            raise RuntimeError(f'{path}: lidar_mount.{name} must contain finite numbers')
-        return [str(value) for value in raw]
-    xyz, rpy = vector('xyz'), vector('rpy')
+    mounts = read_mounts(path, namespace)
+    xyz = [str(value) for value in mounts['lidar_xyz']]
+    rpy = [str(value) for value in mounts['lidar_rpy']]
+    imu_xyz = [str(value) for value in mounts['imu_xyz']]
+    imu_rpy = [str(value) for value in mounts['imu_rpy']]
     prefix = namespace+'/' if namespace else ''
-    return [Node(package='tf2_ros', executable='static_transform_publisher',
-                 name='base_link_to_lidar_tf', namespace=namespace,
-                 arguments=['--x', xyz[0], '--y', xyz[1], '--z', xyz[2],
-                            '--roll', rpy[0], '--pitch', rpy[1], '--yaw', rpy[2],
-                            '--frame-id', prefix+'base_link', '--child-frame-id', prefix+'livox_frame'],
-                 parameters=[{'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)}],
-                 output='screen')]
+    sim_time = {'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)}
+    return [
+        Node(package='tf2_ros', executable='static_transform_publisher',
+             name='base_link_to_lidar_tf', namespace=namespace,
+             arguments=['--x', xyz[0], '--y', xyz[1], '--z', xyz[2],
+                        '--roll', rpy[0], '--pitch', rpy[1], '--yaw', rpy[2],
+                        '--frame-id', prefix+'base_link', '--child-frame-id', prefix+'livox_frame'],
+             parameters=[sim_time], output='screen'),
+        Node(package='tf2_ros', executable='static_transform_publisher',
+             name='lidar_to_imu_tf', namespace=namespace,
+             arguments=['--x', imu_xyz[0], '--y', imu_xyz[1], '--z', imu_xyz[2],
+                        '--roll', imu_rpy[0], '--pitch', imu_rpy[1], '--yaw', imu_rpy[2],
+                        '--frame-id', prefix+'livox_frame', '--child-frame-id', prefix+'imu_link'],
+             parameters=[sim_time], output='screen'),
+    ]
 
 
 def _camera_transform(context):
@@ -276,6 +278,9 @@ def generate_launch_description():
     declare_odom_topic = DeclareLaunchArgument('odom_topic', default_value='odom')
     declare_input_odom_topic = DeclareLaunchArgument('input_odom_topic', default_value='mavros/odom')
     declare_input_odom_fallback_topic = DeclareLaunchArgument('input_odom_fallback_topic', default_value='odom')
+    declare_publish_base_odometry = DeclareLaunchArgument(
+        'publish_base_odometry', default_value='false',
+        description='Publish selected input odometry relayed in base_link coordinates.')
     declare_use_foxglove = DeclareLaunchArgument(
         "use_foxglove",
         default_value="true",
@@ -311,6 +316,7 @@ def generate_launch_description():
                 "publish_freq": 10.0,
                 "output_data_type": 0,
                 "frame_id": [ns, TextSubstitution(text='/livox_frame')],
+                "imu_frame_id": [ns, TextSubstitution(text='/imu_link')],
                 "lvx_file_path": "/home/livox/livox_test.lvx",
                 "user_config_path": mid360_config,
                 "cmdline_input_bd_code": "livox0000000001",
@@ -358,6 +364,8 @@ def generate_launch_description():
                 "goal_output_frame": [ns, TextSubstitution(text='/map')],
                 "local_odom_topic": LaunchConfiguration('input_odom_topic'),
                 "local_odom_fallback_topic": LaunchConfiguration('input_odom_fallback_topic'),
+                "publish_base_odometry": ParameterValue(
+                    LaunchConfiguration('publish_base_odometry'), value_type=bool),
             },
         ],
         condition=IfCondition(LaunchConfiguration('use_nav2_input_bridge')),
@@ -499,6 +507,7 @@ def generate_launch_description():
             declare_odom_topic,
             declare_input_odom_topic,
             declare_input_odom_fallback_topic,
+            declare_publish_base_odometry,
             # Rewrite params_file so each top-level key carries the
             # /{robot_namespace}/ prefix that matches the per-Node override
             # files generated by launch_ros. Without this, lifecycle_manager

@@ -97,6 +97,17 @@ elif [[ -n "${HIL_ROBOT_NAMESPACE:-}" ]]; then
     launch_args+=("robot_namespace:=$namespace")
 fi
 
+has_clock_arg=false
+for arg in "${launch_args[@]}"; do
+    if [[ "$arg" == use_sim_time:=* ]]; then
+        has_clock_arg=true
+        break
+    fi
+done
+if [[ "$has_clock_arg" == false ]]; then
+    launch_args+=("use_sim_time:=false")
+fi
+
 if [[ -n "$namespace" && ! "$namespace" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]]; then
     echo "[HIL] Invalid robot namespace '$namespace': expected [A-Za-z][A-Za-z0-9_]*" >&2
     exit 2

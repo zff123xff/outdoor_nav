@@ -19,6 +19,8 @@ struct RosMapYaml {
     QVector<double> origin; // [x,y,yaw]
     int negate = 0;
     bool hasNegate = false;
+    double occupiedThresh = 0.65;
+    double freeThresh = 0.196;
     QString image;
     QString rawText;
 

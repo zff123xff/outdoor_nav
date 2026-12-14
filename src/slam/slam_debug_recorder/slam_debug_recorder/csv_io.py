@@ -79,6 +79,10 @@ class RotatingCsvWriter:
         self.index += 1
         self._open()
 
+    def flush(self):
+        if self._file is not None:
+            self._file.flush()
+
     def close(self):
         if self._file is not None:
             self._file.flush()

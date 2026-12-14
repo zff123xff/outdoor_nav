@@ -30,7 +30,6 @@
 #include "pluginlib/class_loader.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "nav2_util/odometry_utils.hpp"
-#include "nav2_util/geometry_utils.hpp"
 #include "geometry_msgs/msg/pose2_d.hpp"
 
 namespace nav2_regulated_pure_pursuit_controller
@@ -138,18 +137,6 @@ protected:
    */
   nav_msgs::msg::Path transformGlobalPlan(
     const geometry_msgs::msg::PoseStamped & pose);
-
-  /**
-   * @brief Transform a pose to another frame.
-   * @param frame Frame ID to transform to
-   * @param in_pose Pose input to transform
-   * @param out_pose transformed output
-   * @return bool if successful
-   */
-  bool transformPose(
-    const std::string frame,
-    const geometry_msgs::msg::PoseStamped & in_pose,
-    geometry_msgs::msg::PoseStamped & out_pose) const;
 
   /**
    * @brief Get lookahead distance
@@ -284,7 +271,12 @@ protected:
   double getCostmapMaxExtent() const;
 
   nav_msgs::msg::Path getLocalPlan(
-  const geometry_msgs::msg::PoseStamped & robot_pose);
+    const geometry_msgs::msg::PoseStamped & robot_pose,
+    const nav_msgs::msg::Path & planning_global_plan);
+
+  // Test seam for same-frame local plans; production supplies an explicitly
+  // transformed path through the overload above.
+  nav_msgs::msg::Path getLocalPlan(const geometry_msgs::msg::PoseStamped & robot_pose);
 
   void getPlan(nav_msgs::msg::Path & path);
 
@@ -363,6 +355,11 @@ protected:
 
   nav_msgs::msg::Path global_plan_;
   nav_msgs::msg::Path local_plan_;
+  size_t global_plan_progress_index_{0};
+  size_t anchor_start_{0}, anchor_end_{0};
+  geometry_msgs::msg::PoseStamped anchor_pose_, last_planning_goal_;
+  bool have_last_planning_goal_{false};
+  std::shared_ptr<rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>> local_plan_pub_;
   std::shared_ptr<rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>> global_path_pub_;
   std::shared_ptr<rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::PointStamped>>
   carrot_pub_;

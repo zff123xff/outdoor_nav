@@ -1,124 +1,142 @@
-// Conservative floor-supported 2D occupancy map from an existing indoor PCD.
+// Conservative floor-supported 2D occupancy map from a mostly level PCD.
 #include <pcl/io/pcd_io.h>
 #include <pcl/point_types.h>
-
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
-
 namespace fs = std::filesystem;
-
-int main(int argc, char **argv)
-{
+namespace {
+constexpr unsigned char kUnknown = 205, kFree = 254, kOccupied = 0;
+constexpr size_t kMaxCells = 25000000;
+struct Options {
+  double resolution = 0.20;
+  std::optional<double> floor_z;
+  double floor_tolerance = 0.08;
+  double obstacle_min = 0.10, obstacle_max = 2.0;
+};
+double number(const std::string &s) {
+  size_t used = 0;
+  double v = std::stod(s, &used);
+  if (used != s.size() || !std::isfinite(v)) throw std::runtime_error("invalid number: " + s);
+  return v;
+}
+bool finite_xyz(const pcl::PointXYZ &p) {
+  return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+}
+Options parse(int argc, char **argv) {
+  if (argc < 3) throw std::runtime_error("usage: pcd_to_grid INPUT.pcd OUTPUT_DIRECTORY [RESOLUTION_METERS] [--floor-z Z] [--floor-tolerance M] [--obstacle-min-height M] [--obstacle-max-height M]");
+  Options o;
+  int i = 3;
+  if (i < argc && std::string(argv[i]).rfind("--", 0) != 0) o.resolution = number(argv[i++]);
+  while (i < argc) {
+    const std::string key = argv[i++];
+    if (i == argc) throw std::runtime_error("missing value for " + key);
+    const double value = number(argv[i++]);
+    if (key == "--floor-z") o.floor_z = value;
+    else if (key == "--floor-tolerance") o.floor_tolerance = value;
+    else if (key == "--obstacle-min-height") o.obstacle_min = value;
+    else if (key == "--obstacle-max-height") o.obstacle_max = value;
+    else throw std::runtime_error("unknown option: " + key);
+  }
+  if (o.resolution < 0.05 || o.resolution > 1.0 || o.floor_tolerance <= 0.0 ||
+      o.obstacle_min <= o.floor_tolerance || o.obstacle_max <= o.obstacle_min)
+    throw std::runtime_error("invalid resolution or height bands (require 0 < floor_tolerance < obstacle_min < obstacle_max)");
+  return o;
+}
+}  // namespace
+int main(int argc, char **argv) {
   try {
-    if (argc != 3 && argc != 4) {
-      throw std::runtime_error("usage: pcd_to_grid INPUT.pcd OUTPUT_DIRECTORY [RESOLUTION_METERS]");
-    }
-    const double resolution = argc == 4 ? std::stod(argv[3]) : 0.20;
-    if (!std::isfinite(resolution) || resolution < 0.05 || resolution > 1.0) {
-      throw std::runtime_error("resolution must be between 0.05 and 1.0 m");
-    }
+    const auto o = parse(argc, argv);
     pcl::PointCloud<pcl::PointXYZ> cloud;
-    if (pcl::io::loadPCDFile(argv[1], cloud) != 0 || cloud.empty()) {
-      throw std::runtime_error("could not load a nonempty PCD");
-    }
+    if (pcl::io::loadPCDFile(argv[1], cloud) != 0 || cloud.empty()) throw std::runtime_error("could not load a nonempty PCD");
     std::vector<float> heights;
     heights.reserve(cloud.size());
-    for (const auto &point : cloud) {
-      if (std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z)) {
-        heights.push_back(point.z);
-      }
-    }
-    if (heights.size() < 100) {
-      throw std::runtime_error("PCD has too few finite XYZ points");
-    }
-    // A low percentile is robust to isolated points below the floor. This
-    // assumes a mostly level indoor floor; inspect the resulting map before use.
+    for (const auto &p : cloud) if (finite_xyz(p)) heights.push_back(p.z);
+    if (heights.size() < 100) throw std::runtime_error("PCD has too few finite XYZ points");
     const size_t percentile = heights.size() / 10;
     std::nth_element(heights.begin(), heights.begin() + percentile, heights.end());
-    const double floor_z = heights[percentile];
-    double min_x = std::numeric_limits<double>::infinity();
-    double min_y = std::numeric_limits<double>::infinity();
-    double max_x = -min_x;
-    double max_y = -min_y;
+    const double floor_z = o.floor_z.value_or(heights[percentile]);
+    double min_x = std::numeric_limits<double>::infinity(), min_y = min_x;
+    double max_x = -min_x, max_y = -min_y;
     size_t floor_points = 0;
-    for (const auto &point : cloud) {
-      if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) continue;
-      if (point.z < floor_z - 0.15 || point.z > floor_z + 2.0) continue;
-      min_x = std::min(min_x, double(point.x)); max_x = std::max(max_x, double(point.x));
-      min_y = std::min(min_y, double(point.y)); max_y = std::max(max_y, double(point.y));
-      if (std::abs(point.z - floor_z) <= 0.15) ++floor_points;
+    for (const auto &p : cloud) {
+      if (!finite_xyz(p)) continue;
+      const double z = double(p.z) - floor_z;
+      if (z < -o.floor_tolerance || z > o.obstacle_max) continue;
+      min_x = std::min(min_x, double(p.x)); max_x = std::max(max_x, double(p.x));
+      min_y = std::min(min_y, double(p.y)); max_y = std::max(max_y, double(p.y));
+      if (std::abs(z) <= o.floor_tolerance) ++floor_points;
     }
-    if (floor_points < 20) {
-      throw std::runtime_error("PCD has insufficient floor returns to infer safe free space");
-    }
-    const double origin_x = std::floor(min_x / resolution) * resolution - 3 * resolution;
-    const double origin_y = std::floor(min_y / resolution) * resolution - 3 * resolution;
-    const int width = int(std::ceil((max_x - origin_x) / resolution)) + 4;
-    const int height = int(std::ceil((max_y - origin_y) / resolution)) + 4;
-    if (width <= 0 || height <= 0 || static_cast<int64_t>(width) * height > 25000000) {
-      throw std::runtime_error("projected grid is empty or too large");
-    }
-    std::vector<unsigned char> cells(size_t(width) * height, 205); // unknown
-    std::vector<unsigned char> observed_floor(size_t(width) * height, 0);
-    auto index = [&](const pcl::PointXYZ &p) {
-      return std::pair<int, int>(int(std::floor((p.x - origin_x) / resolution)),
-                                 int(std::floor((p.y - origin_y) / resolution)));
+    if (floor_points < 20) throw std::runtime_error("insufficient floor returns; inspect PCD or specify --floor-z");
+    const double origin_x = std::floor(min_x / o.resolution) * o.resolution - 3 * o.resolution;
+    const double origin_y = std::floor(min_y / o.resolution) * o.resolution - 3 * o.resolution;
+    const double w = std::ceil((max_x - origin_x) / o.resolution) + 4;
+    const double h = std::ceil((max_y - origin_y) / o.resolution) + 4;
+    // Validate before integer conversion, including pathological PCD coordinates.
+    if (!std::isfinite(origin_x) || !std::isfinite(origin_y) || !std::isfinite(w) || !std::isfinite(h) ||
+        w <= 0 || h <= 0 || w > kMaxCells || h > kMaxCells || w * h > kMaxCells ||
+        origin_x + o.resolution == origin_x || origin_y + o.resolution == origin_y)
+      throw std::runtime_error("projected grid is empty, unrepresentable or too large");
+    const int width = static_cast<int>(w), height = static_cast<int>(h);
+    std::vector<unsigned char> cells(size_t(width) * height, kUnknown);
+    auto index = [&](const pcl::PointXYZ &p) -> std::optional<size_t> {
+      const double x = std::floor((double(p.x) - origin_x) / o.resolution);
+      const double y = std::floor((double(p.y) - origin_y) / o.resolution);
+      if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || y < 0 || x >= width || y >= height) return std::nullopt;
+      return size_t(y) * width + size_t(x);
     };
-    // Floor returns support free space. One-cell expansion closes small scan
-    // gaps; unknown elsewhere remains impassable in the global planner.
-    for (const auto &point : cloud) {
-      if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z) ||
-          std::abs(point.z - floor_z) > 0.15) continue;
-      const auto [x, y] = index(point);
-      if (x >= 0 && x < width && y >= 0 && y < height) {
-        observed_floor[size_t(y) * width + x] = 1;
-      }
-      for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
-        const int nx = x + dx, ny = y + dy;
-        if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-          cells[size_t(ny) * width + nx] = 254;
-        }
-      }
+    // Floor returns are evidence only for their own cells; do not fill the
+    // bounding rectangle or interpolate unknown space without visibility data.
+    for (const auto &p : cloud) {
+      if (!finite_xyz(p) || std::abs(double(p.z) - floor_z) > o.floor_tolerance) continue;
+      if (const auto i = index(p)) cells[*i] = kFree;
     }
-    if (std::count(observed_floor.begin(), observed_floor.end(), 1) < 20) {
-      throw std::runtime_error("PCD floor returns cover too few distinct grid cells");
+    const auto floor_cells = std::count(cells.begin(), cells.end(), kFree);
+    if (floor_cells < 20) throw std::runtime_error("floor returns cover too few distinct grid cells");
+    // Occupancy wins even if the same cell also contains floor returns.
+    for (const auto &p : cloud) {
+      if (!finite_xyz(p)) continue;
+      const double z = double(p.z) - floor_z;
+      if (z < o.obstacle_min || z > o.obstacle_max) continue;
+      if (const auto i = index(p)) cells[*i] = kOccupied;
     }
-    // Obstacle evidence wins over floor evidence and expansion.
-    for (const auto &point : cloud) {
-      if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z) ||
-          point.z < floor_z + 0.25 || point.z > floor_z + 2.0) continue;
-      const auto [x, y] = index(point);
-      if (x >= 0 && x < width && y >= 0 && y < height) cells[size_t(y) * width + x] = 0;
-    }
+    const auto free_cells = std::count(cells.begin(), cells.end(), kFree);
+    const auto occupied_cells = std::count(cells.begin(), cells.end(), kOccupied);
+    const auto unknown_cells = std::count(cells.begin(), cells.end(), kUnknown);
     const fs::path output(argv[2]);
     fs::create_directories(output);
     std::ofstream pgm(output / "map.pgm", std::ios::binary);
     if (!pgm) throw std::runtime_error("could not create map.pgm");
     pgm << "P5\n" << width << ' ' << height << "\n255\n";
-    for (int y = height - 1; y >= 0; --y) {
+    for (int y = height - 1; y >= 0; --y)
       pgm.write(reinterpret_cast<const char *>(cells.data() + size_t(y) * width), width);
-    }
     pgm.close();
+    if (!pgm) throw std::runtime_error("map.pgm write failed");
     std::ofstream yaml(output / "map.yaml");
-    if (!yaml || !pgm) throw std::runtime_error("map.pgm write failed");
+    if (!yaml) throw std::runtime_error("could not create map.yaml");
     yaml.precision(12);
-    yaml << "image: map.pgm\nmode: trinary\nresolution: " << resolution
+    yaml << "image: map.pgm\nmode: trinary\nresolution: " << o.resolution
          << "\norigin: [" << origin_x << ", " << origin_y
          << ", 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n";
     yaml.close();
     if (!yaml) throw std::runtime_error("map.yaml write failed");
-    std::cout << "generated " << width << "x" << height << " grid at " << resolution
-              << " m/cell, estimated floor z=" << floor_z << " from " << floor_points
-              << " floor returns\n";
+    std::cout << "generated " << width << 'x' << height << " at " << o.resolution
+              << " m/cell, floor_z=" << floor_z << (o.floor_z ? " (manual)" : " (10th percentile)")
+              << ", floor_returns=" << floor_points << ", floor_cells=" << floor_cells
+              << ", free=" << free_cells << ", occupied=" << occupied_cells << ", unknown=" << unknown_cells << '\n';
+    std::cerr << "Inspect map before navigation: floor evidence is not proof of clearance; assumes mostly level ground.\n";
     return 0;
-  } catch (const std::exception &error) {
-    std::cerr << "pcd_to_grid: " << error.what() << '\n';
+  } catch (const std::exception &e) {
+    std::cerr << "pcd_to_grid: " << e.what() << '\n';
     return 1;
   }
 }

@@ -1,30 +1,663 @@
-# Repository Guidelines
+## 1. 项目开发原则
 
-## Project Structure & Module Organization
+本项目为多机器人自主导航系统，涉及真实机器人、仿真、激光惯性里程计、点云建图、地图匹配定位、GPS 导航、路径规划、局部避障和机器人控制。
 
-This repository is a ROS 2 Humble navigation workspace for the Go2-W. ROS packages live under `src/`: `robot_launch` owns the two public system launch files and navigation configuration; `navigation2` contains Nav2 and navigation-specific packages; `external_pkg` contains the task pipeline, area search, patrol actions, and supporting packages; `driver` contains hardware drivers. `deploy/` holds NX and HIL helpers, `scripts/dev/` has diagnostic launchers, and `tests/` contains workspace-level checks. The simulator itself belongs to the separate `sim_ws` workspace.
+开发过程中必须遵守以下原则：
 
-## Build, Test, and Development Commands
+- 优先保证系统正确性、稳定性、实时性和可维护性。
+- 优先采用简单、明确、统一的系统架构。
+- 优先复用现有模块、算法和接口，不重复实现已有功能。
+- 禁止为了修复局部问题不断叠加补偿逻辑。
+- 禁止未经要求进行大规模重构。
+- 禁止擅自修改与当前任务无关的算法、参数和配置。
+- 禁止通过掩盖异常、降低判断标准或删除测试使测试通过。
+- 发现问题时应首先定位根因，而不是直接增加滤波器、补偿项或容错分支。
+- 不确定现有代码行为时，先阅读实际源码和启动配置，不得根据变量名称或通用算法原理猜测。
 
-- `source "${CODEX_HOME:-$HOME/.codex}/ros/setup.bash"` selects the ROS environment for this shell.
-- `bash build.sh` builds the workspace with symlink install, skipping `fast_lio` and `go2w_driver` by default. Pass colcon options after the script as needed.
-- `source install/local_setup.bash` makes built packages available in the current shell.
-- `bash launch_sim.sh robot_namespace:=robot_1` starts navigation against an already-running simulator. `bash launch_real.sh robot_namespace:=robot_1` starts the physical robot stack and requires its configured hardware drivers.
-- `bash run_primitive.sh point_goal|patrol|area_search` validates primitives directly through the navigation pipeline; use `--dry-run` or `--check` before execution. MQTT publication validation belongs to sim_ws/commands.
-- Run focused Python checks with `python3 -m pytest -q tests/test_navigation_completion.py src/external_pkg/task_pipeline/test`; `python3 scripts/check_sim_navigation.py` checks navigation/simulator interface assumptions.
+## 2. 唯一 TF 架构
 
-## Coding Style & Naming Conventions
+整个项目必须遵守统一 TF 主干：
 
-Use four spaces for Python indentation and follow the surrounding ROS 2 package conventions. Keep Python modules and ROS package names lowercase with underscores; use descriptive `test_*.py` names. Keep navigation parameters in `src/robot_launch/config/`, task examples in the owning package's `config/`, and hardware or simulator-specific settings in their respective workspace. Preserve the boundary that navigation launch files do not start or configure the simulator.
+```text
+<namespace>/map
+└── <namespace>/odom
+    └── <namespace>/base_link
+        └── <namespace>/livox_frame
+            └── <namespace>/imu_link
+```
 
-## Testing Guidelines
+允许真实物理传感器作为静态分支接入主树。
 
-Add focused tests alongside the owning package under `test/`, or workspace-wide regression checks under `tests/`. Pure logic tests should avoid requiring a live robot. ROS integration checks should use a bounded, isolated ROS domain and clean up any processes they start. Run the relevant pytest files and interface checks after changing task behavior, launch wiring, or configuration parsing.
+主干只允许两条独立估计的动态坐标关系：
 
-## Commit & Pull Request Guidelines
+- `odom → base_link`：连续运动估计。
+- `map → odom`：全局定位或地图优化修正。
 
-Recent history uses concise Chinese summaries and Conventional Commit prefixes such as `feat(nav):`, `fix(nav):`, and `chore(livox):`; keep commits focused and describe the affected subsystem. Pull requests should explain the behavior change, list affected packages and configuration, include build/test commands and outcomes, and link related issues. Include screenshots or ROS logs only when they clarify visualization or runtime behavior.
+其他坐标关系必须通过统一 TF 树推导。
 
-## Configuration & ROS Runtime
+严格禁止：
 
-Use the selected navigation YAML as the source of navigation parameters. Keep robot namespaces consistent across launch arguments and ROS topics/TF frames. Source ROS and workspace setup files in the same shell before using `ros2` commands, and preserve the caller's ROS domain and DDS configuration.
+- 新增重复的世界坐标系。
+- 新增额外的姿态校正坐标系。
+- 独立维护与主 TF 树不一致的机器人位姿。
+- 同一条 TF 存在多个发布者。
+- 同一个 child frame 存在多个父节点。
+- 将 ROS namespace 误认为会自动修改 TF frame_id。
+- 通过修改 frame_id 伪装数据坐标变换。
+- 在不同模块中重复实现相同的坐标变换逻辑。
+
+算法内部必要的状态变量、历史关键帧位姿和数学运算不受上述对外 TF 数量限制。
+
+## 3. 坐标系语义
+
+统一采用右手坐标系。
+
+### map
+
+- 全局地图参考坐标系。
+- Z 轴与重力方向相反。
+- 用于全局地图、全局定位、全局规划和全局代价地图。
+- 新建地图的目标原点定义为机器人初始 base_link 原点。
+- X 轴为机器人初始前进方向在水平面上的投影。
+- 历史地图必须保持其原有坐标定义，不允许静默修改。
+
+### odom
+
+- 连续局部里程计坐标系。
+- 不因回环、重定位或全局匹配修正发生跳变。
+- 用于局部地图、局部代价地图和连续运动估计。
+
+### base_link
+
+- 机器人本体参考坐标系。
+- 原点定义为机器狗自然站立时四足端平面的中心。
+- X 朝前，Y 朝左，Z 朝上。
+- 保留机器人真实三维姿态。
+- 禁止强制清零 roll、pitch 或 z。
+
+### livox_frame
+
+- MID360 原始激光雷达坐标系。
+- 保留实际安装位置及安装倾角。
+
+### imu_link
+
+- MID360 内置 IMU 坐标系。
+- 保留真实物理坐标定义。
+
+## 4. 外参管理
+
+全项目只能存在一个权威传感器外参配置来源。
+
+包括：
+
+- base_link 到 livox_frame 的完整旋转和平移。
+- livox_frame 到 imu_link 的完整旋转和平移。
+- 其他实际传感器的安装外参。
+
+要求：
+
+- 外参统一使用完整 SE(3) 刚体变换。
+- 明确矩阵方向、旋转约定、平移含义和角度单位。
+- FAST-LIO 内部外参与静态 TF 必须来源一致。
+- 固定安装的 LiDAR-IMU 外参默认禁止在线估计。
+- 不允许在多个 YAML、C++ 或 Python 模块中分别维护同一外参。
+- 不允许硬编码雷达安装倾角。
+- 不允许直接通过欧拉角加减进行姿态补偿。
+- 不允许对已经重力对齐的点云再次进行安装倾角补偿。
+
+修改物理传感器安装位置或倾角时，原则上只需要修改统一外参配置。
+
+## 5. FAST-LIO 约束
+
+FAST-LIO 负责：
+
+- IMU 状态传播。
+- 点云运动去畸变。
+- 局部点云匹配。
+- 迭代卡尔曼滤波状态更新。
+- 连续激光惯性里程计估计。
+
+FAST-LIO 内部使用原生 IMU 和 LiDAR 坐标定义。
+
+对外输出：
+
+- odom 系下的 IMU 位姿。
+- 去畸变后的 imu_link 系点云。
+- odom 系注册点云。
+
+FAST-LIO 不允许独立广播与主 TF 树冲突的动态 TF。
+
+未经明确要求，不修改：
+
+- 状态向量定义。
+- SO(3) 扰动约定。
+- IMU 状态传播模型。
+- 重力初始化算法。
+- 点云去畸变核心算法。
+- 迭代卡尔曼滤波更新机制。
+- 局部地图匹配核心算法。
+
+发现核心算法问题时，应先给出数学依据、源码证据和实验结果。
+
+## 6. 连续里程计
+
+由 nav2_input_bridge 统一负责对外发布 odom → base_link。
+
+FAST-LIO 模式：
+
+```text
+T_odom_base = T_odom_imu × inverse(T_base_imu)
+```
+
+GPS 模式使用明确选定的连续里程计来源，不依赖 FAST-LIO，也不应用 MID360 安装外参。
+
+不同里程计来源必须明确互斥，禁止多个来源同时更新同一连续位姿。
+
+Odometry 的 pose、twist、covariance、frame_id、child_frame_id 和时间戳必须保持数学一致。
+
+传感器位姿转换为本体位姿时必须考虑完整旋转、平移和杆臂效应。
+
+## 7. 点云匹配定位
+
+已有 PCD 地图定位默认采用：
+
+```text
+FAST-LIO 连续里程计 + NDT 全局地图匹配
+```
+
+约束：
+
+- 匹配源优先使用 FAST-LIO 去畸变后的 IMU 系点云。
+- 目标 PCD 处于 map 坐标系。
+- 匹配初值由统一 TF 关系推导。
+- 明确匹配结果是绝对变换还是相对初值的增量。
+- 禁止重复叠加匹配初值。
+- 匹配结果只用于更新 map → odom。
+- 不允许匹配结果直接覆盖连续里程计。
+
+对于 IMU 系点云匹配：
+
+```text
+T_map_imu_init = T_map_odom × T_odom_imu
+
+T_map_odom = T_map_imu_match × inverse(T_odom_imu)
+```
+
+保留匹配收敛、fitness、修正幅度及失败拒绝机制。
+
+匹配失败时应保留上一有效全局校正关系，而不是发布未经验证的匹配结果。
+
+initialpose、目标位置和导航控制均采用 base_link 语义。
+
+## 8. 建图与后端优化
+
+当前建图架构采用：
+
+- FAST-LIO 实时连续估计。
+- 关键帧采集。
+- NDT 回环配准。
+- Ceres 位姿图优化。
+- 静态体素筛选。
+- 全局地图重建。
+
+当前后端回环及位姿图优化由地图优化保存服务触发，不得擅自改为在线高频优化。
+
+后端允许维护：
+
+- 原始 odom 系关键帧位姿。
+- 优化后的 map 系关键帧位姿。
+- 去畸变关键帧点云。
+- 里程计约束。
+- 回环约束。
+- 地图匹配先验。
+
+全局地图必须根据优化后的历史关键帧位姿重建。
+
+禁止使用当前 map → odom 无条件修正所有历史关键帧。
+
+全局优化不得破坏 odom → base_link 的连续性。
+
+优先支持关键帧数据持久化和离线地图重建，减少重复实机采集的成本。
+
+## 9. 点云去畸变
+
+建图和全局点云匹配必须使用经过正确运动去畸变的点云。
+
+要求：
+
+- 保留并核对逐点采样时间。
+- 明确逐点时间单位。
+- 检查 LiDAR 与 IMU 时间同步。
+- 明确点云扫描起止时刻及参考时刻。
+- 确保 IMU 数据覆盖点云扫描时间。
+- 点云与对应位姿时间戳必须一致。
+- 禁止重复去畸变。
+- 禁止用单次 TF 坐标转换代替运动去畸变。
+
+射线投射需要区分真实激光发射原点与扫描结束时刻的近似原点。
+
+对降采样点进行射线投射时，应评估体素质心是否能够代表真实回波。
+
+GPS 模式没有 FAST-LIO 时，必须明确原始障碍物点云的去畸变能力边界。
+
+## 10. 地图与动态物体处理
+
+区分以下地图：
+
+- FAST-LIO 内部局部匹配地图。
+- 全局静态 PCD 地图。
+- 建图过程中的实时预览栅格。
+- 最终静态导航栅格。
+- 局部滚动障碍物地图。
+- 局部代价地图。
+
+全局静态地图追求长期稳定。
+
+局部避障地图追求实时真实性。
+
+现有动态物体清理优先复用 build_static_map 中的多关键帧体素命中和射线自由空间证据，不重复实现同类功能。
+
+禁止：
+
+- 因为全局地图需要去除动态物体，就过滤掉实时避障中的真实障碍物。
+- 将未观测区域直接判定为自由空间。
+- 因为旧地图中的障碍物没有被重新观测到，就直接删除它。
+- 将点云降采样或运动去畸变等同于动态物体清除。
+
+动态体素筛选应考虑观测次数、遮挡、视角独立性和误删风险。
+
+## 11. PCD 与 OccupancyGrid 一致性
+
+PCD 和二维导航地图必须共享一致的 map 坐标基准及障碍物几何。
+
+实时 OccupancyGrid 可以作为建图预览。
+
+最终优化地图保存的目标流程为：
+
+1. 回环检测。
+2. 位姿图优化。
+3. 历史关键帧重投影。
+4. 静态点云重建。
+5. 基于优化位姿重建最终二维导航地图。
+6. 保存对应版本的 PCD 和栅格地图。
+
+不得将未经历史位姿重投影的实时栅格直接宣称为全局优化地图。
+
+二维栅格必须正确区分：
+
+- 占据。
+- 自由。
+- 未知。
+
+地图保存、加载和显示过程中禁止隐式旋转、平移、缩放或倾角补偿。
+
+历史地图需要迁移时，必须提供明确的坐标变换和版本说明。
+
+PCD 地图的几何坐标定义不得与某个机器人 namespace 强绑定。
+
+## 12. 时间戳与异步消息处理
+
+所有涉及空间坐标变换的操作必须明确数据采样时间。
+
+禁止使用最新动态 TF 无条件替代历史消息对应时刻的 TF。
+
+要求：
+
+- 使用消息实际 frame_id 和采样时间进行 TF 查询。
+- 区分 ROS 时间、传感器时间、系统时间和单调时钟。
+- TF 晚到时采用有界等待队列或消息过滤机制。
+- 禁止在单线程高频回调中阻塞等待其他回调才能提供的数据。
+- 禁止伪造时间戳掩盖同步错误。
+- 明确缓存容量、等待超时、乱序处理及丢帧策略。
+- 检查跨设备时钟同步。
+- 保持点云、里程计、TF 和地图更新的时间语义一致。
+
+## 13. 导航规划与控制
+
+统一坐标约定：
+
+| 模块 | 坐标系 |
+|---|---|
+| 全局地图 | map |
+| 全局路径 | map |
+| 全局代价地图 | map |
+| 局部滚动地图 | odom |
+| 局部代价地图 | odom |
+| 机器人碰撞轮廓 | base_link |
+| 控制器本体计算 | base_link |
+| 速度控制指令 | 机器人本体坐标系 |
+
+二维规划应通过明确的二维投影实现，不允许修改真实三维 TF 姿态。
+
+未经明确要求，不修改全局规划器、RPP 控制器、避障策略及运动控制参数。
+
+修改控制器时必须考虑机器人实际运动能力、碰撞风险及失效后的安全行为。
+
+## 14. map_editor
+
+map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互，不负责重新定义定位坐标系。
+
+要求：
+
+- 地图显示和实际导航使用相同的 map 坐标定义。
+- PCD 和 OccupancyGrid 显示不得存在额外地图补偿。
+- 新地图数据应明确替换旧版本，避免图层意外叠加。
+- 导航目标与 initialpose 必须使用不同接口和明确的交互模式。
+- 目标点应通过项目已有导航任务接口发送。
+- 支持在 PCD 地图中直接选取导航目标。
+- 多机器人目标发送必须使用当前选中机器人的 namespace。
+- 地图未加载、定位无效或导航服务不可用时不得误启动导航。
+- 渲染坐标与 ROS 坐标之间的转换必须集中管理。
+
+## 15. 多机器人与运行模式
+
+必须保持多机器人 namespace 隔离。
+
+包括：
+
+- Topic。
+- Service。
+- Action。
+- TF frame。
+- 地图发布。
+- 导航任务。
+- 机器人控制指令。
+
+禁止硬编码 robot_1 或其他具体机器人编号作为通用实现。
+
+建图、PCD 定位、AMCL 定位、GPS 导航、仿真及真实机器人运行模式必须具有明确的启动边界。
+
+每种运行模式必须明确：
+
+- 连续里程计来源。
+- 全局定位来源。
+- TF 发布权。
+- 点云来源。
+- 地图来源。
+- 必要依赖。
+
+禁止一个运行模式无故依赖另一个运行模式的节点或话题。
+
+## 16. 性能与资源管理
+
+项目需要运行在 Jetson 等资源有限的边缘计算设备上。
+
+要求：
+
+- 高频回调中避免不必要的点云复制和重复坐标转换。
+- 避免无界缓存和无界消息队列。
+- 避免高频同步磁盘写入。
+- 避免大量无节制的终端日志。
+- 避免阻塞实时控制及传感器数据处理。
+- 重型地图优化及清理优先放在非实时处理阶段。
+- 不盲目提高线程数、队列大小或更新频率。
+- 性能优化必须基于实际耗时、CPU、内存、带宽及丢帧数据。
+
+## 17. 诊断与故障排查
+
+发现异常时，优先增加必要的可观测性。
+
+可以使用：
+
+- rosbag2。
+- 结构化 CSV 或 JSONL 日志。
+- ROS diagnostics。
+- 模块处理耗时统计。
+- 时间戳及 TF 查询统计。
+- 点云残差分析。
+- 地图和位姿可视化。
+
+诊断功能默认关闭，并允许按模块启用。
+
+禁止为了增加诊断而明显改变生产系统的时序。
+
+排查问题时应建立完整证据链：
+
+```text
+原始数据
+→ 数据预处理
+→ 状态估计
+→ 坐标转换
+→ 地图更新
+→ 规划控制
+→ 最终显示或执行结果
+```
+
+优先找到异常首次出现的环节。
+
+不得将相关性直接认定为根因。
+
+## 18. 代码修改规范
+
+修改前：
+
+- 阅读相关源码、配置、launch 和测试。
+- 确认实际运行路径。
+- 明确问题根因或待验证假设。
+- 确定最小修改范围。
+
+修改时：
+
+- 保持现有代码风格。
+- 优先删除重复逻辑，而不是增加新的适配层。
+- 不新增无意义的包装函数或抽象。
+- 不重复实现已有工具函数。
+- 参数具有明确含义、单位和合理默认值。
+- 对异常情况提供明确、可诊断的处理方式。
+- 重要数学运算注明输入输出坐标系和变换方向。
+
+修改后：
+
+- 检查相关调用方和启动配置。
+- 删除确认不再使用的遗留逻辑。
+- 更新相关测试和必要文档。
+- 检查 git diff，避免无关修改。
+
+不得覆盖用户尚未提交的修改，不得擅自执行破坏性 Git 操作。
+
+## 19. 测试与验收
+
+区分以下验证等级：
+
+1. 源码审计。
+2. 编译验证。
+3. 单元测试。
+4. 合成数据测试。
+5. ROS 运行时集成测试。
+6. 真实硬件测试。
+
+禁止将较低等级验证宣称为较高等级验证。
+
+编译成功不代表算法正确。
+
+合成数据测试通过不代表真实传感器和实际运动验证通过。
+
+涉及坐标变换的测试应覆盖：
+
+- 非零旋转。
+- 非零平移。
+- 非零杆臂。
+- 非零安装倾角。
+- 不同时间戳。
+- 不同机器人 namespace。
+- 不同设备外参。
+- 动态运动状态。
+
+修改后必须明确报告已运行的测试、测试结果、未运行的测试和剩余风险。
+
+## 20. Agent 工作方式
+
+当用户要求审计时，只进行审计，不修改生产代码。
+
+当用户要求方案设计时，先提供架构、数学依据、影响范围和实施方案。
+
+当用户明确要求实施时，在约定范围内完成修改及验证。
+
+对于重要架构调整，必须先明确方案及影响，不得擅自改变项目长期设计原则。
+
+对于局部明确的缺陷，可以直接进行最小范围修复。
+
+遇到需求与本文件架构约束冲突时，应明确指出冲突及影响。
+
+任务完成后，报告：
+
+- 实际完成的工作。
+- 修改文件及关键位置。
+- 修改原因。
+- 修改前后的行为差异。
+- 测试及验证结果。
+- 尚未确认的问题。
+
+禁止编造源码内容、运行结果、测试结果或硬件验证结果。
+
+始终优先保证工程正确性，而不是单纯追求任务完成数量。
+
+## ROS 2 Overlay 与 ABI 一致性规范
+
+### 1. 禁止不兼容的二进制与动态库混用
+
+- 工作区存在修改过的 ROS 2 功能包时，不得默认认为 `/opt/ros/humble` 中的预编译二进制、动态库及插件与工作区版本 ABI 兼容。
+- 如果修改涉及公共头文件、类成员、继承关系、虚函数、公共接口或数据结构，必须检查并重新编译所有受 ABI 变化影响的直接和间接依赖包。
+- 对于 Nav2 等大量使用 pluginlib 动态加载机制的框架，必须同时检查主程序、核心库和运行时插件的版本及 ABI 一致性。
+- 新增上游源码包时，优先使用与当前工作区 fork 一致的版本或 Git commit，不得擅自升级到最新版。
+- 不得通过修改 `LD_LIBRARY_PATH` 强行掩盖 ABI 不兼容问题。
+
+### 2. 编译规范
+
+- 编译前确认 underlay、overlay 的加载顺序及依赖来源。
+- 使用 CMakeCache.txt 和 compile_commands.json 检查实际使用的头文件和依赖库路径。
+- 默认使用 `-DCMAKE_BUILD_TYPE=Release`，避免未优化构建导致严重的运行性能下降。
+- 不得为了消除编译错误而擅自修改已有 fork 的公共接口。
+- 优先进行最小范围的必要重编译；如果涉及 ABI 变化，必须覆盖所有受影响的下游依赖。
+
+### 3. 运行时验证
+
+不得仅凭编译成功或 `ros2 pkg prefix` 的输出判定修复成功。必要时使用以下手段验证：
+
+- `ldd`：检查动态链接依赖。
+- `/proc/<PID>/exe`：确认实际运行的二进制来源。
+- `/proc/<PID>/maps`：确认实际加载的动态库和运行时插件来源。
+- ROS 2 lifecycle：确认生命周期节点能够正常进入 active 状态。
+- 功能测试及多次重启测试：确认功能正常且不存在间歇性崩溃。
+
+### 4. 异常崩溃排查
+
+当出现 SIGSEGV、SIGABRT、double free、堆损坏或 DDS 内部断言失败时：
+
+- 不得仅根据崩溃调用栈认定 DDS 是根因。
+- 应优先检查近期修改、内存越界、ABI 不兼容以及系统包与工作区编译产物混用。
+- 区分已确认事实、疑似根因和经过实验验证的结论。
+- 修复前后应尽可能进行控制变量的对照实验。
+
+### 5. 已知历史问题
+
+本项目曾出现系统 Nav2 1.1.20 的 planner_server 加载工作区 Nav2 1.1.18 fork 的动态库，导致疑似 ABI 不兼容及间歇性崩溃。
+
+后续新增 Nav2 功能包或插件时，必须主动检查其编译时依赖与运行时加载库是否一致，避免重现此类问题。
+
+## 代码实现效率与验证原则
+
+### 1. 实现优先
+
+当任务已经明确指定目标函数、功能要求和实现流程时，应优先完成实际代码修改，而不是反复进行大范围源码审计或方案论证。
+
+阅读源码的范围应以当前任务涉及的函数、直接调用关系、必要的数据结构和共享状态为主。
+
+不得因为尚未开始的后续模块存在潜在风险而停止当前独立功能的实现。
+
+### 2. 避免重复检查
+
+- 已经阅读且没有发生修改的源码，不需要反复读取。
+- 已经确认的调用关系和数据结构，不需要重复验证。
+- 已经通过且不受本次修改影响的测试，不需要反复执行。
+- 除非发现新的异常证据，否则不重新调查已经确认的问题。
+- 不在每个小函数实现完成后重新审计整个工程。
+
+### 3. 分阶段实现与验证
+
+对于包含多个函数的任务：
+
+1. 阅读必要源码并确定接口。
+2. 完成当前阶段要求的所有函数。
+3. 接入实际调用链。
+4. 统一进行编译。
+5. 执行与本次修改直接相关的测试。
+6. 根据具体失败结果进行修复。
+7. 完成后进行一次必要的代码审查。
+
+如果多个函数属于同一模块，应优先批量完成实现，再统一编译和测试。
+
+### 4. 控制测试范围
+
+优先运行本次修改涉及的单元测试和必要的回归测试。
+
+完整系统测试、全量回归测试及硬件集成测试应在对应阶段完成后集中进行。
+
+禁止在代码尚未完成时反复执行与当前修改无关的测试。
+
+但涉及状态一致性、时间轴、并发访问及地图安全的关键测试不得省略。
+
+### 5. 不得提前结束任务
+
+如果当前任务包含多个独立功能，不得仅实现其中风险最低的一项后结束任务。
+
+遇到技术阻塞时：
+
+- 明确具体阻塞位置。
+- 尝试解决该阻塞。
+- 继续实现不依赖该阻塞的其他功能。
+- 仅将真正无法完成的部分标记为未完成。
+
+### 6. 简化最终交付
+
+最终报告只需要提供：
+
+- 修改文件及关键函数位置；
+- 实际完成的功能；
+- 尚未完成的功能；
+- 编译及相关测试结果；
+- 必要的技术限制。
+
+除非用户明确要求，否则无需在最终回复中重复输出完整源码、全部测试日志或已经确认的调用关系。
+
+不得将未经验证的功能标记为已完成。
+
+### 7. 禁止形式主义
+
+源码审计、测试、文档和进度记录均服务于实际功能实现。
+
+不得以反复审计、重复测试、增加文档、建立空接口或不断完善实施计划代替实际代码开发。
+
+## LIO Backend 点云处理与地图分辨率约束
+
+1. 禁止使用单一体素分辨率参数同时控制实时配准、关键帧存储、增量地图、回环检测、静态证据和最终地图输出。
+2. 各点云处理模块必须具有明确的输入点云来源、坐标系、空间分辨率和生命周期。
+3. 实时配准点云的降采样不得降低关键帧存储点云及最终优化地图的几何精度。
+4. 关键帧原始存储点云是回环优化后重建全局地图的几何来源，不得被实时配准或回环检测使用的粗粒度点云覆盖。
+5. 点云降采样不可逆。禁止通过对粗粒度点云执行更细粒度降采样的方式宣称恢复点云细节。
+6. NDT 源点云降采样、目标点云降采样与 NDT 内部分布网格必须保持独立语义。
+7. 静态证据网格负责静态与动态判定，最终输出网格负责地图几何表达，两者不得重新耦合。
+8. 射线追踪必须使用与证据网格一致的坐标系和体素索引。射线输入采样密度可独立配置，但修改采样方式时必须验证自由空间证据的统计语义。
+9. 最终优化 PCD 必须来源于优化后关键帧位姿所对应的几何点云，经静态证据筛选后，再使用独立的输出体素分辨率生成。
+10. 地图重建过程中应避免无必要的大型点云复制、重复降采样、重复目标地图构建和无界内存增长。
+11. 在线定位应优先保证实时性。回环检测、全局地图重建及 PCD 保存不得无控制地阻塞实时定位和传感器数据接收。
+12. 所有点云性能优化必须基于可测量的分阶段耗时、点数及资源使用情况，不得仅凭经验修改全局分辨率。
+13. 新增或修改点云处理环节时，必须同步检查上下游数据来源、实际分辨率、坐标系语义和最终地图输出影响。
+14. 不允许通过点云处理性能优化引入额外的隐式坐标变换，不允许破坏既有 TF 主树及 map、odom、base_link、IMU 和 LiDAR 的坐标约定。
+15. 修改默认参数或证据统计机制时，必须进行兼容性及地图质量验证。
+16. 不得通过放宽 FAST-LIO IMU 时间断层保护阈值来掩盖 backend 计算负载问题。
+
+## NDT 重定位实施约束
+
+- NDT 的数值停止状态不等于定位成功。不得只依据 hasConverged 接受结果。
+- 平移、旋转收敛参数必须按实际 PCL 版本语义换算并注明单位。PCL 1.12.1 的平移 epsilon 比较平移增量平方，旋转 epsilon 使用旋转余弦。
+- 重定位按直接匹配、本地搜索、完整搜索逐级扩大范围。候选初值不得重复求解，已评价的候选应复用结果。
+- candidate map→odom 与 committed map→odom 必须隔离。未通过完整匹配质量和位姿检查的候选不得进入正式导航 TF。
+- 重定位请求必须有 request ID、有限等待和计算预算、取消及唯一终态。正式提交前必须检查请求和地图 generation。
+- 重定位只能修正 map→odom，不得破坏 odom→base_link 连续性。常规跟踪和重定位必须有明确的校正写入权限。
+- 不得无依据增加点云降采样或坐标变换环节。导航就绪状态独立于 NDT 收敛和后端提交状态。
+- 参数和质量阈值未经真实数据及硬件标定时属于工程初值。合成数据与编译结果不能证明 NX 性能或真实机器人安全验收。
+- PCD 重定位的点云/里程计、外参、地图指针、先验、配置和 generation 必须组成一致快照；NDT、目标体素及近邻结构只由匹配 worker 操作，禁止在 ROS 回调或保存服务中直接执行 `align()`。
+- NDT 计算期间不得持有 `state_mutex` 或请求管理锁。请求超时和取消由独立请求状态管理及时标记；标准 PCL `align()` 不可强杀，迟到结果必须在提交时再次校验请求及地图 generation 并丢弃。
+- 正式 `map→odom` 提交必须在同一同步保护范围内验证请求、地图、截止时间和校正写入权限。候选计算不得发布 TF 或 localized 状态。

@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="remote_telemetry.py">scripts/remote_telemetry.py</file>
+    <file alias="navigation.rviz">navigation.rviz</file>
+  </qresource>
+</RCC>

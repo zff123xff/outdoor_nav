@@ -12,6 +12,7 @@ def generate_launch_description():
         DeclareLaunchArgument('static_map_topic', default_value='map'),
         DeclareLaunchArgument('pose_topic', default_value='slam/map_pose'),
         DeclareLaunchArgument('simulation_mode', default_value='false'),
+        DeclareLaunchArgument('diagnostics_enabled', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('navigation_params_file', default_value=''),
         Node(
             package='map_editor',
@@ -24,6 +25,8 @@ def generate_launch_description():
                 'static_map_topic': LaunchConfiguration('static_map_topic'),
                 'pose_topic': LaunchConfiguration('pose_topic'),
                 'simulation_mode': ParameterValue(LaunchConfiguration('simulation_mode'), value_type=bool),
+                'diagnostics_enabled': ParameterValue(
+                    LaunchConfiguration('diagnostics_enabled'), value_type=bool),
                 'navigation_params_file': LaunchConfiguration('navigation_params_file'),
             }],
         ),

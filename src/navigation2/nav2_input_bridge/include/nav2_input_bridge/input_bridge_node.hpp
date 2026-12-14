@@ -20,6 +20,7 @@
 #include "tf2_ros/transform_broadcaster.h"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
+#include "tf2/LinearMath/Transform.h"
 
 namespace nav2_input_bridge
 {
@@ -61,6 +62,7 @@ private:
   bool require_goal_fix_;
   bool goal_yaw_from_bearing_;
   std::string robot_base_frame_;
+  std::string tf_imu_frame_id_;
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
   std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
 
@@ -83,6 +85,9 @@ private:
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   std::string tf_frame_id_;
   std::string tf_child_frame_id_;
+  std::string odom_output_topic_;
+  bool publish_base_odometry_{false};
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr base_odom_pub_;
 
   // --- Odometry source selection and watchdog ------------------------------
   // The odom -> base_link TF is broadcast ONLY while odometry arrives. If no

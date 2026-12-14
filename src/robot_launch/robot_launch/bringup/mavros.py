@@ -66,20 +66,16 @@ def generate_launch_description():
             # leading '/' in lookups). With an empty namespace (legacy
             # single-robot launches) this falls back to odom/base_link.
             #
-            # NOTE: `local_position.tf.send` is intentionally left false.
-            # The installed mavros C++ plugin DOES support broadcasting the
-            # odom->base_link TF when tf.send=true (publish_tf() exists in
-            # local_position.cpp / libmavros_plugins.so), but this stack
-            # broadcasts /{ns}/odom -> /{ns}/base_link from nav2_input_bridge
-            # instead (it already consumes the same odom and its broadcast is
-            # independent of mavros build/version quirks). Enabling both would
-            # publish the same transform twice — harmless but redundant.
             {
                 "local_position.tf.frame_id": [ns, TextSubstitution(text='/odom')],
                 "local_position.tf.child_frame_id": [ns, TextSubstitution(text='/base_link')],
             },
             pluginlists_yaml,
             config_yaml,
+            # The input bridge is the sole odom -> base_link broadcaster in
+            # GPS mode. Apply this after user/plugin YAML so MAVROS cannot
+            # silently re-enable its duplicate TF publisher.
+            {"local_position.tf.send": False},
         ],
     )
 

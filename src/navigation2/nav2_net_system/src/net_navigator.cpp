@@ -91,6 +91,9 @@ NetNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
   get_parameter("follow_slice_horizon_m", follow_slice_horizon_m_);
   get_parameter("executing_freq_hz", executing_freq_hz_);
   get_parameter("planning_timeout_s", planning_timeout_s_);
+  declare_parameter<bool>("require_localization_ready", false);
+  get_parameter("require_localization_ready", require_localization_ready_);
+  localization_ready_ = !require_localization_ready_;
 
   tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -98,6 +101,12 @@ NetNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
   goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
     "goal_pose", rclcpp::QoS(10),
     std::bind(&NetNavigator::onGoal, this, std::placeholders::_1));
+
+  if (require_localization_ready_) {
+    localization_status_sub_ = create_subscription<std_msgs::msg::String>(
+      "backend_status", rclcpp::QoS(1).transient_local(),
+      std::bind(&NetNavigator::onLocalizationStatus, this, std::placeholders::_1));
+  }
 
   cancel_sub_ = create_subscription<std_msgs::msg::Empty>(
     "cancel_navigation", rclcpp::QoS(1),
@@ -222,6 +231,10 @@ NetNavigator::navToPoseGoalCallback(
 {
   const auto & p = goal->pose.pose.position;
   publishLog("info", fmt::format("NavigateToPose goal (x={:.2f} y={:.2f})", p.x, p.y));
+  if (require_localization_ready_ && !localization_ready_) {
+    publishLog("warn", "Rejecting navigation goal: localization is not committed");
+    return rclcpp_action::GoalResponse::REJECT;
+  }
   return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
 }
 
@@ -331,8 +344,32 @@ void NetNavigator::onCancelNavigation(std_msgs::msg::Empty::SharedPtr /*msg*/)
   setState(NavigatorState::IDLE);
 }
 
+void NetNavigator::onLocalizationStatus(std_msgs::msg::String::ConstSharedPtr message)
+{
+  if (message->data == "localization_committed" || message->data == "localized") {
+    localization_ready_ = true;
+    publishLog("info", "NAVIGATION_READY localization committed");
+    return;
+  }
+  if (message->data != "relocalization_in_progress" &&
+      message->data != "localization_failed" &&
+      message->data != "waiting_initialpose" &&
+      message->data != "waiting_map") {
+    return;
+  }
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+  localization_ready_ = false;
+  cancelAllActive();
+  setState(NavigatorState::IDLE);
+  publishLog("warn", "NAVIGATION_NOT_READY localization transition");
+}
+
 void NetNavigator::onGoal(const geometry_msgs::msg::PoseStamped::SharedPtr msg)
 {
+  if (require_localization_ready_ && !localization_ready_) {
+    publishLog("warn", "Ignoring goal: localization is not committed");
+    return;
+  }
   // 非激活状态忽略 goal
   if (get_current_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
     publishLog("warn", "Ignoring goal: not active");

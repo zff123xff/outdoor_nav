@@ -40,7 +40,7 @@ class MapEditorView : public QGraphicsView
 {
     Q_OBJECT
 public:
-    enum class Tool { Select, Measure, InitialPose,
+    enum class Tool { Select, Measure, InitialPose, NavigationGoal,
                       RasterPaint, RasterErase, RasterUnscan, RasterMask };
     enum class RasterShape { Point, Line, Rect, Polygon };
 
@@ -50,10 +50,23 @@ public:
     Tool tool() const { return tool_; }
 
     void newProject();
+    bool loadPcdMap(const QString &pcdPath, QString *error = nullptr);
+    bool hasPcdMap() const { return !pcdImage_.isNull(); }
+    bool hasMapData() const { return hasPcdMap() || !liveMapImage_.isNull() || static_cast<bool>(pgm_); }
+    void setShowPcd(bool on);
+    bool showPcd() const { return showPcd_; }
+    bool isStaticGridCellFree(double x, double y, QString *reason = nullptr) const;
+    bool isLiveGridCellFree(double x, double y, QString *reason = nullptr) const;
+    bool hasLiveGrid() const { return !liveMapImage_.isNull(); }
+    bool hasStaticGrid() const { return static_cast<bool>(pgm_); }
+    void setNavigationGoalMarker(double x, double y, double yawRadians);
+    void clearNavigationGoalMarker();
     // ---- 栅格地图 ----
 
     bool hasRasterMap() const;
-    void setLiveOccupancyMap(const QImage &image, double resolution, double originX, double originY);
+    void setLiveOccupancyMap(const QImage &image, double resolution, double originX, double originY,
+                             double originYaw = 0.0);
+    void fitLiveMap();
     void setLiveRobotPose(double x, double y, double yaw);
     void setInitialPoseMarker(double x, double y, double yawRadians);
     bool loadRasterMap(const QString &yamlPath, QString *err = nullptr);
@@ -100,6 +113,8 @@ signals:
     void rasterStateChanged();
     void initialPoseSelected(double x, double y, double yawRadians);
     void initialPoseCleared();
+    void navigationGoalSelected(double x, double y, double yawRadians);
+    void navigationGoalSelectionCanceled();
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
@@ -124,6 +139,8 @@ private:
     void clearMeasureOverlay();
     void updateMeasureVisual(const QPointF &sceneA, const QPointF &sceneB);
     void updateInitialPoseVisual(const QPointF &sceneA, const QPointF &sceneB);
+    void updateNavigationGoalVisual();
+    void rebuildPcdItem();
     void updateCursorHud(const QPoint &viewportPos);
     QPointF sceneToWorld(const QPointF &scenePt) const;
     QPointF worldToScene(const QPointF &w) const;
@@ -168,6 +185,14 @@ private:
     double initialMarkerX_ = 0.0;
     double initialMarkerY_ = 0.0;
     double initialMarkerYaw_ = 0.0;
+    QGraphicsPathItem *navigationGoalArrow_ = nullptr;
+    QPointF navigationGoalAnchorScene_;
+    QPointF navigationGoalPreviewEndScene_;
+    bool navigationGoalDragging_ = false;
+    bool hasNavigationGoalMarker_ = false;
+    double navigationGoalX_ = 0.0;
+    double navigationGoalY_ = 0.0;
+    double navigationGoalYaw_ = 0.0;
     QTimer measureClearTimer_;
     QLabel *cursorHud_ = nullptr;
 
@@ -181,8 +206,14 @@ private:
     QByteArray mask_;
     bool showRaster_ = true;
     bool showMask_ = true;
+    bool showPcd_ = true;
     QPixmap mapCache_;
     QPixmap maskCache_;
+    QImage pcdImage_;
+    double pcdResolution_ = 0.05;
+    double pcdMinX_ = 0.0;
+    double pcdMaxY_ = 0.0;
+    QGraphicsPixmapItem *pcdPixmapItem_ = nullptr;
 
     QGraphicsPixmapItem *liveMapItem_ = nullptr;
     QGraphicsEllipseItem *liveRobotItem_ = nullptr;
@@ -191,8 +222,10 @@ private:
     QGraphicsLineItem *liveOriginY_ = nullptr;
     double liveMapResolution_ = 0.05;
     QImage liveMapImage_;
+    bool liveMapAutoFitDone_ = false;
     double liveMapOriginX_ = 0.0;
     double liveMapOriginY_ = 0.0;
+    double liveMapOriginYaw_ = 0.0;
     bool liveRobotPoseValid_ = false;
     double liveRobotX_ = 0.0;
     double liveRobotY_ = 0.0;

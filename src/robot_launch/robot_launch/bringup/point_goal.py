@@ -132,6 +132,13 @@ def generate_launch_description():
             "use_mid360": use_mid360,
             "use_foxglove": use_foxglove,
             "nav_cmd_vel_topic": "cmd_vel_nav_raw",
+            # GPS mode explicitly consumes MAVROS local odometry. The relay
+            # remains available to Nav2 consumers but is not a second input
+            # source for this bridge.
+            "input_odom_topic": "mavros/odom",
+            "input_odom_fallback_topic": "",
+            "use_static_map_odom": "true",
+            "publish_base_odometry": "true",
             "use_sim_time": LaunchConfiguration("use_sim_time"),
         }.items(),
     )])

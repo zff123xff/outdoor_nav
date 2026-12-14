@@ -2,7 +2,7 @@
 
 Starts only the LiDAR/SLAM chain needed to record usable debug data:
 
-    livox_ros_driver2  ->  fast_lio mapping  (+ optional static TF / RViz /
+    livox_ros_driver2  ->  fast_lio mapping  (+ optional RViz /
                                                slam_debug_recorder)
 
 It deliberately does NOT start Nav2, controllers, planners, the task pipeline
@@ -16,10 +16,8 @@ Example:
         params_file:=/path/to/go2w_nav2.yaml
 """
 
-import math
 import os
 
-import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -28,77 +26,33 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, Text
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
+from robot_launch.bringup.tf_extrinsics import read_mounts
 
 
-DEFAULT_LIDAR_XYZ = '0.18 0.0 0.53'
-DEFAULT_LIDAR_RPY = '0.0 0.3141592653589793 0.0'
-
-
-def _vector(value, name):
-    if isinstance(value, str):
-        parts = value.replace(',', ' ').split()
-    else:
-        try:
-            parts = list(value)
-        except TypeError:
-            raise RuntimeError('%s must be three numbers, got %r' % (name, value))
-    if len(parts) != 3:
-        raise RuntimeError('%s must contain exactly three numbers, got %r' % (name, value))
-    try:
-        values = [float(part) for part in parts]
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError('%s contains a non-number: %r' % (name, value)) from exc
-    if not all(math.isfinite(number) for number in values):
-        raise RuntimeError('%s contains a non-finite number: %r' % (name, value))
-    return values
-
-
-def _lidar_mount(context):
-    """Resolve the base_link -> livox_frame mount.
-
-    Prefers the ``lidar_mount`` block of the active navigation YAML so the
-    debug TF matches what the real stack publishes; falls back to the launch
-    arguments when no params file is given (for example on a bench setup).
-    """
-    if LaunchConfiguration('publish_static_lidar_tf').perform(context).lower() != 'true':
-        return []
-
+def _fast_lio_node(context):
     namespace = LaunchConfiguration('robot_namespace').perform(context).strip('/')
-    prefix = namespace + '/' if namespace else ''
-    xyz = _vector(LaunchConfiguration('lidar_xyz').perform(context), 'lidar_xyz')
-    rpy = _vector(LaunchConfiguration('lidar_rpy').perform(context), 'lidar_rpy')
-
-    params_file = LaunchConfiguration('params_file').perform(context).strip()
-    if params_file:
-        if not os.path.isfile(params_file):
-            raise RuntimeError('params_file does not exist: ' + params_file)
-        with open(params_file, encoding='utf-8') as stream:
-            data = yaml.safe_load(stream) or {}
-        key = '/' + namespace + '/lidar_mount' if namespace else 'lidar_mount'
-        section = data.get(key, data.get('lidar_mount', {}))
-        if not isinstance(section, dict):
-            raise RuntimeError('%s: lidar_mount must be a mapping' % params_file)
-        mount = section.get('ros__parameters', {})
-        if not isinstance(mount, dict):
-            raise RuntimeError('%s: lidar_mount.ros__parameters must be a mapping'
-                               % params_file)
-        xyz = _vector(mount.get('xyz', xyz), 'lidar_mount.xyz')
-        rpy = _vector(mount.get('rpy', rpy), 'lidar_mount.rpy')
-
+    params_file = LaunchConfiguration('params_file').perform(context)
+    mounts = read_mounts(params_file, namespace)
     return [Node(
-        package='tf2_ros', executable='static_transform_publisher',
-        name='debug_base_link_to_lidar_tf', namespace=namespace,
-        output='screen',
-        arguments=[
-            '--x', str(xyz[0]), '--y', str(xyz[1]), '--z', str(xyz[2]),
-            '--roll', str(rpy[0]), '--pitch', str(rpy[1]), '--yaw', str(rpy[2]),
-            '--frame-id', prefix + 'base_link',
-            '--child-frame-id', prefix + 'livox_frame',
-        ],
-        parameters=[{
-            'use_sim_time': ParameterValue(
-                LaunchConfiguration('use_sim_time'), value_type=bool),
-        }])]
+        package='fast_lio', executable='fastlio_mapping', name='fast_lio',
+        namespace=namespace, output='screen', arguments=['--ros-args', '--disable-stdout-logs'],
+        parameters=[
+            LaunchConfiguration('lio_config').perform(context),
+            LaunchConfiguration('fusion_config').perform(context),
+            {
+                'use_sim_time': LaunchConfiguration('use_sim_time'),
+                'common.odom_frame': LaunchConfiguration('odom_frame'),
+                'common.body_frame': LaunchConfiguration('imu_frame'),
+                'common.lid_topic': 'livox/lidar',
+                'common.imu_topic': 'livox/imu',
+                'mapping.extrinsic_est_en': False,
+                'mapping.extrinsic_T': mounts['fastlio_extrinsic_T'],
+                'mapping.extrinsic_R': mounts['fastlio_extrinsic_R'],
+                'pcd_save.pcd_save_en': False,
+                'publish_debug_info': ParameterValue(
+                    LaunchConfiguration('publish_debug_info'), value_type=bool),
+            },
+        ])]
 
 
 def _validate_inputs(context):
@@ -130,9 +84,6 @@ def generate_launch_description():
     use_sim_time = ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)
     use_mid360 = LaunchConfiguration('use_mid360')
 
-    odom_frame = LaunchConfiguration('odom_frame')
-    body_frame = LaunchConfiguration('body_frame')
-
     mid360_driver = Node(
         package='livox_ros_driver2',
         executable='livox_ros_driver2_node',
@@ -146,6 +97,7 @@ def generate_launch_description():
             'publish_freq': 10.0,
             'output_data_type': 0,
             'frame_id': [namespace, TextSubstitution(text='/livox_frame')],
+            'imu_frame_id': [namespace, TextSubstitution(text='/imu_link')],
             'lvx_file_path': '/home/livox/livox_test.lvx',
             'user_config_path': LaunchConfiguration('mid360_config'),
             'cmdline_input_bd_code': 'livox0000000001',
@@ -153,30 +105,7 @@ def generate_launch_description():
         condition=IfCondition(use_mid360),
     )
 
-    fast_lio_node = Node(
-        package='fast_lio',
-        executable='fastlio_mapping',
-        name='fast_lio',
-        namespace=namespace,
-        output='screen',
-        arguments=['--ros-args', '--disable-stdout-logs'],
-        parameters=[
-            LaunchConfiguration('lio_config'),
-            LaunchConfiguration('fusion_config'),
-            {
-                'use_sim_time': use_sim_time,
-                'common.odom_frame': odom_frame,
-                'common.body_frame': body_frame,
-                'common.lid_topic': 'livox/lidar',
-                'common.imu_topic': 'livox/imu',
-                'pcd_save.pcd_save_en': False,
-                # Declared by FAST-LIO when Task 4 lands. Until then the
-                # recorder simply leaves gating.csv/zupt.csv header-only.
-                'publish_debug_info': ParameterValue(
-                    LaunchConfiguration('publish_debug_info'), value_type=bool),
-            },
-        ],
-    )
+    fast_lio_node = OpaqueFunction(function=_fast_lio_node)
 
     rviz_node = Node(
         package='rviz2',
@@ -224,18 +153,16 @@ def generate_launch_description():
         DeclareLaunchArgument('publish_debug_info', default_value='true',
                               description='Enable /lio_debug_info (Task 4 publisher).'),
         DeclareLaunchArgument('odom_frame', default_value=[namespace, '/odom']),
-        DeclareLaunchArgument('body_frame', default_value=[namespace, '/base_link']),
+        DeclareLaunchArgument('imu_frame', default_value=[namespace, '/imu_link']),
         DeclareLaunchArgument('use_mid360', default_value='true'),
         DeclareLaunchArgument(
             'mid360_config',
             default_value=PathJoinSubstitution(
                 [FindPackageShare('livox_ros_driver2'), 'config', 'MID360_config.json'])),
-        DeclareLaunchArgument('publish_static_lidar_tf', default_value='true'),
-        DeclareLaunchArgument('lidar_xyz', default_value=DEFAULT_LIDAR_XYZ),
-        DeclareLaunchArgument('lidar_rpy', default_value=DEFAULT_LIDAR_RPY),
         DeclareLaunchArgument(
-            'params_file', default_value='',
-            description='Optional nav YAML used only to read lidar_mount.'),
+            'params_file', default_value=os.path.join(
+                get_package_share_directory('robot_launch'), 'config', 'go2w_nav2.yaml'),
+            description='Single physical sensor-mount configuration shared with the main bringup.'),
         DeclareLaunchArgument('use_rviz', default_value='false'),
         DeclareLaunchArgument(
             'rviz_config',
@@ -250,7 +177,6 @@ def generate_launch_description():
         OpaqueFunction(function=_validate_inputs),
         mid360_driver,
         fast_lio_node,
-        OpaqueFunction(function=_lidar_mount),
         rviz_node,
         recorder_node,
     ])

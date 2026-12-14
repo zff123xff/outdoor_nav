@@ -16,21 +16,23 @@ from robot_launch.bringup.source import ComponentSource
 
 def _map_to_odom_adapter(context):
     namespace = LaunchConfiguration('robot_namespace').perform(context).strip('/')
-    map_path = LaunchConfiguration('map_path').perform(context).strip()
     return [Node(
         package='robot_launch', executable='map_to_odom_tf_adapter', name='map_to_odom_tf_adapter',
         namespace=namespace, output='screen', parameters=[{
             'map_frame': namespace + '/map', 'odom_frame': namespace + '/odom',
             'correction_topic': 'map_to_odom',
             'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
-            # A new map defines map == odom. Old-map sessions wait for backend
-            # registration and an initialpose before publishing map -> odom.
-            'identity_until_correction': not bool(map_path),
+            # New and existing maps both wait for a backend timestamped
+            # relation. New-map mode initializes it from the first valid
+            # base_link pose; do not publish a premature identity transform.
+            'identity_until_correction': False,
         }])]
 
 
 def _co_search_executor(context):
     config = LaunchConfiguration('area_search_config').perform(context)
+    if LaunchConfiguration('enable_area_search').perform(context).lower() != 'true':
+        return []
     if not os.path.isfile(config):
         raise RuntimeError('area_search_config does not exist: ' + config)
     return [Node(package='co_search_nav', executable='co_search_executor',
@@ -39,7 +41,7 @@ def _co_search_executor(context):
                  parameters=[{
                      'config_file': config,
                      'navigation_params_file': LaunchConfiguration('params_file'),
-                     'publish_odom_relay': True,
+                     'publish_odom_relay': False,
                      'odom_input_topic': 'Odometry',
                      'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
                  }])]
@@ -59,7 +61,7 @@ def _validate_inputs(context):
     if map_path and not os.path.isfile(map_path):
         raise RuntimeError('map_path is not a file: ' + map_path)
     config = LaunchConfiguration('area_search_config').perform(context)
-    if not os.path.isfile(config):
+    if LaunchConfiguration('enable_area_search').perform(context).lower() == 'true' and not os.path.isfile(config):
         raise RuntimeError('area_search_config does not exist: ' + config)
     return []
 
@@ -76,10 +78,13 @@ def generate_launch_description():
             'mode': 'mapping',
             'map_path': LaunchConfiguration('map_path'),
             'output_dir': LaunchConfiguration('map_output_dir'),
+            'pcd_only': LaunchConfiguration('pcd_only'),
             'map_frame': [ns, '/map'],
             'odom_frame': [ns, '/odom'],
-            'body_frame': [ns, '/base_link'],
+            'imu_frame': [ns, '/imu_link'],
+            'params_file': params,
             'use_sim_time': LaunchConfiguration('use_sim_time'),
+            'diagnostics_enabled': LaunchConfiguration('diagnostics_enabled'),
         }.items())
     nav2_launch = IncludeLaunchDescription(
         ComponentSource(nav2.generate_launch_description),
@@ -90,6 +95,7 @@ def generate_launch_description():
             'nav_cmd_vel_topic': 'cmd_vel_nav_raw', 'odom_topic': 'odom',
             'use_static_map_odom': 'false', 'use_nav2_input_bridge': 'true',
             'input_odom_topic': 'Odometry', 'input_odom_fallback_topic': '',
+            'publish_base_odometry': 'true',
             'use_straight_planner': 'false', 'use_sim_time': LaunchConfiguration('use_sim_time'),
         }.items())
     # This first integration routes the existing AreaSearch action directly to
@@ -100,9 +106,12 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument('diagnostics_enabled', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('params_file', default_value=os.path.join(share, 'config', 'go2w_nav2.yaml')),
         DeclareLaunchArgument('map_path', default_value=''),
         DeclareLaunchArgument('map_output_dir', default_value=''),
+        DeclareLaunchArgument('pcd_only', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('enable_area_search', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('use_mid360', default_value='true'),
         DeclareLaunchArgument('use_go2w_driver', default_value='true'),
         DeclareLaunchArgument('use_foxglove', default_value='true'),

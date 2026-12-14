@@ -16,6 +16,8 @@
 #define NAV2_THETA_STAR_PLANNER__THETA_STAR_HPP_
 
 #include <cmath>
+#include <cfloat>
+#include <limits>
 #include <chrono>
 #include <vector>
 #include <queue>
@@ -49,11 +51,17 @@ struct tree_node
   double f = INF_COST;
 };
 
+struct ThetaQueueEntry
+{
+  tree_node * node;
+  double f;  // immutable snapshot: do not compare mutable node priorities
+};
+
 struct comp
 {
-  bool operator()(const tree_node * p1, const tree_node * p2)
+  bool operator()(const ThetaQueueEntry & a, const ThetaQueueEntry & b) const
   {
-    return (p1->f) > (p2->f);
+    return a.f > b.f;
   }
 };
 
@@ -97,6 +105,7 @@ public:
    */
   inline bool isSafe(const int & cx, const int & cy) const
   {
+    if (!withinCurrentMap(cx, cy)) {return false;}
     const auto cost = costmap_->getCost(cx, cy);
     return (cost == UNKNOWN_COST && allow_unknown_) ||
            cost < (block_inscribed_cost_ ? 253 : OBS_COST);
@@ -114,10 +123,12 @@ public:
    */
   bool isUnsafeToPlan() const
   {
-    return !(isSafe(src_.x, src_.y)) || !(isSafe(dst_.x, dst_.y));
+    return !valid_start_goal_ || !(isSafe(src_.x, src_.y)) || !(isSafe(dst_.x, dst_.y));
   }
 
   int nodes_opened = 0;
+  bool valid_start_goal_{false};
+  coordsW start_world_{};
 
 protected:
   /// for the coordinates (x,y), it stores at node_position_[size_x_ * y + x],
@@ -133,7 +144,7 @@ protected:
   std::vector<tree_node> nodes_data_;
 
   /// this is the priority queue (open_list) to select the next node to be expanded
-  std::priority_queue<tree_node *, std::vector<tree_node *>, comp> queue_;
+  std::priority_queue<ThetaQueueEntry, std::vector<ThetaQueueEntry>, comp> queue_;
 
   /// it is a counter like variable used to generate consecutive indices
   /// such that the data for all the nodes (in open and closed lists) could be stored
@@ -149,7 +160,7 @@ protected:
     {1, 1},
     {-1, -1}};
 
-  tree_node * exp_node;
+  tree_node * exp_node{nullptr};
 
 
   /** @brief it performs a line of sight (los) check between the current node and the parent node of its parent node;
@@ -191,6 +202,7 @@ protected:
    */
   bool isSafe(const int & cx, const int & cy, double & cost) const
   {
+    if (!withinCurrentMap(cx, cy)) {return false;}
     double curr_cost = getCost(cx, cy);
     const auto raw_cost = costmap_->getCost(cx, cy);
     if ((raw_cost == UNKNOWN_COST && allow_unknown_) ||
@@ -252,6 +264,13 @@ protected:
    * @brief checks if the given coordinates(cx, cy) lies within the map
    * @return the result of the check
    */
+  inline bool withinCurrentMap(const int & cx, const int & cy) const
+  {
+    return costmap_ != nullptr && cx >= 0 && cy >= 0 &&
+           static_cast<unsigned int>(cx) < costmap_->getSizeInCellsX() &&
+           static_cast<unsigned int>(cy) < costmap_->getSizeInCellsY();
+  }
+
   inline bool withinLimits(const int & cx, const int & cy) const
   {
     return cx >= 0 && cx < size_x_ && cy >= 0 && cy < size_y_;
@@ -313,7 +332,7 @@ protected:
    */
   void clearQueue()
   {
-    queue_ = std::priority_queue<tree_node *, std::vector<tree_node *>, comp>();
+    queue_ = decltype(queue_){};
   }
 };
 }   //  namespace theta_star

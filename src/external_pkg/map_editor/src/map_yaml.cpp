@@ -63,6 +63,18 @@ bool parseRosMapYaml(const QString &text, RosMapYaml &out, QString *errorMsg)
         }
     }
 
+    static const QRegularExpression occupiedRe(
+        QStringLiteral(R"(^\s*occupied_thresh\s*:\s*([0-9.eE+-]+)\s*$)"),
+        QRegularExpression::MultilineOption);
+    if (const auto m = occupiedRe.match(text); m.hasMatch())
+        out.occupiedThresh = m.captured(1).toDouble();
+
+    static const QRegularExpression freeRe(
+        QStringLiteral(R"(^\s*free_thresh\s*:\s*([0-9.eE+-]+)\s*$)"),
+        QRegularExpression::MultilineOption);
+    if (const auto m = freeRe.match(text); m.hasMatch())
+        out.freeThresh = m.captured(1).toDouble();
+
     static const QRegularExpression imgRe(
         QStringLiteral(R"(^\s*image\s*:\s*(\S+)\s*$)"),
         QRegularExpression::MultilineOption);
@@ -97,5 +109,7 @@ QString serializeRosMapYaml(const RosMapYaml &base, const QString &imageFilename
     s += QLatin1String("]\n");
     if (base.hasNegate)
         s += QStringLiteral("negate: %1\n").arg(base.negate);
+    s += QStringLiteral("occupied_thresh: %1\n").arg(base.occupiedThresh, 0, 'g', 17);
+    s += QStringLiteral("free_thresh: %1\n").arg(base.freeThresh, 0, 'g', 17);
     return s;
 }

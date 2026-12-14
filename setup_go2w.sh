@@ -6,7 +6,7 @@ set -eo pipefail
 
 # Preserve caller middleware/domain; choose Cyclone only when none is selected.
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
-source "${CODEX_HOME:-$HOME/.codex}/ros/setup.bash"
+#source "${CODEX_HOME:-$HOME/.codex}/ros/setup.bash"
 
 # Unitree messages, MAVROS, MID360 driver, SDK and geoid data under ~/ww/3rd.
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup_hardware.sh"
@@ -20,12 +20,12 @@ if [ -z "${GO2W_NET_IFACE:-}" ]; then
     return 1 2>/dev/null || exit 1
 fi
 
-# Build multi-interface CYCLONEDDS_URI
-# Include: GO2W_NET_IFACE (dog) and LAN interface (for remote RViz)
+# Build multi-interface CYCLONEDDS_URI. Keep the robot network first so
+# Unitree discovery works when the NX also has a second ROS network.
 CYCLONEDDS_INTERFACES="<NetworkInterface name=\"${GO2W_NET_IFACE}\" priority=\"default\" multicast=\"default\" />"
 
 # Optional: Add LAN interface for remote RViz access
-if [ -n "${GO2W_LAN_IFACE:-}" ]; then
+if [ -n "${GO2W_LAN_IFACE:-}" ] && [ "$GO2W_LAN_IFACE" != "$GO2W_NET_IFACE" ]; then
     CYCLONEDDS_INTERFACES="${CYCLONEDDS_INTERFACES}<NetworkInterface name=\"${GO2W_LAN_IFACE}\" priority=\"default\" multicast=\"default\" />"
     echo "[setup_go2w] Adding LAN interface: ${GO2W_LAN_IFACE:-}"
 fi

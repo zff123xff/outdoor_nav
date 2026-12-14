@@ -1,0 +1,23 @@
+[Unit]
+Description=Outdoor navigation Go2-W and MID360 hardware
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=nhy
+WorkingDirectory=/home/nhy/ww/outdoor_nav_1111
+Environment=HOME=/home/nhy
+EnvironmentFile=/home/nhy/ww/outdoor_nav_1111/deploy/nx/autostart/robot.env
+ExecStart=/bin/bash /home/nhy/ww/outdoor_nav_1111/deploy/nx/autostart/start.sh
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGINT
+KillMode=control-group
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

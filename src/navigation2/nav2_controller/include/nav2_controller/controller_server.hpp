@@ -15,6 +15,7 @@
 #ifndef NAV2_CONTROLLER__CONTROLLER_SERVER_HPP_
 #define NAV2_CONTROLLER__CONTROLLER_SERVER_HPP_
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <thread>
@@ -77,7 +78,7 @@ protected:
    * @brief Activates member variables
    *
    * Activates controller, costmap, velocity publisher and follow path action
-   * server
+   * server.
    * @param state LifeCycle Node's state
    * @return Success or Failure
    */
@@ -148,9 +149,13 @@ protected:
    */
   void setPlannerPath(const nav_msgs::msg::Path & path);
   /**
-   * @brief Calculates velocity and publishes to "cmd_vel" topic
+   * @brief Calculates velocity and publishes to "cmd_vel" topic.
+   * Reuses the pose, projected guide, and latest odometry twist for this cycle.
    */
-  void computeAndPublishVelocity();
+  void computeAndPublishVelocity(
+    const geometry_msgs::msg::PoseStamped & pose,
+    const nav_msgs::msg::Path & guide,
+    const nav_2d_msgs::msg::Twist2D & twist);
   /**
    * @brief Calls setPlannerPath method with an updated path received from
    * action server
@@ -166,10 +171,17 @@ protected:
    */
   void publishZeroVelocity();
   /**
-   * @brief Checks if goal is reached
+   * @brief Checks if goal is reached using the current cycle's projected guide.
    * @return true or false
    */
-  bool isGoalReached();
+  bool isGoalReached(
+    const geometry_msgs::msg::PoseStamped & pose,
+    const nav_msgs::msg::Path & guide,
+    const nav_2d_msgs::msg::Twist2D & twist);
+  /**
+   * @brief Validate the same cycle pose again without querying TF.
+   */
+  bool isPoseFresh(const geometry_msgs::msg::PoseStamped & pose);
   /**
    * @brief Obtain current pose of the robot
    * @param pose To store current pose of the robot

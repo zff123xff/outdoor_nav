@@ -4,8 +4,12 @@
 
 #include <cmath>
 #include <algorithm>
+#include <array>
+#include <stdexcept>
+#include <vector>
 
 #include "tf2/LinearMath/Quaternion.h"
+#include "tf2/time.hpp"
 #include "tf2/utils.h"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
@@ -58,6 +62,198 @@ std::string describePublishers(
       ", reliability=" + reliabilityName(q.reliability()) + "]";
   }
   return out;
+}
+
+double vector_component(const tf2::Vector3 & vector, int index)
+{
+  if (index == 0) {return vector.x();}
+  if (index == 1) {return vector.y();}
+  return vector.z();
+}
+
+std::array<double, 9> skew_matrix(const tf2::Vector3 & vector)
+{
+  return {0.0, -vector.z(), vector.y(),
+          vector.z(), 0.0, -vector.x(),
+          -vector.y(), vector.x(), 0.0};
+}
+
+std::array<double, 36> project_positive_semidefinite(
+  std::array<double, 36> covariance)
+{
+  std::array<double, 36> eigenvectors{};
+  for (int index = 0; index < 6; ++index) {
+    eigenvectors[index * 6 + index] = 1.0;
+  }
+  // Jacobi diagonalization is small and deterministic for this fixed 6x6
+  // matrix. Clamping its eigenvalues removes negative roundoff or invalid
+  // input directions without discarding position/angle cross covariance.
+  for (int iteration = 0; iteration < 256; ++iteration) {
+    int p = 0, q = 1;
+    double largest = 0.0;
+    for (int row = 0; row < 6; ++row) {
+      for (int col = row + 1; col < 6; ++col) {
+        const double value = std::abs(covariance[row * 6 + col]);
+        if (value > largest) {
+          largest = value;
+          p = row;
+          q = col;
+        }
+      }
+    }
+    if (largest <= 1e-15) break;
+
+    const double app = covariance[p * 6 + p];
+    const double aqq = covariance[q * 6 + q];
+    const double apq = covariance[p * 6 + q];
+    const double tau = (aqq - app) / (2.0 * apq);
+    const double tangent = std::copysign(1.0, tau) /
+      (std::abs(tau) + std::hypot(1.0, tau));
+    const double cosine = 1.0 / std::sqrt(1.0 + tangent * tangent);
+    const double sine = tangent * cosine;
+
+    for (int index = 0; index < 6; ++index) {
+      if (index == p || index == q) continue;
+      const double aip = covariance[index * 6 + p];
+      const double aiq = covariance[index * 6 + q];
+      const double rotated_p = cosine * aip - sine * aiq;
+      const double rotated_q = sine * aip + cosine * aiq;
+      covariance[index * 6 + p] = covariance[p * 6 + index] = rotated_p;
+      covariance[index * 6 + q] = covariance[q * 6 + index] = rotated_q;
+    }
+    covariance[p * 6 + p] = app - tangent * apq;
+    covariance[q * 6 + q] = aqq + tangent * apq;
+    covariance[p * 6 + q] = covariance[q * 6 + p] = 0.0;
+    for (int index = 0; index < 6; ++index) {
+      const double vip = eigenvectors[index * 6 + p];
+      const double viq = eigenvectors[index * 6 + q];
+      eigenvectors[index * 6 + p] = cosine * vip - sine * viq;
+      eigenvectors[index * 6 + q] = sine * vip + cosine * viq;
+    }
+  }
+
+  std::array<double, 36> result{};
+  for (int row = 0; row < 6; ++row) {
+    for (int col = 0; col < 6; ++col) {
+      for (int axis = 0; axis < 6; ++axis) {
+        result[row * 6 + col] += eigenvectors[row * 6 + axis] *
+          std::max(0.0, covariance[axis * 6 + axis]) *
+          eigenvectors[col * 6 + axis];
+      }
+    }
+  }
+  for (int row = 0; row < 6; ++row) {
+    for (int col = row; col < 6; ++col) {
+      const double value = 0.5 * (result[row * 6 + col] + result[col * 6 + row]);
+      result[row * 6 + col] = value;
+      result[col * 6 + row] = value;
+    }
+  }
+  return result;
+}
+
+std::array<double, 36> symmetric_or_unknown_covariance(
+  const std::array<double, 36> & covariance)
+{
+  std::array<double, 36> result{};
+  bool has_information = false;
+  bool finite = true;
+  for (double value : covariance) {
+    finite = finite && std::isfinite(value);
+    has_information = has_information || std::abs(value) > 1e-15;
+  }
+  if (!finite || !has_information) {
+    // ROS messages often leave covariance at its default all-zero value.
+    // That means "unknown", not a perfect measurement.
+    for (int index = 0; index < 6; ++index) result[index * 6 + index] = 1e6;
+    return result;
+  }
+  for (int row = 0; row < 6; ++row) {
+    for (int col = 0; col < 6; ++col) {
+      result[row * 6 + col] =
+        0.5 * (covariance[row * 6 + col] + covariance[col * 6 + row]);
+    }
+  }
+  return project_positive_semidefinite(result);
+}
+
+std::array<double, 36> covariance_transform(
+  const std::array<double, 36> & covariance,
+  const std::array<double, 36> & jacobian)
+{
+  const auto symmetric_covariance = symmetric_or_unknown_covariance(covariance);
+  std::array<double, 36> intermediate{};
+  std::array<double, 36> result{};
+  for (int row = 0; row < 6; ++row) {
+    for (int col = 0; col < 6; ++col) {
+      for (int k = 0; k < 6; ++k) {
+        intermediate[row * 6 + col] +=
+          jacobian[row * 6 + k] * symmetric_covariance[k * 6 + col];
+      }
+    }
+  }
+  for (int row = 0; row < 6; ++row) {
+    for (int col = 0; col < 6; ++col) {
+      for (int k = 0; k < 6; ++k) {
+        result[row * 6 + col] +=
+          intermediate[row * 6 + k] * jacobian[col * 6 + k];
+      }
+    }
+  }
+  for (int row = 0; row < 6; ++row) {
+    for (int col = row; col < 6; ++col) {
+      const double value = 0.5 * (result[row * 6 + col] + result[col * 6 + row]);
+      result[row * 6 + col] = value;
+      result[col * 6 + row] = value;
+    }
+  }
+  return project_positive_semidefinite(result);
+}
+
+std::array<double, 9> rotation_matrix(const tf2::Matrix3x3 & rotation)
+{
+  std::array<double, 9> result{};
+  for (int col = 0; col < 3; ++col) {
+    tf2::Vector3 axis(0.0, 0.0, 0.0);
+    axis[col] = 1.0;
+    const auto transformed = rotation * axis;
+    for (int row = 0; row < 3; ++row) {
+      result[row * 3 + col] = vector_component(transformed, row);
+    }
+  }
+  return result;
+}
+
+std::array<double, 36> twist_jacobian(
+  const tf2::Matrix3x3 & rotation_base_imu, const tf2::Vector3 & imu_origin_in_base)
+{
+  std::array<double, 36> result{};
+  const auto rotation = rotation_matrix(rotation_base_imu);
+  const auto lever = skew_matrix(imu_origin_in_base);
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      result[row * 6 + col] = rotation[row * 3 + col];
+      result[(row + 3) * 6 + col + 3] = rotation[row * 3 + col];
+      for (int k = 0; k < 3; ++k) {
+        result[row * 6 + col + 3] +=
+          lever[row * 3 + k] * rotation[k * 3 + col];
+      }
+    }
+  }
+  return result;
+}
+
+std::array<double, 36> pose_jacobian(const tf2::Vector3 & base_origin_in_odom)
+{
+  std::array<double, 36> result{};
+  for (int index = 0; index < 6; ++index) {result[index * 6 + index] = 1.0;}
+  const auto lever = skew_matrix(base_origin_in_odom);
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      result[row * 6 + col + 3] = -lever[row * 3 + col];
+    }
+  }
+  return result;
 }
 
 }  // namespace
@@ -213,7 +409,14 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
     (ns.empty() || ns == "/") ? "" : ns.substr(1);  // strip leading '/'
   tf_frame_id_ = prefix.empty() ? "odom" : prefix + "/odom";
   tf_child_frame_id_ = prefix.empty() ? "base_link" : prefix + "/base_link";
+  tf_imu_frame_id_ = prefix.empty() ? "imu_link" : prefix + "/imu_link";
   robot_base_frame_ = declare_parameter("robot_base_frame", tf_child_frame_id_);
+  publish_base_odometry_ = declare_parameter("publish_base_odometry", false);
+  odom_output_topic_ = declare_parameter("odom_output_topic", std::string("odom"));
+  if (publish_base_odometry_) {
+    base_odom_pub_ = create_publisher<nav_msgs::msg::Odometry>(
+      odom_output_topic_, rclcpp::QoS(10).reliable());
+  }
   tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
   tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_, this, false);
   tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
@@ -231,8 +434,9 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
 
   RCLCPP_INFO(
     get_logger(),
-    "TF broadcaster: %s -> %s (subscribed to %s, fallback %s)",
+    "TF broadcaster: %s -> %s (FAST-LIO frame %s; subscribed to %s, fallback %s)",
     tf_frame_id_.c_str(), tf_child_frame_id_.c_str(),
+    tf_imu_frame_id_.c_str(),
     primary_topic.c_str(), fallback_topic.c_str());
   RCLCPP_INFO(
     get_logger(),
@@ -304,15 +508,97 @@ void InputBridgeNode::onOdom(
   if (!tf_broadcaster_) {
     return;
   }
+  auto normalize_frame = [](std::string frame) {
+    while (!frame.empty() && frame.front() == '/') frame.erase(frame.begin());
+    return frame;
+  };
+  if (normalize_frame(msg->header.frame_id) != tf_frame_id_) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+      "Odometry parent frame '%s' does not match configured '%s'; not broadcasting TF",
+      msg->header.frame_id.c_str(), tf_frame_id_.c_str());
+    return;
+  }
+  const std::string source_frame = normalize_frame(msg->child_frame_id);
+  if (source_frame != tf_child_frame_id_ && source_frame != tf_imu_frame_id_) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+      "Odometry child frame '%s' must be '%s' or FAST-LIO frame '%s'; not broadcasting TF",
+      msg->child_frame_id.c_str(), tf_child_frame_id_.c_str(), tf_imu_frame_id_.c_str());
+    return;
+  }
+  tf2::Transform odom_source;
+  tf2::fromMsg(msg->pose.pose, odom_source);
+  tf2::Transform odom_base = odom_source;
+  tf2::Transform base_from_imu;
+  if (source_frame == tf_imu_frame_id_) {
+    try {
+      // TF lookup returns T_base_imu. Compose T_odom_imu * inverse(T_base_imu)
+      // to publish T_odom_base; no second copy of the sensor calibration lives here.
+      const auto transform = tf_buffer_->lookupTransform(
+        tf_child_frame_id_, tf_imu_frame_id_, tf2::TimePointZero);
+      tf2::fromMsg(transform.transform, base_from_imu);
+      odom_base = odom_source * base_from_imu.inverse();
+    } catch (const tf2::TransformException & error) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Cannot transform FAST-LIO odometry %s -> %s from static TF yet: %s",
+        tf_imu_frame_id_.c_str(), tf_child_frame_id_.c_str(), error.what());
+      return;
+    }
+  }
+  if (base_odom_pub_) {
+    nav_msgs::msg::Odometry base_odom = *msg;
+    base_odom.header.frame_id = tf_frame_id_;
+    base_odom.child_frame_id = tf_child_frame_id_;
+    const auto base_position = odom_base.getOrigin();
+    const auto base_orientation = odom_base.getRotation();
+    base_odom.pose.pose.position.x = base_position.x();
+    base_odom.pose.pose.position.y = base_position.y();
+    base_odom.pose.pose.position.z = base_position.z();
+    base_odom.pose.pose.orientation.x = base_orientation.x();
+    base_odom.pose.pose.orientation.y = base_orientation.y();
+    base_odom.pose.pose.orientation.z = base_orientation.z();
+    base_odom.pose.pose.orientation.w = base_orientation.w();
+    if (source_frame == tf_imu_frame_id_) {
+      // Pose covariance is expressed in odom axes. Changing the body origin
+      // adds the orientation/lever-arm Jacobian; twist is rotated to base axes
+      // and shifted from the IMU origin to the base origin.
+      const tf2::Vector3 imu_origin_in_base = base_from_imu.getOrigin();
+      const tf2::Vector3 base_origin_in_imu = base_from_imu.inverse().getOrigin();
+      const tf2::Vector3 base_origin_in_odom = odom_source.getBasis() * base_origin_in_imu;
+      const auto pose_covariance = covariance_transform(
+        msg->pose.covariance, pose_jacobian(base_origin_in_odom));
+      base_odom.pose.covariance = pose_covariance;
+
+      const auto & rotation_base_imu = base_from_imu.getBasis();
+      const tf2::Vector3 omega_imu(
+        msg->twist.twist.angular.x, msg->twist.twist.angular.y,
+        msg->twist.twist.angular.z);
+      const tf2::Vector3 velocity_imu(
+        msg->twist.twist.linear.x, msg->twist.twist.linear.y,
+        msg->twist.twist.linear.z);
+      const tf2::Vector3 omega_base = rotation_base_imu * omega_imu;
+      const tf2::Vector3 velocity_base = rotation_base_imu * velocity_imu -
+        omega_base.cross(imu_origin_in_base);
+      base_odom.twist.twist.linear.x = velocity_base.x();
+      base_odom.twist.twist.linear.y = velocity_base.y();
+      base_odom.twist.twist.linear.z = velocity_base.z();
+      base_odom.twist.twist.angular.x = omega_base.x();
+      base_odom.twist.twist.angular.y = omega_base.y();
+      base_odom.twist.twist.angular.z = omega_base.z();
+      base_odom.twist.covariance = covariance_transform(
+        msg->twist.covariance, twist_jacobian(rotation_base_imu, imu_origin_in_base));
+    } else {
+      // GPS/MAVROS odometry is already in base_link. Preserve its frame
+      // semantics, but represent unavailable/default covariance as unknown.
+      base_odom.pose.covariance = symmetric_or_unknown_covariance(msg->pose.covariance);
+      base_odom.twist.covariance = symmetric_or_unknown_covariance(msg->twist.covariance);
+    }
+    base_odom_pub_->publish(base_odom);
+  }
   geometry_msgs::msg::TransformStamped t;
   t.header.stamp = msg->header.stamp;
   t.header.frame_id = tf_frame_id_;
   t.child_frame_id = tf_child_frame_id_;
-  t.transform.translation.x = msg->pose.pose.position.x;
-  t.transform.translation.y = msg->pose.pose.position.y;
-   t.transform.translation.z = msg->pose.pose.position.z;
-  //t.transform.translation.z = 0.0;
-  t.transform.rotation = msg->pose.pose.orientation;
+  t.transform = tf2::toMsg(odom_base);
   tf_broadcaster_->sendTransform(t);
 }
 
@@ -349,7 +635,7 @@ void InputBridgeNode::checkOdomHealth()
         get_logger(),
         "NO ODOMETRY on '%s' after %.1f s and no publisher is connected. The "
         "%s -> %s TF is therefore NOT published: the TF tree splits into "
-        "{%s -> %s} and {%s -> livox_frame} and nav2's local_costmap reports "
+        "{%s -> %s} and {%s -> livox_frame -> imu_link} and nav2's local_costmap reports "
         "\"Could not find a connection between %s and %s ... Tf has two or more "
         "unconnected trees\". Start the odometry source (mavros/PX4 on the "
         "robot, the simulator in HIL) and make sure it publishes '%s'.%s",

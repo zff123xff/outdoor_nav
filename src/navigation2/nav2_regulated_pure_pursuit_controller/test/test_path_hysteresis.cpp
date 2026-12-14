@@ -12,7 +12,7 @@ using Pose = geometry_msgs::msg::PoseStamped;
 
 static Pose pose(double x, double y)
 {
-  Pose p; p.pose.position.x = x; p.pose.position.y = y; p.pose.orientation.w = 1.; return p;
+  Pose p; p.header.frame_id = "map"; p.pose.position.x = x; p.pose.position.y = y; p.pose.orientation.w = 1.; return p;
 }
 static Path route(double y)
 {
@@ -121,7 +121,7 @@ TEST_F(PathHysteresisTest, ObstacleOnlyModeClipsOldHorizonAtRollingMapEdge)
   selector.switch_only_on_obstacle = true;
   choose(route(6.5), 0.);
   map.updateOrigin(-4., 0.);
-  Path alternate;
+  Path alternate; alternate.header.frame_id = "map";
   alternate.poses = {pose(1., 4.), pose(3., 1.5), pose(5., 1.5)};
   const auto selected = choose(alternate, .1);
   EXPECT_TRUE(selector.decision().current_valid);
@@ -133,10 +133,10 @@ TEST_F(PathHysteresisTest, ObstacleOnlyModeClipsOldHorizonAtRollingMapEdge)
 TEST_F(PathHysteresisTest, ObstacleOnlyModeExtendsCompletedLocalHorizon)
 {
   selector.switch_only_on_obstacle = true;
-  Path first;
+  Path first; first.header.frame_id = "map";
   first.poses = {pose(1., 6.5), pose(3., 6.5)};
   selector.select(first, first.poses.front(), map, 0., 2., 1.);
-  Path next;
+  Path next; next.header.frame_id = "map";
   next.poses = {pose(2.9, 6.5), pose(4., 6.5)};
   const auto selected = choose(next, .1, pose(2.9, 6.5));
   EXPECT_FALSE(selected.poses.empty());
@@ -159,6 +159,17 @@ TEST_F(PathHysteresisTest, PlannerFailureNeverResurrectsAnOldRoute)
   EXPECT_TRUE(choose(Path{}, .01).poses.empty());
   EXPECT_EQ(selector.currentId(), 0u);
   EXPECT_EQ(selector.decision().reason, "planner_failed");
+}
+
+TEST_F(PathHysteresisTest, FrameMismatchFailsClosedAndDropsRetainedRoute)
+{
+  choose(route(6.5), 0.);
+  auto mismatched_robot = pose(1., 4.);
+  mismatched_robot.header.frame_id = "odom";
+  const auto selected = selector.select(route(6.5), mismatched_robot, map, .1, 2., 1.);
+  EXPECT_TRUE(selected.poses.empty());
+  EXPECT_EQ(selector.currentId(), 0u);
+  EXPECT_EQ(selector.decision().reason, "frame_mismatch");
 }
 
 TEST_F(PathHysteresisTest, ChangedGoalFrameAndOrientationResetState)
@@ -190,7 +201,7 @@ TEST_F(PathHysteresisTest, SameRouteWithJitterAndResamplingKeepsIdAndOriginalTim
 
 TEST_F(PathHysteresisTest, NearbyOppositeSidesOfThinWallAreNotSameRoute)
 {
-  Path a, b;
+  Path a, b; a.header.frame_id = "map"; b.header.frame_id = "map";
   a.poses = {pose(1., 4.), pose(4.95, 3.9), pose(6., 4.)};
   b.poses = {pose(1., 4.), pose(4.95, 4.1), pose(6., 4.)};
   map.setCost(49, 40, 254);
@@ -222,8 +233,8 @@ TEST_F(PathHysteresisTest, CurrentMapCostIsRecomputedInsteadOfUsingCachedCost)
 
 TEST_F(PathHysteresisTest, ScoringDoesNotDependOnWaypointDensityOrResolution)
 {
-  Path sparse; sparse.poses = {pose(.5, .5), pose(4.5, .5)};
-  Path dense; for (int i = 0; i <= 40; ++i) {dense.poses.push_back(pose(.5+i*.1, .5));}
+  Path sparse; sparse.header.frame_id = "map"; sparse.poses = {pose(.5, .5), pose(4.5, .5)};
+  Path dense; dense.header.frame_id = "map"; for (int i = 0; i <= 40; ++i) {dense.poses.push_back(pose(.5+i*.1, .5));}
   const double expected = 4.*(2.+std::pow(26./252., 2));
   EXPECT_NEAR(selector.score(sparse, map, 2., 1.), expected, 1e-9);
   EXPECT_NEAR(selector.score(dense, map, 2., 1.), expected, 1e-9);
@@ -247,7 +258,7 @@ TEST_F(PathHysteresisTest, PruningDoesNotCutAcrossWallOrResetRouteId)
 TEST_F(PathHysteresisTest, RobotOffRouteInvalidatesOldSelection)
 {
   choose(route(6.5), 0.);
-  Path next; next.poses = {pose(1., 1.), pose(6.5, 1.5), pose(9., 4.)};
+  Path next; next.header.frame_id = "map"; next.poses = {pose(1., 1.), pose(6.5, 1.5), pose(9., 4.)};
   choose(next, .1, next.poses.front());
   EXPECT_FALSE(selector.decision().current_valid);
   EXPECT_EQ(selector.decision().reason, "current_invalid");

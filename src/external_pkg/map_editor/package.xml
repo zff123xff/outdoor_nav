@@ -8,7 +8,9 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend>
   <depend>nav_msgs</depend>
+  <depend>builtin_interfaces</depend>
   <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
   <depend>rcl_interfaces</depend>
   <depend>tf2_ros</depend>
   <exec_depend>robot_launch</exec_depend>

@@ -82,6 +82,9 @@ MID360 默认网络通常是另一网段，需按设备现有 IP 设置网口/�
 按项目内 `nx_deps` 加载环境，不依赖旧路径。不要同时 source 仿真的 Fast DDS 环境。
 新环境保留已显式设置的 ROS_DOMAIN_ID、RMW_IMPLEMENTATION、CYCLONEDDS_URI；
 若继承的 RMW 不是 Cyclone，环境脚本会报错，改用干净终端并确认实际通信设置。
+远程 ROS 客户端经第二网口连接时，设置 `GO2W_LAN_IFACE` 为该网口。
+狗网口必须排在 Cyclone DDS 的接口列表第一位，否则可能无法发现宇树话题。
+已显式继承的 `CYCLONEDDS_URI` 不会被覆盖，因此也要确认接口顺序。
 
 修改 YAML/JSON 后运行一次 `bash deploy/nx/install.sh build` 确保安装资源更新，再重启对应节点。
 不把传感器真值或虚假 TF 作为定位输入。真机仍采用原 input_bridge 的平面 TF，
@@ -155,7 +158,7 @@ MQTT 可通过主入口的 `mqtt:=true` 启用；首次使用前确认 broker、
 
 任务队列退出不等于已下发的导航目标被取消；先通过真实的取消/停车链路确认实际停止，
 再关闭任务、导航和传感器终端。狗自身急停机制独立保留。
-此部署不启用开机自启动，不会在安装后自动执行航点，也不会强制绕过碰撞或 ready 检查。
+默认部署不启用开机自启动。远端硬件需要开机启动时，可使用 [autostart/README.md](autostart/README.md) 中的 systemd 配置；它只启动硬件，不自动执行航点，也不绕过碰撞或 ready 检查。
 真机驱动目前 vx_max=1.5 m/s，导航期望速度以真机 YAML 为准；初次运动应先调整为现场允许的速度。
 
 官方参考：

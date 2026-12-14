@@ -16,6 +16,7 @@ from launch_ros.substitutions import FindPackageShare
 
 from robot_launch.bringup import nav2, real_common
 from robot_launch.bringup.source import ComponentSource
+from robot_launch.bringup.tf_extrinsics import read_mounts
 
 
 def _generate_grid_from_pcd(pcd, resolution):
@@ -83,6 +84,7 @@ def _compose(context):
                 'nav_cmd_vel_topic': 'cmd_vel_nav_raw', 'odom_topic': 'odom',
                 'use_static_map_odom': 'false', 'use_nav2_input_bridge': 'true',
                 'input_odom_topic': 'Odometry', 'input_odom_fallback_topic': '',
+                'publish_base_odometry': 'true',
                 'use_straight_planner': 'false', 'use_sim_time': LaunchConfiguration('use_sim_time'),
             }.items())]
     if grid_yaml:
@@ -102,7 +104,8 @@ def _compose(context):
                 FindPackageShare('lio_backend'), 'launch', 'slam.launch.py'])),
                 launch_arguments={'robot_namespace': ns, 'mode': 'localization',
                                   'map_path': pcd, 'map_frame': ns_map,
-                                  'odom_frame': ns_odom, 'body_frame': ns_base,
+                                  'odom_frame': ns_odom, 'imu_frame': ns + '/imu_link',
+                                  'params_file': LaunchConfiguration('params_file'),
                                   'use_sim_time': LaunchConfiguration('use_sim_time')}.items()),
             Node(package='robot_launch', executable='map_to_odom_tf_adapter',
                  name='map_to_odom_tf_adapter', namespace=ns, output='screen',
@@ -113,12 +116,16 @@ def _compose(context):
         ])
     else:
         config = PathJoinSubstitution([FindPackageShare('fast_lio'), 'config', 'mid360.yaml'])
+        mounts = read_mounts(LaunchConfiguration('params_file').perform(context), ns)
         actions.extend([
             Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio',
                  namespace=ns, output='screen', parameters=[config, {
                      'use_sim_time': sim_time,
-                     'common.odom_frame': ns_odom, 'common.body_frame': ns_base,
+                     'common.odom_frame': ns_odom, 'common.body_frame': ns + '/imu_link',
                      'common.lid_topic': 'livox/lidar', 'common.imu_topic': 'livox/imu',
+                     'mapping.extrinsic_est_en': False,
+                     'mapping.extrinsic_T': mounts['fastlio_extrinsic_T'],
+                     'mapping.extrinsic_R': mounts['fastlio_extrinsic_R'],
                      'pcd_save.pcd_save_en': False}]),
             Node(package='robot_launch', executable='cloud_to_scan', name='cloud_to_scan',
                  namespace=ns, output='screen',
@@ -152,6 +159,7 @@ def _compose(context):
                           'compute_path_action': 'compute_path_to_pose',
                           'controller_id': 'FollowPath',
                           'goal_checker_id': 'general_goal_checker',
+                          'require_localization_ready': source == 'pcd',
                           'use_sim_time': sim_time}]),
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
              name='net_lifecycle_manager', namespace=ns, output='screen',

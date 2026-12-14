@@ -1,8 +1,8 @@
 # FAST-LIO backend
 
 This ROS 2 node adapts the source project's `laser_slam_3d` backend algorithm
-to FAST-LIO's available topics. It pairs relative `Odometry` with
-`cloud_registered_body` by exact timestamp, selects keyframes by travel or
+to FAST-LIO's available topics. It pairs `odom -> imu_link` `Odometry` with
+`cloud_registered_body` (`imu_link`) by exact timestamp, selects keyframes by travel or
 rotation, proposes loop closures by keyframe separation and XY distance,
 validates them with NDT, and optimizes relative poses with a Ceres pose graph.
 The first vertex is fixed. Ceres replaces source G2O because the source only
@@ -30,22 +30,55 @@ through `slam.launch.py` in mapping mode. The service requires an observed
 unknown cells using ROS map-server trinary conventions. It reports the saved path
 and loop count. A map with zero loop edges is a keyframe map with no loop
 correction; it is still saved. Raw FAST-LIO odometry remains continuous.
-An existing `metadata.txt` must name the configured `map_frame`; external
-PCDs without metadata rely on the supplied `map_frame` and `initialpose`.
+Set `pcd_only:=true` to skip the grid requirement and write only
+`optimized_map.pcd` in the session directory; the map editor uses this option.
+An existing `metadata.txt` must identify the semantic `map` frame; a stored
+runtime namespace prefix is accepted. External PCDs without metadata rely on
+the supplied `map_frame` and `initialpose` and require deliberate validation.
+
+For a new map, the first paired FAST-LIO odometry/cloud sample is held until
+the static sensor transforms are available. The backend computes `T_map_odom`
+from the first `T_odom_base` so the initial `base_link` origin becomes the map
+origin, map Z remains aligned with odometry/gravity Z, and map X points along
+the initial base forward direction projected onto the horizontal plane:
+
+```text
+R_map_odom = Rz(-yaw_initial)
+t_map_odom = -R_map_odom * p_odom_base_initial
+```
+
+FAST-LIO's odometry and point clouds remain in their original odom/IMU
+convention. The first graph vertex and saved keyframe poses use the resulting
+map-frame IMU pose. New-map metadata records
+`map_convention gravity_aligned_base_origin_v1` and
+`coordinate_datum base_link_at_mapping_start`. Existing maps keep their stored
+coordinates; the loader never applies a compensating rotation or translation.
+FAST-LIO LiDAR profiles contain sensor/preprocessing settings only; their
+embedded `extrinsic_T/R` and estimation switches are removed. The active launch
+must obtain both transforms from the shared mount configuration, and direct
+startup without those generated parameters fails fast.
 
 ### Static PCD filtering
 
+See [the backend pipeline audit and measurement guide](../../../../../docs/lio_backend_resolution.md).
+Both launch files accept `backend_config:=/absolute/path/to/params.yaml`.
+The default is `config/backend.yaml`. The separate `config/backend_nx_test.yaml`
+is an experiment with timing enabled. The save service uses a snapshot of
+the selected keyframes and live grid. Later scans belong to the next save.
+
 The old PCD is the static prior. At save time, the optimized keyframe poses
-place each deskewed body scan in the map frame. For each ray, its endpoint is
-occupied evidence and sampled voxels before the endpoint are free evidence.
+place each stored IMU-frame scan in the map frame. All stored endpoints provide
+hit evidence. A separately sampled subset supplies free-space rays.
+Retained geometry is reprojected again into independent output bins.
 Evidence is counted once per keyframe per voxel. New voxels need at least
 `static_min_hit_frames` occupied keyframes (default 3) and twice as many hits
 as free observations. An old voxel is cleared from the **new version only**
 after `old_clear_min_free_frames` free keyframes (default 5), more than twice
 as many free as hit observations, and no repeatedly observed hit in adjacent
 voxels. The endpoint margin prevents a ray from clearing its own surface.
-`ray_max_length` defaults to 30 m. Set `sensor_origin_in_body` to the calibrated
-LiDAR origin expressed in the body cloud frame; its default is `[0,0,0]`.
+`ray_max_length` defaults to 30 m. The LiDAR ray origin comes from the shared
+`base_link -> livox_frame -> imu_link` static TF chain; the backend has no
+separate sensor-origin calibration.
 The saved `metadata.txt` records static, cleared, added, and excluded voxel
 counts. The registration target may contain provisional new scans, but the
 saved PCD contains only confirmed static voxels. This is a conservative
@@ -56,10 +89,12 @@ well-registered viewpoints and should be tuned on sensor data.
 
 Run with `mode:=localization map_path:=/path/to/optimized_map.pcd`.
 Publish `/<ns>/initialpose` in `map_frame` after the raw odometry stream is
-live. The node uses this as the NDT seed, refines each deskewed body scan
-against the loaded PCD, then publishes `/<ns>/localized_odom` (map-frame body
-pose) and `/<ns>/map_to_odom` (`TransformStamped` data topic). It publishes
-**no TF**; the navigation adapter must own the dynamic TF. The
+live. The initial pose keeps its `base_link` meaning. NDT uses the deskewed
+`imu_link` scan directly against the PCD in `map`; candidate search positions
+and correction limits remain defined at `base_link`. The backend publishes
+`/<ns>/map_to_odom` (`TransformStamped` data topic), and the navigation adapter
+is the only TF publisher for that edge. FAST-LIO publishes no TF, and this
+backend publishes no TF. The
 `localization_radius` parameter limits each NDT target to a cube around the
 predicted pose (default 20 m half-width). The `max_fitness`,
 `max_alignment_translation`, and `max_alignment_angle` parameters reject
@@ -67,10 +102,72 @@ poor or implausibly large NDT corrections. The `/<ns>/backend_status` topic repo
 `localized`, or `localization_rejected`. `/<ns>/reload_map` reloads the configured
 `map_path` and requires a fresh `initialpose`.
 
-The PCD and `initialpose` must refer to the same mapping coordinate system.
-Input `Odometry.child_frame_id` and cloud frame must match. Default input
-topics are relative to the robot namespace, and frame names still need the
-external robot-frame adapter. The node requires Ceres and PCL development packages.
+The PCD and `initialpose` must refer to the same map geometry and coordinate
+datum. Metadata distinguishes that geometry from runtime ROS frame names and
+the current device mount. A namespaced map label such as `robot_A/map` is
+checked semantically as `map`; point and keyframe frame labels such as
+`robot_A/imu_link` are checked as `imu_link`. This permits a robot in another
+namespace, with its own calibrated physical mounts, to use the same PCD without
+changing any stored point. A declared incompatible map convention is rejected.
+Input `Odometry` must be `odom -> imu_link`, and the cloud frame must be
+`imu_link`. Default input topics are relative to the robot namespace. The node
+requires Ceres and PCL development packages.
+
+### NDT search and correction limits
+
+`initial_pose_search_xy` and `initial_pose_search_yaw_deg` describe the
+initialpose search grid around the user's clicked `base_link` pose. Candidate
+translations are sampled independently in X and Y within those bounds, and
+candidate yaw is sampled within its bound. After refinement, the final accepted
+base pose is also checked against a radial XY distance and yaw bound from the
+clicked pose. This final guard prevents square-grid corners or NDT refinement
+from moving the accepted answer farther from the user's initialpose than the
+configured total range. `initial_pose_search_step` and
+`initial_pose_search_yaw_step_deg` set candidate spacing.
+
+`max_alignment_translation` and `max_alignment_angle` limit the NDT result
+relative to the candidate pose passed to NDT, measured at `base_link`. During
+normal localization that candidate is the current predicted base pose; after
+initialpose search it is the selected search result. `max_fitness` rejects a
+poor score. These existing parameters and NDT settings are unchanged by the
+frame and origin fixes.
+
+### Existing PCD migration
+
+The previous backend labeled FAST-LIO's `camera_init -> body` odometry and
+`cloud_registered_body` data with those legacy names. FAST-LIO's body cloud is
+the IMU-origin cloud produced after applying that device's LiDAR-to-IMU
+extrinsic. A mapper and localizer may use different physical mount transforms:
+each device must use its own accurate calibration, and its output must still be
+expressed in `imu_link`; the saved map points are already in `map` and do not
+need to be moved when changing devices. For a legacy map, first verify that its
+saved points were correctly transformed into the claimed map frame. Keep the
+PCD bytes unchanged; update or add metadata only after checking those facts:
+
+The loader checks frame semantics while binding each run to its configured
+runtime names. The synthetic integration test writes a map in one namespace,
+then loads that same PCD in another namespace with a distinct sensor mount and
+checks that the stored point geometry remains unchanged. This does not make
+maps with different gravity alignment, datum, or undocumented legacy
+corrections compatible.
+
+```text
+frame map
+runtime_map_frame <ns>/map
+point_cloud_frame imu_link
+runtime_imu_frame <ns>/imu_link
+keyframe_pose_frame imu_link
+map_convention gravity_aligned_base_origin_v1
+coordinate_datum base_link_at_mapping_start
+```
+
+If a map used another physical sensor frame, a different gravity convention,
+or a ground-tilt correction, do not relabel it. Recover the documented source
+and target frame transform, apply that one transform to a **copy** of the PCD
+and its occupancy map, then validate alignment against fixed landmarks. If the
+old transform or convention is unknown, rebuild the map. The loader never
+rotates or translates an old PCD; maps missing metadata produce a warning and
+are loaded unchanged for deliberate manual validation.
 
 The backend-only entry point is `ros2 launch lio_backend backend.launch.py`.
 `ros2 launch lio_backend slam.launch.py robot_namespace:=robot_1
@@ -78,7 +175,10 @@ mode:=mapping output_dir:=/maps/sessions` starts FAST-LIO and the backend
 together, consuming an already-running namespaced MID360 driver. For an old
 map, also pass `map_path:=/maps/site/optimized_map.pcd` and publish
 `/robot_1/initialpose`. For localization, use `mode:=localization` and
-`map_path`. This launch starts no robot motion and publishes no TF.
+`map_path`. This launch starts no robot motion and publishes no TF; it expects
+the selected system composition to provide `odom -> base_link` and the two
+physical sensor mounts exactly once. Use the system `lidar_mapping` launch for
+the complete TF tree.
 The system `lidar_mapping` launch now composes FAST-LIO, the backend,
 `nav2_input_bridge` (`Odometry` to `odom -> base_link` TF), a map correction
 TF adapter, Nav2 FollowPath, and the co-search AreaSearch action. Co-search
@@ -87,18 +187,30 @@ engine. The `network_nav`
 road planner and executor remain gated. Hardware sensor-frame alignment still
 needs validation before motion is requested.
 
+FAST-LIO initializes its world orientation by applying the minimum rotation
+that sends measured gravity to world -Z. Gravity does not observe absolute yaw;
+the initial horizontal heading is therefore a local convention, not a preserved
+external heading. In a new mapping session with no prior PCD, `map == odom` and
+the origin is the initial IMU position; `base_link` is offset by the configured
+static mount. The public child frame is the physical IMU frame (`imu_link`).
+`mapping.extrinsic_T/R` are generated as `T_imu_livox`, the inverse of
+configured static `T_livox_imu`; online extrinsic estimation is disabled in the
+MID360 system launches.
+
 The isolated synthetic ROS integration check is in
-`tests/check_lio_backend_runtime.py`. It loads an old PCD, accepts an
-`initialpose`, localizes repeated deskewed scans, and verifies that a removed
+`tests/check_lio_backend_runtime.py`. It maps with one mount, loads the saved
+PCD with a second mount whose translation and rotation differ, accepts an
+`initialpose`, localizes repeated IMU-frame scans, and verifies that a removed
 old obstacle disappears, a stable new feature remains, and a one-frame
 obstacle is excluded from the new PCD.
 
 ## Live 2D grid for map_editor
 
 `slam.launch.py` also starts `slam_occupancy_grid_node`. It subscribes to
-FAST-LIO `cloud_registered` and `Odometry`, ray traces visible scan returns,
-and publishes `slam/occupancy_grid` plus `slam/map_pose` in the robot namespace.
-For a supplied old map it waits for `map_to_odom` before adding any cells. The
+FAST-LIO `cloud_registered_body` and queries TF2 from the actual cloud frame at
+the message timestamp before ray tracing visible scan returns. It publishes
+`slam/occupancy_grid` plus `slam/map_pose` in the robot namespace. For a
+supplied old map it waits for a usable `map -> odom` transform before adding any cells. The
 grid is a live 2D projection for visualization and route editing; map editor
 does not consume or display the PCD directly. Its defaults are configurable
 with `resolution`, `width`, `height`, `origin_x`, `origin_y`, `z_min`, and
@@ -110,3 +222,15 @@ so loop closure can leave an offset relative to `optimized_map.pcd`. Areas of
 an old PCD that were not scanned in this run remain unknown in the grid. The
 grid extent is fixed by launch arguments; configure it to cover the expected
 exploration area before mapping.
+
+## Standalone PCD height viewer
+
+Run `bash view_pcd.sh /path/to/map.pcd`, or pass a map directory containing
+`optimized_map.pcd`. The viewer is a local Python GUI and does not start ROS or
+RViz. Drag the lower and upper Z sliders to filter the PCD in its coordinate
+frame; drag the left mouse button on the point cloud to rotate it. The toolbar
+also provides pan and zoom. Use **另存裁切後的 PCD** to export the selected
+height range while retaining the source fields. Optional `--z-min` and
+`--z-max` arguments set the initial range. The viewer reads ASCII, binary, and
+binary-compressed PCD files. It needs `python3-numpy`, `python3-matplotlib`, and
+`python3-pyqt5` (`sudo apt install python3-numpy python3-matplotlib python3-pyqt5`).

@@ -42,6 +42,7 @@
 #include <QFontMetrics>
 #include <QPainterPath>
 #include <QPen>
+#include <QRegularExpression>
 #include <QRectF>
 #include <QCursor>
 #include <QTransform>
@@ -54,9 +55,188 @@
 #include <QStackedWidget>
 
 #include <QtGlobal>
+#include <QtEndian>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <functional>
+#include <limits>
+#include <vector>
+
+namespace {
+
+struct PcdField {
+    QString name;
+    int size = 0;
+    char type = 'F';
+    int count = 1;
+    int offset = 0;
+};
+
+struct PcdHeader {
+    QVector<PcdField> fields;
+    qint64 points = 0;
+    qint64 dataOffset = 0;
+    int pointStep = 0;
+    QString dataType;
+};
+
+bool parsePcdHeader(QFile &file, PcdHeader &header, QString *error)
+{
+    QStringList names;
+    QVector<int> sizes;
+    QVector<QChar> types;
+    QVector<int> counts;
+    qint64 points = 0;
+    while (!file.atEnd()) {
+        const QString line = QString::fromLatin1(file.readLine()).trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        const QStringList parts = line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        if (parts.isEmpty())
+            continue;
+        const QString key = parts[0].toUpper();
+        if (key == QLatin1String("FIELDS") || key == QLatin1String("FIELD")) {
+            names = parts.mid(1);
+        } else if (key == QLatin1String("SIZE")) {
+            for (int i = 1; i < parts.size(); ++i) sizes.append(parts[i].toInt());
+        } else if (key == QLatin1String("TYPE")) {
+            for (int i = 1; i < parts.size(); ++i) types.append(parts[i].isEmpty() ? QChar('F') : parts[i][0]);
+        } else if (key == QLatin1String("COUNT")) {
+            for (int i = 1; i < parts.size(); ++i) counts.append(parts[i].toInt());
+        } else if (key == QLatin1String("POINTS") && parts.size() > 1) {
+            points = parts[1].toLongLong();
+        } else if (key == QLatin1String("WIDTH") && points == 0 && parts.size() > 1) {
+            points = parts[1].toLongLong();
+        } else if (key == QLatin1String("DATA") && parts.size() > 1) {
+            header.dataType = parts[1].toLower();
+            header.dataOffset = file.pos();
+            break;
+        }
+    }
+
+    if (header.dataType.isEmpty() || names.isEmpty() || points <= 0) {
+        if (error) *error = QObject::tr("PCD 文件头缺少 FIELDS、POINTS 或 DATA");
+        return false;
+    }
+    if (sizes.size() != names.size() || types.size() != names.size()) {
+        if (error) *error = QObject::tr("PCD 字段 SIZE/TYPE 与 FIELDS 数量不一致");
+        return false;
+    }
+    if (counts.isEmpty()) counts.fill(1, names.size());
+    if (counts.size() != names.size()) {
+        if (error) *error = QObject::tr("PCD 字段 COUNT 与 FIELDS 数量不一致");
+        return false;
+    }
+
+    header.points = points;
+    int offset = 0;
+    for (int i = 0; i < names.size(); ++i) {
+        if (sizes[i] <= 0 || counts[i] <= 0 || (types[i] != QLatin1Char('F') &&
+            types[i] != QLatin1Char('I') && types[i] != QLatin1Char('U'))) {
+            if (error) *error = QObject::tr("PCD 字段类型无效：%1").arg(names[i]);
+            return false;
+        }
+        PcdField field;
+        field.name = names[i].toLower();
+        field.size = sizes[i];
+        field.type = types[i].toLatin1();
+        field.count = counts[i];
+        field.offset = offset;
+        header.fields.append(field);
+        offset += field.size * field.count;
+    }
+    header.pointStep = offset;
+    if (header.points > 100000000) {
+        if (error) *error = QObject::tr("PCD 点数过大，拒绝加载");
+        return false;
+    }
+    return true;
+}
+
+double pcdScalar(const uchar *p, int size, char type)
+{
+    if (type == 'F' && size == 4) {
+        quint32 bits;
+        std::memcpy(&bits, p, sizeof(bits));
+        bits = qFromLittleEndian(bits);
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+    if (type == 'F' && size == 8) {
+        quint64 bits;
+        std::memcpy(&bits, p, sizeof(bits));
+        bits = qFromLittleEndian(bits);
+        double value;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+    if (type == 'I') {
+        if (size == 1) return static_cast<qint8>(*p);
+        if (size == 2) return qFromLittleEndian<qint16>(p);
+        if (size == 4) return qFromLittleEndian<qint32>(p);
+        if (size == 8) return static_cast<double>(qFromLittleEndian<qint64>(p));
+    }
+    if (type == 'U') {
+        if (size == 1) return *p;
+        if (size == 2) return qFromLittleEndian<quint16>(p);
+        if (size == 4) return qFromLittleEndian<quint32>(p);
+        if (size == 8) return static_cast<double>(qFromLittleEndian<quint64>(p));
+    }
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
+bool decompressLzf(const uchar *input, size_t inputSize, uchar *output, size_t outputSize)
+{
+    const uchar *in = input;
+    const uchar *inEnd = input + inputSize;
+    uchar *out = output;
+    uchar *outEnd = output + outputSize;
+    while (in < inEnd) {
+        const unsigned int control = *in++;
+        if (control < 32) {
+            const size_t length = control + 1;
+            if (static_cast<size_t>(inEnd - in) < length || static_cast<size_t>(outEnd - out) < length)
+                return false;
+            std::memcpy(out, in, length);
+            in += length;
+            out += length;
+        } else {
+            size_t length = control >> 5;
+            size_t offset = (control & 0x1f) << 8;
+            if (length == 7) {
+                if (in >= inEnd) return false;
+                length += *in++;
+            }
+            if (in >= inEnd) return false;
+            offset += *in++;
+            length += 2;
+            if (offset + 1 > static_cast<size_t>(out - output) ||
+                static_cast<size_t>(outEnd - out) < length)
+                return false;
+            uchar *reference = out - offset - 1;
+            while (length--) *out++ = *reference++;
+        }
+    }
+    return out == outEnd;
+}
+
+QTransform mapImageTransform(double originX, double originY, double yaw,
+                             double worldWidth, double worldHeight,
+                             int imageWidth, int imageHeight, double scale)
+{
+    const double sx = worldWidth * scale / imageWidth;
+    const double sy = worldHeight * scale / imageHeight;
+    const double c = std::cos(yaw);
+    const double s = std::sin(yaw);
+    return QTransform(sx * c, sx * s, sy * s, -sy * c,
+                      scale * (originX - s * worldHeight),
+                      scale * (originY + c * worldHeight));
+}
+
+} // namespace
 
 
 MapEditorView::MapEditorView(QWidget *parent)
@@ -101,6 +281,8 @@ void MapEditorView::zoomReset()
 {
     resetTransform();
     scale(1.0, -1.0);
+    liveMapAutoFitDone_ = false;
+    fitLiveMap();
     updateCursorHud(viewport()->mapFromGlobal(QCursor::pos()));
 }
 
@@ -115,6 +297,14 @@ void MapEditorView::setTool(Tool t)
         rasterPreviewItem_ = nullptr;
     }
     clearRasterCursorCircle();
+    if (navigationGoalDragging_) {
+        navigationGoalDragging_ = false;
+        if (navigationGoalArrow_) {
+            scene()->removeItem(navigationGoalArrow_);
+            delete navigationGoalArrow_;
+            navigationGoalArrow_ = nullptr;
+        }
+    }
     if (rasterDraftItem_) {
         scene()->removeItem(rasterDraftItem_);
         delete rasterDraftItem_;
@@ -141,6 +331,8 @@ QPointF MapEditorView::worldToScene(const QPointF &w) const
 void MapEditorView::newProject()
 {
     pgm_.reset();
+    pcdImage_ = QImage();
+    hasNavigationGoalMarker_ = false;
     yaml_ = RosMapYaml{};
     mask_.clear();
     undoStackRaster_.clear();
@@ -149,6 +341,269 @@ void MapEditorView::newProject()
     touchedPgm_.clear();
     touchedMask_.clear();
     rebuildScene();
+}
+
+bool MapEditorView::loadPcdMap(const QString &pcdPath, QString *error)
+{
+    QFile file(pcdPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) *error = file.errorString();
+        return false;
+    }
+    PcdHeader header;
+    if (!parsePcdHeader(file, header, error))
+        return false;
+
+    int xField = -1;
+    int yField = -1;
+    int xAscii = -1;
+    int yAscii = -1;
+    for (int i = 0; i < header.fields.size(); ++i) {
+        if (header.fields[i].name == QLatin1String("x")) { xField = i; xAscii = i; }
+        if (header.fields[i].name == QLatin1String("y")) { yField = i; yAscii = i; }
+    }
+    if (xField < 0 || yField < 0 || header.fields[xField].count < 1 || header.fields[yField].count < 1) {
+        if (error) *error = tr("PCD 必须包含标量 x 和 y 字段");
+        return false;
+    }
+
+    QByteArray compressedPayload;
+    QByteArray uncompressed;
+    QVector<qint64> soaOffsets(header.fields.size(), 0);
+    const uchar *binaryData = nullptr;
+    uchar *mappedData = nullptr;
+    qint64 expectedBinaryBytes = header.points * static_cast<qint64>(header.pointStep);
+    if (expectedBinaryBytes <= 0 || expectedBinaryBytes > 512LL * 1024 * 1024) {
+        if (error) *error = tr("PCD 二进制数据超过 512 MiB 安全上限");
+        return false;
+    }
+    if (header.dataType == QLatin1String("binary")) {
+        if (file.size() - header.dataOffset < expectedBinaryBytes) {
+            if (error) *error = tr("PCD 二进制点数据不完整");
+            return false;
+        }
+        mappedData = file.map(header.dataOffset, expectedBinaryBytes);
+        if (!mappedData) {
+            if (error) *error = tr("无法映射 PCD 二进制点数据");
+            return false;
+        }
+        binaryData = mappedData;
+    } else if (header.dataType == QLatin1String("binary_compressed")) {
+        QByteArray sizes = file.read(8);
+        if (sizes.size() != 8) {
+            if (error) *error = tr("PCD 压缩数据长度头不完整");
+            return false;
+        }
+        const quint32 compressedSize = qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(sizes.constData()));
+        const quint32 uncompressedSize = qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(sizes.constData() + 4));
+        if (uncompressedSize != static_cast<quint64>(expectedBinaryBytes) ||
+            compressedSize > static_cast<quint32>(file.size() - file.pos())) {
+            if (error) *error = tr("PCD 压缩数据尺寸与点数不匹配");
+            return false;
+        }
+        compressedPayload = file.read(compressedSize);
+        uncompressed.resize(static_cast<int>(uncompressedSize));
+        if (compressedPayload.size() != static_cast<int>(compressedSize) ||
+            !decompressLzf(reinterpret_cast<const uchar *>(compressedPayload.constData()),
+                           static_cast<size_t>(compressedPayload.size()),
+                           reinterpret_cast<uchar *>(uncompressed.data()),
+                           static_cast<size_t>(uncompressed.size()))) {
+            if (error) *error = tr("PCD LZF 压缩数据解码失败");
+            return false;
+        }
+        qint64 offset = 0;
+        for (int i = 0; i < header.fields.size(); ++i) {
+            soaOffsets[i] = offset;
+            offset += static_cast<qint64>(header.fields[i].size) * header.fields[i].count * header.points;
+        }
+        binaryData = reinterpret_cast<const uchar *>(uncompressed.constData());
+    } else if (header.dataType != QLatin1String("ascii")) {
+        if (error) *error = tr("不支持的 PCD DATA 格式：%1").arg(header.dataType);
+        return false;
+    }
+
+    auto scanCoordinates = [&](const std::function<bool(double, double)> &visitor) -> bool {
+        if (header.dataType == QLatin1String("ascii")) {
+            if (!file.seek(header.dataOffset)) return false;
+            qint64 readPoints = 0;
+            while (!file.atEnd() && readPoints < header.points) {
+                const QByteArray line = file.readLine();
+                const QStringList values = QString::fromLatin1(line).trimmed().split(
+                    QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+                if (values.isEmpty()) continue;
+                if (values.size() <= std::max(xAscii, yAscii)) return false;
+                bool xOk = false, yOk = false;
+                const double x = values[xAscii].toDouble(&xOk);
+                const double y = values[yAscii].toDouble(&yOk);
+                if (!xOk || !yOk || !std::isfinite(x) || !std::isfinite(y)) return false;
+                if (!visitor(x, y)) return false;
+                ++readPoints;
+            }
+            return readPoints == header.points;
+        }
+        for (qint64 i = 0; i < header.points; ++i) {
+            const uchar *xPtr;
+            const uchar *yPtr;
+            if (header.dataType == QLatin1String("binary")) {
+                const uchar *point = binaryData + i * header.pointStep;
+                xPtr = point + header.fields[xField].offset;
+                yPtr = point + header.fields[yField].offset;
+            } else {
+                xPtr = binaryData + soaOffsets[xField] + i * header.fields[xField].size * header.fields[xField].count;
+                yPtr = binaryData + soaOffsets[yField] + i * header.fields[yField].size * header.fields[yField].count;
+            }
+            const double x = pcdScalar(xPtr, header.fields[xField].size, header.fields[xField].type);
+            const double y = pcdScalar(yPtr, header.fields[yField].size, header.fields[yField].type);
+            if (!std::isfinite(x) || !std::isfinite(y) || !visitor(x, y)) return false;
+        }
+        return true;
+    };
+
+    double minX = std::numeric_limits<double>::infinity();
+    double maxX = -std::numeric_limits<double>::infinity();
+    double minY = std::numeric_limits<double>::infinity();
+    double maxY = -std::numeric_limits<double>::infinity();
+    if (!scanCoordinates([&](double x, double y) {
+            minX = std::min(minX, x); maxX = std::max(maxX, x);
+            minY = std::min(minY, y); maxY = std::max(maxY, y);
+            return true;
+        }) || !std::isfinite(minX) || !std::isfinite(maxY)) {
+        if (mappedData) file.unmap(mappedData);
+        if (error) *error = tr("PCD 坐标数据无效或点数与文件内容不一致");
+        return false;
+    }
+
+    const double extentX = std::max(0.05, maxX - minX);
+    const double extentY = std::max(0.05, maxY - minY);
+    const double areaResolution = std::sqrt((extentX * extentY) / (16.0 * 1024.0 * 1024.0));
+    const double resolution = std::max({0.05, extentX / 8192.0, extentY / 8192.0, areaResolution});
+    const int imageWidth = std::max(1, static_cast<int>(std::ceil(extentX / resolution)) + 1);
+    const int imageHeight = std::max(1, static_cast<int>(std::ceil(extentY / resolution)) + 1);
+    QImage preview(imageWidth, imageHeight, QImage::Format_ARGB32);
+    if (preview.isNull()) {
+        if (mappedData) file.unmap(mappedData);
+        if (error) *error = tr("无法为 PCD 地图分配预览图像");
+        return false;
+    }
+    preview.fill(Qt::transparent);
+    const double topY = maxY + resolution * 1e-6;
+    const QRgb pointColor = qRgba(45, 125, 190, 215);
+    const bool rendered = scanCoordinates([&](double x, double y) {
+        const int col = qBound(0, static_cast<int>((x - minX) / resolution), imageWidth - 1);
+        const int row = qBound(0, static_cast<int>((topY - y) / resolution), imageHeight - 1);
+        auto *pixels = reinterpret_cast<QRgb *>(preview.scanLine(row));
+        pixels[col] = pointColor;
+        if (col + 1 < imageWidth) pixels[col + 1] = pointColor;
+        if (row + 1 < imageHeight)
+            reinterpret_cast<QRgb *>(preview.scanLine(row + 1))[col] = pointColor;
+        return true;
+    });
+    if (mappedData) file.unmap(mappedData);
+    if (!rendered) {
+        if (error) *error = tr("PCD 点数据读取不完整");
+        return false;
+    }
+
+    clearNavigationGoalMarker();
+    pgm_.reset();
+    yaml_ = RosMapYaml{};
+    mask_.clear();
+    mapCache_ = QPixmap();
+    maskCache_ = QPixmap();
+    undoStackRaster_.clear();
+    redoStackRaster_.clear();
+    pcdImage_ = std::move(preview);
+    pcdResolution_ = resolution;
+    pcdMinX_ = minX;
+    pcdMaxY_ = topY;
+    rebuildScene();
+    emit operationLogged(tr("已加载 PCD 俯视预览：%1 点，显示分辨率 %2 m/像素；按 map 坐标直接显示")
+        .arg(header.points).arg(resolution, 0, 'f', 3));
+    return true;
+}
+
+void MapEditorView::setShowPcd(bool on)
+{
+    showPcd_ = on;
+    rebuildPcdItem();
+}
+
+void MapEditorView::setNavigationGoalMarker(double x, double y, double yawRadians)
+{
+    hasNavigationGoalMarker_ = true;
+    navigationGoalX_ = x;
+    navigationGoalY_ = y;
+    navigationGoalYaw_ = yawRadians;
+    updateNavigationGoalVisual();
+}
+
+void MapEditorView::clearNavigationGoalMarker()
+{
+    hasNavigationGoalMarker_ = false;
+    navigationGoalDragging_ = false;
+    if (navigationGoalArrow_) {
+        scene()->removeItem(navigationGoalArrow_);
+        delete navigationGoalArrow_;
+        navigationGoalArrow_ = nullptr;
+    }
+}
+
+bool MapEditorView::isStaticGridCellFree(double x, double y, QString *reason) const
+{
+    if (!pgm_) {
+        if (reason) *reason = tr("未加载二维静态栅格地图");
+        return false;
+    }
+    const int index = worldToPixelIdx(QPointF(x, y));
+    if (index < 0) {
+        if (reason) *reason = tr("目标超出二维静态栅格地图范围");
+        return false;
+    }
+    if (mask_.size() == pgm_->pixelCount() && static_cast<quint8>(mask_[index]) <= 20) {
+        if (reason) *reason = tr("目标位于禁行遮罩内");
+        return false;
+    }
+    const double gray = static_cast<double>(pgm_->pixels[static_cast<size_t>(index)]) /
+                        std::max(1, pgm_->maxval);
+    const double occupancy = yaml_.negate ? gray : 1.0 - gray;
+    const double freeThreshold = yaml_.freeThresh;
+    const double occupiedThreshold = yaml_.occupiedThresh;
+    if (occupancy >= occupiedThreshold) {
+        if (reason) *reason = tr("目标位于静态地图占据格内");
+        return false;
+    }
+    if (occupancy >= freeThreshold) {
+        if (reason) *reason = tr("目标位于静态地图未知格内");
+        return false;
+    }
+    return true;
+}
+
+bool MapEditorView::isLiveGridCellFree(double x, double y, QString *reason) const
+{
+    if (liveMapImage_.isNull() || liveMapResolution_ <= 0.0) {
+        if (reason) *reason = tr("没有可用的实时 OccupancyGrid");
+        return false;
+    }
+    const double dx = x - liveMapOriginX_;
+    const double dy = y - liveMapOriginY_;
+    const double c = std::cos(liveMapOriginYaw_);
+    const double s = std::sin(liveMapOriginYaw_);
+    const double u = c * dx + s * dy;
+    const double v = -s * dx + c * dy;
+    const int col = static_cast<int>(std::floor(u / liveMapResolution_));
+    const int rowFromBottom = static_cast<int>(std::floor(v / liveMapResolution_));
+    const int row = liveMapImage_.height() - 1 - rowFromBottom;
+    if (col < 0 || col >= liveMapImage_.width() || row < 0 || row >= liveMapImage_.height()) {
+        if (reason) *reason = tr("目标超出实时 OccupancyGrid 范围");
+        return false;
+    }
+    if (qGray(liveMapImage_.pixel(col, row)) != 255) {
+        if (reason) *reason = qGray(liveMapImage_.pixel(col, row)) == 150
+            ? tr("目标位于实时栅格未知格内") : tr("目标不在实时栅格确认的自由格内");
+        return false;
+    }
+    return true;
 }
 
 void MapEditorView::rebuildScene()
@@ -163,9 +618,12 @@ void MapEditorView::rebuildScene()
     liveRobotHeading_ = nullptr;
     liveOriginX_ = nullptr;
     liveOriginY_ = nullptr;
+    pcdPixmapItem_ = nullptr;
+    navigationGoalArrow_ = nullptr;
     rasterPreviewItem_ = nullptr;
     measureClearTimer_.stop();
     measureDragging_ = false;
+    navigationGoalDragging_ = false;
     measureLine_ = nullptr;
     measureText_ = nullptr;
     initialPoseArrow_ = nullptr;
@@ -180,15 +638,38 @@ void MapEditorView::rebuildScene()
     rebuildRasterItem();
 
     rebuildLiveOverlay();
+    rebuildPcdItem();
+    updateNavigationGoalVisual();
 }
 
-void MapEditorView::setLiveOccupancyMap(const QImage &image, double resolution, double originX, double originY)
+void MapEditorView::setLiveOccupancyMap(const QImage &image, double resolution, double originX,
+                                        double originY, double originYaw)
 {
     liveMapImage_ = image;
     liveMapResolution_ = resolution;
     liveMapOriginX_ = originX;
     liveMapOriginY_ = originY;
+    liveMapOriginYaw_ = originYaw;
     rebuildLiveOverlay();
+    if (!liveMapAutoFitDone_)
+        QTimer::singleShot(0, this, &MapEditorView::fitLiveMap);
+}
+
+void MapEditorView::fitLiveMap()
+{
+    if (liveMapAutoFitDone_ || liveMapImage_.isNull() || liveMapResolution_ <= 0.0)
+        return;
+
+    const double worldWidth = liveMapImage_.width() * liveMapResolution_;
+    const double worldHeight = liveMapImage_.height() * liveMapResolution_;
+    const QTransform transform = mapImageTransform(
+        liveMapOriginX_, liveMapOriginY_, liveMapOriginYaw_, worldWidth, worldHeight,
+        liveMapImage_.width(), liveMapImage_.height(), kScale);
+    const QRectF mapBounds = transform.mapRect(
+        QRectF(0.0, 0.0, liveMapImage_.width(), liveMapImage_.height()));
+    const double margin = std::max(kScale, std::max(worldWidth, worldHeight) * kScale * 0.05);
+    fitInView(mapBounds.adjusted(-margin, -margin, margin, margin), Qt::KeepAspectRatio);
+    liveMapAutoFitDone_ = true;
 }
 
 void MapEditorView::setLiveRobotPose(double x, double y, double yaw)
@@ -210,6 +691,59 @@ void MapEditorView::setInitialPoseMarker(double x, double y, double yawRadians)
     constexpr double length = 0.8 * kScale;
     updateInitialPoseVisual(anchor, anchor + QPointF(length * std::cos(yawRadians),
                                                      length * std::sin(yawRadians)));
+}
+
+void MapEditorView::updateNavigationGoalVisual()
+{
+    if (!navigationGoalDragging_ && !hasNavigationGoalMarker_)
+        return;
+    if (!navigationGoalArrow_) {
+        navigationGoalArrow_ = new QGraphicsPathItem;
+        QPen pen(QColor(245, 95, 30), 3);
+        pen.setCosmetic(true);
+        navigationGoalArrow_->setPen(pen);
+        navigationGoalArrow_->setBrush(QColor(245, 95, 30, 45));
+        navigationGoalArrow_->setZValue(37);
+        navigationGoalArrow_->setAcceptedMouseButtons(Qt::NoButton);
+        scene()->addItem(navigationGoalArrow_);
+    }
+    const QPointF start = navigationGoalDragging_
+        ? navigationGoalAnchorScene_ : worldToScene(QPointF(navigationGoalX_, navigationGoalY_));
+    const QPointF end = navigationGoalDragging_
+        ? navigationGoalPreviewEndScene_
+        : start + QPointF(0.85 * kScale * std::cos(navigationGoalYaw_),
+                          0.85 * kScale * std::sin(navigationGoalYaw_));
+    const QPointF delta = end - start;
+    const double length = std::hypot(delta.x(), delta.y());
+    QPainterPath path;
+    path.addEllipse(start, 0.17 * kScale, 0.17 * kScale);
+    if (length > 1.0) {
+        const QPointF forward = delta / length;
+        const QPointF side(-forward.y(), forward.x());
+        path.moveTo(start);
+        path.lineTo(end);
+        path.moveTo(end - forward * 0.25 * kScale + side * 0.14 * kScale);
+        path.lineTo(end);
+        path.lineTo(end - forward * 0.25 * kScale - side * 0.14 * kScale);
+    }
+    navigationGoalArrow_->setPath(path);
+}
+
+void MapEditorView::rebuildPcdItem()
+{
+    if (pcdPixmapItem_) {
+        scene()->removeItem(pcdPixmapItem_);
+        delete pcdPixmapItem_;
+        pcdPixmapItem_ = nullptr;
+    }
+    if (!showPcd_ || pcdImage_.isNull())
+        return;
+    pcdPixmapItem_ = scene()->addPixmap(QPixmap::fromImage(pcdImage_));
+    pcdPixmapItem_->setPos(worldToScene(QPointF(pcdMinX_, pcdMaxY_)));
+    pcdPixmapItem_->setTransform(QTransform::fromScale(pcdResolution_ * kScale,
+                                                       -pcdResolution_ * kScale));
+    pcdPixmapItem_->setZValue(-8);
+    pcdPixmapItem_->setAcceptedMouseButtons(Qt::NoButton);
 }
 
 void MapEditorView::updateInitialPoseVisual(const QPointF &sceneA, const QPointF &sceneB)
@@ -248,8 +782,9 @@ void MapEditorView::rebuildLiveOverlay()
 
     if (!liveMapImage_.isNull() && liveMapResolution_ > 0.0) {
         liveMapItem_ = scene()->addPixmap(QPixmap::fromImage(liveMapImage_));
-        liveMapItem_->setPos(worldToScene(QPointF(liveMapOriginX_, liveMapOriginY_ + liveMapImage_.height() * liveMapResolution_)));
-        liveMapItem_->setTransform(QTransform::fromScale(liveMapResolution_ * kScale, -liveMapResolution_ * kScale));
+        liveMapItem_->setTransform(mapImageTransform(liveMapOriginX_, liveMapOriginY_, liveMapOriginYaw_,
+            liveMapImage_.width() * liveMapResolution_, liveMapImage_.height() * liveMapResolution_,
+            liveMapImage_.width(), liveMapImage_.height(), kScale));
         liveMapItem_->setZValue(-4);
         liveMapItem_->setAcceptedMouseButtons(Qt::NoButton);
         const QPointF origin = worldToScene(QPointF(liveMapOriginX_, liveMapOriginY_));
@@ -265,21 +800,27 @@ void MapEditorView::rebuildLiveOverlay()
 
 void MapEditorView::rebuildLiveRobotOverlay()
 {
-    if (liveRobotItem_) { scene()->removeItem(liveRobotItem_); delete liveRobotItem_; liveRobotItem_ = nullptr; }
-    if (liveRobotHeading_) { scene()->removeItem(liveRobotHeading_); delete liveRobotHeading_; liveRobotHeading_ = nullptr; }
-    if (liveRobotPoseValid_) {
-        const QPointF p = worldToScene(QPointF(liveRobotX_, liveRobotY_));
-        const double radius = 0.22 * kScale;
-        QPen robotPen(QColor(220, 30, 30), 2); robotPen.setCosmetic(true);
+    if (!liveRobotPoseValid_)
+        return;
+
+    const QPointF p = worldToScene(QPointF(liveRobotX_, liveRobotY_));
+    const double radius = 0.22 * kScale;
+    const double length = 0.55 * kScale;
+    if (!liveRobotItem_ || !liveRobotHeading_) {
+        QPen robotPen(QColor(220, 30, 30), 2);
+        robotPen.setCosmetic(true);
         liveRobotItem_ = scene()->addEllipse(-radius, -radius, 2 * radius, 2 * radius,
                                              robotPen, QBrush(QColor(255, 70, 70, 180)));
-        liveRobotItem_->setPos(p); liveRobotItem_->setZValue(25);
+        liveRobotItem_->setZValue(25);
         liveRobotItem_->setAcceptedMouseButtons(Qt::NoButton);
-        const double length = 0.55 * kScale;
-        liveRobotHeading_ = scene()->addLine(0, 0, length * std::cos(liveRobotYaw_), length * std::sin(liveRobotYaw_), robotPen);
-        liveRobotHeading_->setPos(p); liveRobotHeading_->setZValue(26);
+        liveRobotHeading_ = scene()->addLine(0, 0, 0, 0, robotPen);
+        liveRobotHeading_->setZValue(26);
         liveRobotHeading_->setAcceptedMouseButtons(Qt::NoButton);
     }
+    liveRobotItem_->setPos(p);
+    liveRobotHeading_->setLine(0, 0, length * std::cos(liveRobotYaw_),
+                               length * std::sin(liveRobotYaw_));
+    liveRobotHeading_->setPos(p);
 }
 
 void MapEditorView::updateCursorHud(const QPoint &viewportPos)
@@ -330,6 +871,12 @@ void MapEditorView::updateSpacePanCursor()
 
 void MapEditorView::keyPressEvent(QKeyEvent *event)
 {
+    if (event->key() == Qt::Key_Escape && tool_ == Tool::NavigationGoal) {
+        setTool(Tool::Select);
+        emit navigationGoalSelectionCanceled();
+        event->accept();
+        return;
+    }
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         spaceDown_ = true;
         updateSpacePanCursor();
@@ -440,14 +987,33 @@ void MapEditorView::mousePressEvent(QMouseEvent *event)
     const QPointF sp = mapToScene(event->pos());
 
     if (tool_ == Tool::InitialPose && event->button() == Qt::LeftButton) {
-        if (!pgm_ && liveMapImage_.isNull()) {
-            emit operationLogged(tr("请先导入地图或等待实时栅格地图"));
+        if (!hasMapData()) {
+            emit operationLogged(tr("请先导入 PCD/栅格地图或等待实时栅格地图"));
             event->accept();
             return;
         }
         initialPoseAnchorScene_ = sp;
         initialPoseDragging_ = true;
         updateInitialPoseVisual(sp, sp);
+        event->accept();
+        return;
+    }
+
+    if (tool_ == Tool::NavigationGoal && event->button() == Qt::LeftButton) {
+        if (!hasMapData()) {
+            emit operationLogged(tr("请先导入 PCD/栅格地图，或等待实时栅格地图"));
+            event->accept();
+            return;
+        }
+        setFocus(Qt::MouseFocusReason);
+        navigationGoalAnchorScene_ = sp;
+        navigationGoalPreviewEndScene_ = sp;
+        const QPointF world = sceneToWorld(sp);
+        navigationGoalX_ = world.x();
+        navigationGoalY_ = world.y();
+        navigationGoalYaw_ = 0.0;
+        navigationGoalDragging_ = true;
+        updateNavigationGoalVisual();
         event->accept();
         return;
     }
@@ -551,6 +1117,16 @@ void MapEditorView::mouseMoveEvent(QMouseEvent *event)
 
     if (tool_ == Tool::InitialPose && initialPoseDragging_) {
         updateInitialPoseVisual(initialPoseAnchorScene_, mapToScene(event->pos()));
+        event->accept();
+        return;
+    }
+
+    if (tool_ == Tool::NavigationGoal && navigationGoalDragging_) {
+        navigationGoalPreviewEndScene_ = mapToScene(event->pos());
+        const QPointF delta = sceneToWorld(navigationGoalPreviewEndScene_ - navigationGoalAnchorScene_);
+        if (std::hypot(delta.x(), delta.y()) > 0.05)
+            navigationGoalYaw_ = std::atan2(delta.y(), delta.x());
+        updateNavigationGoalVisual();
         event->accept();
         return;
     }
@@ -674,6 +1250,21 @@ void MapEditorView::mouseReleaseEvent(QMouseEvent *event)
         }
         const QPointF world = sceneToWorld(initialPoseAnchorScene_);
         emit initialPoseSelected(world.x(), world.y(), std::atan2(delta.y(), delta.x()));
+        event->accept();
+        return;
+    }
+    if (tool_ == Tool::NavigationGoal && event->button() == Qt::LeftButton && navigationGoalDragging_) {
+        navigationGoalDragging_ = false;
+        navigationGoalPreviewEndScene_ = mapToScene(event->pos());
+        const QPointF delta = sceneToWorld(navigationGoalPreviewEndScene_ - navigationGoalAnchorScene_);
+        navigationGoalYaw_ = std::hypot(delta.x(), delta.y()) > 0.05
+            ? std::atan2(delta.y(), delta.x()) : 0.0;
+        const QPointF world = sceneToWorld(navigationGoalAnchorScene_);
+        navigationGoalX_ = world.x();
+        navigationGoalY_ = world.y();
+        hasNavigationGoalMarker_ = true;
+        updateNavigationGoalVisual();
+        emit navigationGoalSelected(navigationGoalX_, navigationGoalY_, navigationGoalYaw_);
         event->accept();
         return;
     }
@@ -882,11 +1473,13 @@ int MapEditorView::worldToPixelIdx(const QPointF &worldPt) const
     const double res = yaml_.resolution > 0.0 ? yaml_.resolution : 0.05;
     const double ox = yaml_.origin.size() >= 1 ? yaml_.origin[0] : 0.0;
     const double oy = yaml_.origin.size() >= 2 ? yaml_.origin[1] : 0.0;
+    const double yaw = yaml_.origin.size() >= 3 ? yaml_.origin[2] : 0.0;
     const int w = pgm_->width;
     const int h = pgm_->height;
-    // yaw=0 简化
-    const double u = worldPt.x() - ox;
-    const double v = worldPt.y() - oy;
+    const double dx = worldPt.x() - ox;
+    const double dy = worldPt.y() - oy;
+    const double u = std::cos(yaw) * dx + std::sin(yaw) * dy;
+    const double v = -std::sin(yaw) * dx + std::cos(yaw) * dy;
     const int col = static_cast<int>(std::floor(u / res));
     const int row = h - 1 - static_cast<int>(std::floor(v / res));
     if (col < 0 || col >= w || row < 0 || row >= h)
@@ -903,11 +1496,13 @@ QPointF MapEditorView::pixelIdxToWorld(int idx) const
     const double res = yaml_.resolution > 0.0 ? yaml_.resolution : 0.05;
     const double ox = yaml_.origin.size() >= 1 ? yaml_.origin[0] : 0.0;
     const double oy = yaml_.origin.size() >= 2 ? yaml_.origin[1] : 0.0;
+    const double yaw = yaml_.origin.size() >= 3 ? yaml_.origin[2] : 0.0;
     const int row = idx / w;
     const int col = idx % w;
     const double u = (col + 0.5) * res;
     const double v = (h - 1 - row + 0.5) * res;
-    return QPointF(ox + u, oy + v);
+    return QPointF(ox + std::cos(yaw) * u - std::sin(yaw) * v,
+                   oy + std::sin(yaw) * u + std::cos(yaw) * v);
 }
 
 void MapEditorView::translateMapData(double dx, double dy)
@@ -949,6 +1544,9 @@ void MapEditorView::rotatePgmAndMask(double cx, double cy, double cosA, double s
     const double res = yaml_.resolution;
     const double ox = yaml_.origin.size() >= 1 ? yaml_.origin[0] : 0.0;
     const double oy = yaml_.origin.size() >= 2 ? yaml_.origin[1] : 0.0;
+    const double yaw = yaml_.origin.size() >= 3 ? yaml_.origin[2] : 0.0;
+    const double mapCos = std::cos(yaw);
+    const double mapSin = std::sin(yaw);
 
     // 旧图四角的世界坐标
     auto worldToRotated = [&](double wx, double wy) {
@@ -957,11 +1555,15 @@ void MapEditorView::rotatePgmAndMask(double cx, double cy, double cosA, double s
         return QPointF(cx + dx * cosA - dy * sinA, cy + dx * sinA + dy * cosA);
     };
 
+    auto localToWorld = [&](double u, double v) {
+        return QPointF(ox + mapCos * u - mapSin * v,
+                      oy + mapSin * u + mapCos * v);
+    };
     QPointF corners[4] = {
-        worldToRotated(ox, oy),                          // 左下
-        worldToRotated(ox + oldW * res, oy),             // 右下
-        worldToRotated(ox + oldW * res, oy + oldH * res), // 右上
-        worldToRotated(ox, oy + oldH * res),              // 左上
+        worldToRotated(localToWorld(0.0, 0.0).x(), localToWorld(0.0, 0.0).y()),
+        worldToRotated(localToWorld(oldW * res, 0.0).x(), localToWorld(oldW * res, 0.0).y()),
+        worldToRotated(localToWorld(oldW * res, oldH * res).x(), localToWorld(oldW * res, oldH * res).y()),
+        worldToRotated(localToWorld(0.0, oldH * res).x(), localToWorld(0.0, oldH * res).y()),
     };
 
     double newLeft = corners[0].x(), newRight = corners[0].x();
@@ -992,15 +1594,19 @@ void MapEditorView::rotatePgmAndMask(double cx, double cy, double cosA, double s
     for (int nr = 0; nr < newH; ++nr) {
         for (int nc = 0; nc < newW; ++nc) {
             const double wx = newOx + (nc + 0.5) * res;
-            const double wy = newOy + (nr + 0.5) * res;
+            const double wy = newOy + (newH - 1 - nr + 0.5) * res;
             // 逆旋转到旧图世界坐标
             const double dx = wx - cx;
             const double dy = wy - cy;
             const double oldWx = cx + dx * invCos - dy * invSin;
             const double oldWy = cy + dx * invSin + dy * invCos;
             // 旧图像素索引
-            const int oc = static_cast<int>((oldWx - ox) / res);
-            const int or_ = static_cast<int>((oldWy - oy) / res);
+            const double oldDx = oldWx - ox;
+            const double oldDy = oldWy - oy;
+            const double oldU = mapCos * oldDx + mapSin * oldDy;
+            const double oldV = -mapSin * oldDx + mapCos * oldDy;
+            const int oc = static_cast<int>(std::floor(oldU / res));
+            const int or_ = oldH - 1 - static_cast<int>(std::floor(oldV / res));
             const size_t newIdx = static_cast<size_t>(nr * newW + nc);
             if (oc >= 0 && oc < oldW && or_ >= 0 && or_ < oldH) {
                 const size_t oldIdx = static_cast<size_t>(or_ * oldW + oc);
@@ -1018,7 +1624,7 @@ void MapEditorView::rotatePgmAndMask(double cx, double cy, double cosA, double s
     pgm_->pixels = std::move(newPixels);
     mask_ = std::move(newMask);
 
-    yaml_.origin = {newOx, newOy, yaml_.origin.size() >= 3 ? yaml_.origin[2] : 0.0};
+    yaml_.origin = {newOx, newOy, 0.0};
     yaml_.rawText = serializeRosMapYaml(yaml_, yaml_.image);
 
     rebuildRasterCaches();
@@ -1111,6 +1717,7 @@ void MapEditorView::rebuildRasterItem()
     const double res = yaml_.resolution > 0.0 ? yaml_.resolution : 0.05;
     const double ox = yaml_.origin.size() >= 1 ? yaml_.origin[0] : 0.0;
     const double oy = yaml_.origin.size() >= 2 ? yaml_.origin[1] : 0.0;
+    const double yaw = yaml_.origin.size() >= 3 ? yaml_.origin[2] : 0.0;
 
     // 地图世界范围：左下 (ox, oy)，右上 (ox + w*res, oy + h*res)
     const double worldW = pgm_->width * res;
@@ -1118,25 +1725,16 @@ void MapEditorView::rebuildRasterItem()
 
     if (showRaster_ && !mapCache_.isNull()) {
         rasterPixmapItem_ = new QGraphicsPixmapItem(mapCache_);
-        // QPixmap row 0 = PGM row 0 = 地图顶部
-        // 地图顶部世界 y = oy + worldH
-        const QPointF topLeftScene = worldToScene(QPointF(ox, oy + worldH));
-        // 缩放：像素 → 世界米 → 场景
-        const double sx = worldW * kScale / mapCache_.width();
-        const double sy = worldH * kScale / mapCache_.height();
-        rasterPixmapItem_->setPos(topLeftScene);
-        rasterPixmapItem_->setTransform(QTransform::fromScale(sx, -sy));
+        rasterPixmapItem_->setTransform(mapImageTransform(ox, oy, yaw, worldW, worldH,
+            mapCache_.width(), mapCache_.height(), kScale));
         rasterPixmapItem_->setZValue(-10);
         scene()->addItem(rasterPixmapItem_);
     }
 
     if (showMask_ && !maskCache_.isNull()) {
         maskPixmapItem_ = new QGraphicsPixmapItem(maskCache_);
-        const QPointF topLeftScene = worldToScene(QPointF(ox, oy + worldH));
-        const double sx = worldW * kScale / maskCache_.width();
-        const double sy = worldH * kScale / maskCache_.height();
-        maskPixmapItem_->setPos(topLeftScene);
-        maskPixmapItem_->setTransform(QTransform::fromScale(sx, -sy));
+        maskPixmapItem_->setTransform(mapImageTransform(ox, oy, yaw, worldW, worldH,
+            maskCache_.width(), maskCache_.height(), kScale));
         maskPixmapItem_->setZValue(-5);
         scene()->addItem(maskPixmapItem_);
     }
