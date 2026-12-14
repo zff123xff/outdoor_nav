@@ -61,3 +61,19 @@ TEST(TemporalEvidence, NewHitResetsClearingAndRollingShiftPreservesWorldCell)
   EXPECT_FALSE(fresh(s, 2*s, s/2));
   EXPECT_FALSE(fresh(2*s, s, s/2));
 }
+
+TEST(TemporalEvidence, RearCropIsBoundedInAllThreeAxes)
+{
+  CropBox box;
+  ASSERT_TRUE(box.valid());
+  EXPECT_TRUE(box.contains(-.075, 0., 0.));
+  EXPECT_TRUE(box.contains(-.15, -.075, .15));
+  EXPECT_FALSE(box.contains(.01, 0., 0.));
+  EXPECT_FALSE(box.contains(-.151, 0., 0.));
+  EXPECT_FALSE(box.contains(-.075, .076, 0.));
+  EXPECT_FALSE(box.contains(-.075, 0., -.151));
+  box.max[0] = box.min[0];
+  EXPECT_FALSE(box.valid());
+  box.min.clear();
+  EXPECT_FALSE(box.valid());
+}

@@ -707,3 +707,9 @@ map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互
 
 - Map Editor is a task client: verify connection, selected map identity, selected mode, localization reception, action availability and finite goal coordinates. Do not duplicate the planner's unknown-space policy or use preview/static/live grid free-cell status as a mandatory gate. A fresh authoritative global costmap may veto a hard collision, out-of-bounds or invalid/frame-mismatched snapshot. Missing/stale preview is not a veto.
 - Allow a new goal after the previous Action is accepted; NetNavigator owns mission preemption, child cancellation and generation isolation. Do not treat termination of a CLI process as cancellation. Older goal feedback must not overwrite the newest request status. Do not send another request while the current one is awaiting acceptance.
+
+
+## MID360 rear onboard-object crop
+
+- The authoritative Go2-W base_link→livox_frame mount is xyz=[0.18, 0, 0.70] m, rpy=[0, 18 degrees, 0], pending physical verification. Keep livox→imu calibration unchanged. Do not use mount adjustment to hide collision failures.
+- The local temporal ObstacleLayer supports an explicit bounded sensor-frame crop: livox_frame min=[-0.15,-0.075,-0.15], max=[0,0.075,0.15] m. Transform the scan at its acquisition timestamp via TF once; discard masked returns before either marking or clearing evidence. No entire rear-sector exclusion, no changes to raw driver, SLAM or global planning; missing crop TF makes the layer not current. Changing crop settings requires lifecycle reconfiguration and rebuilding local evidence while stopped. The box is an initial measured-dimension approximation; confirm location and retained nearby obstacle detection on hardware.

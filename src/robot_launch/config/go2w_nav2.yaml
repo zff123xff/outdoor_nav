@@ -5,7 +5,7 @@ lifecycle_startup_watchdog:
 # 唯一物理外参配置。xyz/rpy 表示 parent 坐标系下 child 原点位姿，旋转为 Rz*Ry*Rx。
 lidar_mount:
   ros__parameters:
-    xyz: [0.18, 0.0, 0.53]
+    xyz: [0.18, 0.0, 0.70]
     rpy: [0.0, 0.3141592653589793, 0.0]
 
 # T_livox_imu for the static TF livox_frame -> imu_link. These are the
@@ -197,6 +197,12 @@ local_costmap:
         evidence_self_filter_enabled: false  # enable only after measuring physical body Z bounds
         evidence_self_min_z: 0.0  # base_link metres; uncalibrated
         evidence_self_max_z: 0.0
+        # Local-only exclusion of a measured onboard object behind MID360.
+        # XYZ bounds in livox_frame (m); never mask the entire rear half-space.
+        self_crop_enabled: true
+        self_crop_frame: livox_frame
+        self_crop_min_xyz: [-0.15, -0.075, -0.15]
+        self_crop_max_xyz: [0.0, 0.075, 0.15]
         observation_sources: pointcloud
         min_obstacle_height: -100.0
         max_obstacle_height: 100.0

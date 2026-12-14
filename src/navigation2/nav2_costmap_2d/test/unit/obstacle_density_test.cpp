@@ -245,7 +245,16 @@ TEST_F(ObstacleDensityTest, TemporalModeIntegration)
   temporal_node->declare_parameter("evidence.points.max_obstacle_height", 3.0);
   temporal_node->declare_parameter("evidence.points.obstacle_max_range", 4.0);
   temporal_node->declare_parameter("evidence.points.raytrace_max_range", 4.0);
+  temporal_node->declare_parameter("evidence.self_crop_enabled", true);
+  temporal_node->declare_parameter("evidence.self_crop_frame", std::string("livox_frame"));
   auto tf_buffer = std::make_unique<tf2_ros::Buffer>(temporal_node->get_clock());
+  geometry_msgs::msg::TransformStamped mount;
+  mount.header.frame_id = "map";
+  mount.child_frame_id = "livox_frame";
+  mount.transform.translation.x = .2;
+  mount.transform.translation.z = .7;
+  mount.transform.rotation.w = 1.;
+  ASSERT_TRUE(tf_buffer->setTransform(mount, "test", true));
   nav2_costmap_2d::LayeredCostmap rolling("map", true, false);
   rolling.resizeMap(50, 50, .1, -2.5, -2.5);
   auto evidence = std::make_shared<TemporalObstacleLayer>();
@@ -276,6 +285,15 @@ TEST_F(ObstacleDensityTest, TemporalModeIntegration)
       if (!rolling.getCostmap()->worldToMap(1.05, .05, x, y)) {return 255u;}
       return static_cast<unsigned int>(rolling.getCostmap()->getCost(x, y));
     };
+  // Crop is transformed from odom/map into the actual sensor frame.
+  feed(99.7, 5, .12f, .02f, .7f);
+  unsigned int cx, cy;
+  ASSERT_TRUE(rolling.getCostmap()->worldToMap(.12, .02, cx, cy));
+  EXPECT_EQ(rolling.getCostmap()->getCost(cx, cy), 0u);
+  // A rear point outside the small crop still marks a real obstacle.
+  feed(99.8, 5, -.35f, .02f, .7f);
+  ASSERT_TRUE(rolling.getCostmap()->worldToMap(-.35, .02, cx, cy));
+  EXPECT_EQ(rolling.getCostmap()->getCost(cx, cy), 254u);
   feed(100., 2, 1.05f, .05f, .9f);
   for (int i=0; i<10; ++i) {rolling.updateMap(0., 0., 0.);}
   EXPECT_EQ(at_obstacle(), 0u);

@@ -273,6 +273,9 @@ protected:
   double evidence_self_min_z_{0.0}, evidence_self_max_z_{0.0};
   int64_t last_evidence_stamp_{0};
   std::string evidence_base_frame_;
+  bool self_crop_enabled_{false};
+  std::string self_crop_frame_;
+  temporal_evidence::CropBox self_crop_box_;
   temporal_evidence::Cells evidence_cells_;
   void updateTemporalEvidence(double * min_x, double * min_y, double * max_x, double * max_y);
   bool have_marking_bounds_{false};

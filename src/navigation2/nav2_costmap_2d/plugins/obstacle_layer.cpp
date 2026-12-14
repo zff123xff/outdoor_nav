@@ -98,6 +98,12 @@ void ObstacleLayer::onInitialize()
   declareParameter("evidence_self_filter_enabled", rclcpp::ParameterValue(false));
   declareParameter("evidence_self_min_z", rclcpp::ParameterValue(0.0));
   declareParameter("evidence_self_max_z", rclcpp::ParameterValue(0.0));
+  declareParameter("self_crop_enabled", rclcpp::ParameterValue(false));
+  declareParameter("self_crop_frame", rclcpp::ParameterValue(std::string("livox_frame")));
+  declareParameter("self_crop_min_xyz", rclcpp::ParameterValue(
+      std::vector<double>{-0.15, -0.075, -0.15}));
+  declareParameter("self_crop_max_xyz", rclcpp::ParameterValue(
+      std::vector<double>{0.0, 0.075, 0.15}));
   declareParameter("observation_sources", rclcpp::ParameterValue(std::string("")));
 
   auto node = node_.lock();
@@ -122,6 +128,16 @@ void ObstacleLayer::onInitialize()
   node->get_parameter(name_ + ".evidence_self_filter_enabled", evidence_self_filter_enabled_);
   node->get_parameter(name_ + ".evidence_self_min_z", evidence_self_min_z_);
   node->get_parameter(name_ + ".evidence_self_max_z", evidence_self_max_z_);
+  node->get_parameter(name_ + ".self_crop_enabled", self_crop_enabled_);
+  node->get_parameter(name_ + ".self_crop_frame", self_crop_frame_);
+  node->get_parameter(name_ + ".self_crop_min_xyz", self_crop_box_.min);
+  node->get_parameter(name_ + ".self_crop_max_xyz", self_crop_box_.max);
+  if (self_crop_enabled_ &&
+    (!temporal_evidence_enabled_ || self_crop_frame_.empty() || self_crop_frame_.front() == '/' ||
+    !self_crop_box_.valid()))
+  {
+    throw std::invalid_argument("self crop requires temporal evidence, a valid TF frame and finite increasing XYZ bounds");
+  }
   const auto valid_positive = [](double v) {return std::isfinite(v) && v > 0.0 && v <= 10.0;};
   if (temporal_evidence_enabled_ &&
     (!valid_positive(evidence_hit_window_s_) || !valid_positive(evidence_max_scan_age_s_) ||
@@ -354,6 +370,11 @@ void ObstacleLayer::onInitialize()
     if (!height_reference_frame.empty() && height_reference_frame != global_frame_) {
       target_frames.push_back(height_reference_frame);
     }
+    if (self_crop_enabled_ &&
+      std::find(target_frames.begin(), target_frames.end(), self_crop_frame_) == target_frames.end())
+    {
+      target_frames.push_back(self_crop_frame_);
+    }
     observation_notifiers_.back()->setTargetFrames(target_frames);
   }
   if (temporal_evidence_enabled_ && observation_buffers_.size() != 1) {
@@ -376,6 +397,7 @@ ObstacleLayer::dynamicParametersCallback(
     const auto param = parameter.get_name();
     if (param == name_ + ".temporal_evidence_enabled" ||
       param.rfind(name_ + ".evidence_", 0) == 0 ||
+      param.rfind(name_ + ".self_crop_", 0) == 0 ||
       (temporal_evidence_enabled_ &&
       (param == name_ + ".point_count_window_s" || param == name_ + ".clear_before_update")))
     {
@@ -731,6 +753,30 @@ void ObstacleLayer::updateTemporalEvidence(
       return inside;
     };
 
+  // The crop is fixed to the physical sensor. Use one exact-time TF for
+  // the entire scan, never the latest pose. Masked returns provide neither
+  // occupied hits nor clearing rays (the onboard object occludes the beam).
+  tf2::Quaternion global_to_crop(0.0, 0.0, 0.0, 1.0);
+  tf2::Vector3 crop_translation(0.0, 0.0, 0.0);
+  if (self_crop_enabled_) {
+    try {
+      const auto tf = tf_->lookupTransform(self_crop_frame_, global_frame_,
+        stamp, rclcpp::Duration::from_seconds(0.0));
+      const auto & q = tf.transform.rotation;
+      const auto & p = tf.transform.translation;
+      global_to_crop = tf2::Quaternion(q.x, q.y, q.z, q.w);
+      if (!std::isfinite(global_to_crop.length2()) || global_to_crop.length2() < 1e-12 ||
+        !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+      {return;}
+      global_to_crop.normalize();
+      crop_translation = tf2::Vector3(p.x, p.y, p.z);
+    } catch (const tf2::TransformException &) {
+      RCLCPP_WARN_THROTTLE(logger_, *clock_, 2000,
+        "[TEMPORAL_OBSTACLE_NOT_CURRENT] reason=self_crop_tf_unavailable");
+      return;
+    }
+  }
+  size_t cropped = 0;
   struct Point {double x, y, z;};
   struct Hit {int count{0}; double low{0.0}, high{0.0};};
   std::vector<Point> rays;
@@ -743,6 +789,14 @@ void ObstacleLayer::updateTemporalEvidence(
       if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
         self_return(px, py, pz))
       {continue;}
+      if (self_crop_enabled_) {
+        const auto local = tf2::quatRotate(global_to_crop, tf2::Vector3(px, py, pz)) +
+          crop_translation;
+        if (self_crop_box_.contains(local.x(), local.y(), local.z())) {
+          ++cropped;
+          continue;
+        }
+      }
       rays.push_back({px, py, pz});
       if (pz < min_obstacle_height_ || pz > max_obstacle_height_) {continue;}
       const double range = std::hypot(std::hypot(px - obs.origin_.x, py - obs.origin_.y),
@@ -841,8 +895,8 @@ void ObstacleLayer::updateTemporalEvidence(
   evidence_ready_ = true;
   current_ = true;
   RCLCPP_DEBUG_THROTTLE(logger_, *clock_, 1000,
-    "[TEMPORAL_OBSTACLE_UPDATE] stamp_ns=%lld rays=%zu hit_cells=%zu tracked_cells=%zu cleared=%zu elapsed_ms=%.2f",
-    static_cast<long long>(key), rays.size(), hits.size(), evidence_cells_.size(), cleared,
+    "[TEMPORAL_OBSTACLE_UPDATE] stamp_ns=%lld rays=%zu self_cropped=%zu hit_cells=%zu tracked_cells=%zu cleared=%zu elapsed_ms=%.2f",
+    static_cast<long long>(key), rays.size(), cropped, hits.size(), evidence_cells_.size(), cleared,
     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 }
 

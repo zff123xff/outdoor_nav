@@ -12,6 +12,30 @@ namespace nav2_costmap_2d
 {
 namespace temporal_evidence
 {
+// Axis-aligned exclusion in the explicitly configured sensor frame.
+struct CropBox
+{
+  std::vector<double> min{-0.15, -0.075, -0.15};
+  std::vector<double> max{0.0, 0.075, 0.15};
+
+  bool valid() const
+  {
+    if (min.size() != 3 || max.size() != 3) {return false;}
+    for (size_t i = 0; i < 3; ++i) {
+      if (!std::isfinite(min[i]) || !std::isfinite(max[i]) || min[i] >= max[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool contains(double x, double y, double z) const
+  {
+    return x >= min[0] && x <= max[0] && y >= min[1] && y <= max[1] &&
+           z >= min[2] && z <= max[2];
+  }
+};
+
 struct HitSample
 {
   int64_t stamp;

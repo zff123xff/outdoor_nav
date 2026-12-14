@@ -25,7 +25,7 @@ from robot_launch.bringup.tf_extrinsics import read_mounts
 # costmap/planner look up `map`/`base_link` in a TF tree that only contains
 # robot_a/map etc.
 FRAME_PARAM_NAMES = {"global_frame", "robot_base_frame", "goal_output_frame", "height_reference_frame",
-                     "visualization_ground_reference_frame"}
+                     "visualization_ground_reference_frame", "self_crop_frame"}
 
 
 def _rewrite_param_value(param_name, value, prefix):
