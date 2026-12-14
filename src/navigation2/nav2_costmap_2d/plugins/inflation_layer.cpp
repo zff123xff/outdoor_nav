@@ -166,8 +166,10 @@ void
 InflationLayer::onFootprintChanged()
 {
   std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
-  //inscribed_radius_ = layered_costmap_->getInscribedRadius();
-  inscribed_radius_ = layered_costmap_->getCircumscribedRadius();
+  // Only the inscribed circle is guaranteed to collide for every robot
+  // orientation. Using the circumscribed radius here marks diagonal free
+  // space as lethal and can close otherwise traversable narrow passages.
+  inscribed_radius_ = layered_costmap_->getInscribedRadius();
   cell_inflation_radius_ = cellDistance(inflation_radius_);
   computeCaches();
   need_reinflation_ = true;

@@ -2940,7 +2940,7 @@ bool MainWindow::validateNavigationGoal(QString *reason)
         const NavigationCellState state = checkNavigationOccupancyCell(globalCostmap_.data,
             globalCostmap_.width, globalCostmap_.height, globalCostmap_.resolution,
             globalCostmap_.originX, globalCostmap_.originY, globalCostmap_.originYaw, x, y);
-        if (state == NavigationCellState::Free)
+        if (state == NavigationCellState::Free || state == NavigationCellState::SoftInflated)
             return true;
         if (reason) {
             switch (state) {
@@ -2949,7 +2949,7 @@ bool MainWindow::validateNavigationGoal(QString *reason)
             case NavigationCellState::Unknown:
                 *reason = tr("目标位于全局代价地图未知区域"); break;
             case NavigationCellState::Occupied:
-                *reason = tr("目标位于占据/膨胀代价区域"); break;
+                *reason = tr("目标位于内切碰撞区或致命障碍"); break;
             default:
                 *reason = tr("全局代价地图数据无效"); break;
             }

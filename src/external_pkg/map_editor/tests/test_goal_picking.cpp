@@ -276,8 +276,20 @@ int main(int argc, char **argv)
                  2.5, 2.5) == NavigationCellState::Unknown,
                  "unknown costmap cell is rejected") ||
         !require(checkNavigationOccupancyCell(costmap, 2, 2, 1.0, 1.0, 2.0, 0.0,
-                 1.5, 3.5) == NavigationCellState::Occupied,
-                 "nonzero costmap cell is rejected") ||
+                 1.5, 3.5) == NavigationCellState::SoftInflated,
+                 "soft inflation cost 65 remains traversable") ||
+        !require((costmap[2] = static_cast<char>(98),
+                 checkNavigationOccupancyCell(costmap, 2, 2, 1.0, 1.0, 2.0, 0.0,
+                 1.5, 3.5) == NavigationCellState::SoftInflated),
+                 "maximum soft inflation cost 98 remains traversable") ||
+        !require((costmap[2] = static_cast<char>(99),
+                 checkNavigationOccupancyCell(costmap, 2, 2, 1.0, 1.0, 2.0, 0.0,
+                 1.5, 3.5) == NavigationCellState::Occupied),
+                 "inscribed collision cost 99 is rejected") ||
+        !require((costmap[2] = static_cast<char>(100),
+                 checkNavigationOccupancyCell(costmap, 2, 2, 1.0, 1.0, 2.0, 0.0,
+                 1.5, 3.5) == NavigationCellState::Occupied),
+                 "lethal cost 100 is rejected") ||
         !require(checkNavigationOccupancyCell(costmap, 2, 2, 1.0, 1.0, 2.0, 0.0,
                  4.0, 2.5) == NavigationCellState::Outside,
                  "out-of-map goal is rejected")) return 1;

@@ -688,3 +688,10 @@ map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互
 - In PCD localization mode, only accepted NDT results update the committed map→odom relation. Match observation stamp, commit ROS time and effective TF publication stamp are independent. Never compare a delayed match against the latest effective TF stamp when deciding whether it may commit.
 - Publish the committed piecewise-constant relation from validated real odometry sample timestamps, monotonically, without waiting for NDT. No publication while relocation is active/blocked, no map or committed correction exists, or odometry/correction observation is stale. Do not use now() as an effective TF stamp. Keep the adapter the sole map TF broadcaster; mapping mode is unchanged.
 - Initial publication limits: odom age 0.30 s, accepted correction observation age 2.0 s; these are engineering limits requiring NX drift and latency validation. Failed matches do not extend correction validity. Controller freshness and timeout parameters stay unchanged. A stale committed relocation may require a fresh successful tracking update before TF resumes.
+
+
+## Costmap inflation and goal validation constraints
+
+- Nav2 InflationLayer must use LayeredCostmap::getInscribedRadius() for the guaranteed-collision core. Never substitute getCircumscribedRadius(): doing so treats diagonal clearance as lethal and can close narrow passages. The circumscribed radius is not the inscribed collision radius.
+- Keep physical footprint geometry separate from footprint_padding. Use a small, measured padding; do not inflate the footprint by arbitrary large margins to tune path preference.
+- Inflation costs outside the inscribed collision core are soft traversal costs. In Nav2 OccupancyGrid costmap publication, values 1..98 represent soft inflation, 99 is inscribed collision, 100 is lethal, and -1 is unknown. Map Editor goal prechecks may reject unknown, inscribed and lethal cells, but must not reject every nonzero soft inflation value. Nav2's planner/controller remain responsible for full-path and full-footprint collision validation.

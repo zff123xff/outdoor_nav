@@ -180,7 +180,7 @@ local_costmap:
       height: 50
       resolution: 0.1
       footprint: "[ [0.40, 0.27], [0.40, -0.27], [-0.40, -0.27], [-0.40, 0.27] ]"
-      footprint_padding: 0.2
+      footprint_padding: 0.05
       plugins: ["obstacle_layer", "inflation_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
@@ -208,8 +208,8 @@ local_costmap:
           observation_persistence: 3.0  # seconds; expire old pointcloud observations
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 1.0  # slower decay keeps meaningful costs farther from obstacles
-        inflation_radius: 0.8  # metres
+        cost_scaling_factor: 5.0  # decay soft inflation costs faster
+        inflation_radius: 0.6  # metres; keep a soft clearance field without over-expanding passages
       always_send_full_costmap: true
   local_costmap_client:
     ros__parameters:
