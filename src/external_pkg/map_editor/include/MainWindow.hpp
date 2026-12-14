@@ -196,6 +196,7 @@ private:
     QProcess *navigationGoalProcess_ = nullptr;
     QVector<QProcess *> navigationGoalProcesses_;
     bool navigationGoalSubmitting_ = false;
+    bool navigationGoalAccepted_ = false;
     QProcess *rvizProcess_ = nullptr;
     QTemporaryFile *rvizConfigFile_ = nullptr;
     qint64 navProcessGroupId_ = 0;

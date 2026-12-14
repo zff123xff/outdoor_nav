@@ -2981,7 +2981,7 @@ void MainWindow::sendNavigationGoal()
     // Do not send a second request while the first is still awaiting admission.
     // Once accepted, NetNavigator owns preemption and cancels its previous goal.
     if (navigationGoalProcess_ && navigationGoalProcess_->state() != QProcess::NotRunning &&
-        !navigationGoalOutput_.contains(QStringLiteral("Goal accepted"), Qt::CaseInsensitive)) {
+        !navigationGoalAccepted_) {
         navigationGoalStatus_->setText(tr("上一目标尚未收到接受确认，请稍后重试"));
         return;
     }
@@ -3047,6 +3047,7 @@ void MainWindow::sendNavigationGoal()
         process->deleteLater();
     });
     navigationGoalOutput_.clear();
+    navigationGoalAccepted_ = false;
     navigationGoalStatus_->setText(tr("正在发送到 %1，目标 (%2, %3, %4) yaw=%5°")
         .arg(endpoint).arg(networkX_->value(), 0, 'f', 3).arg(networkY_->value(), 0, 'f', 3)
         .arg(networkZ_->value(), 0, 'f', 3).arg(networkYaw_->value(), 0, 'f', 2));
@@ -3066,6 +3067,11 @@ void MainWindow::readNavigationGoalProcess(QProcess *process)
         return;
     if (navigationGoalProcess_ == process) {
         navigationGoalOutput_ += output;
+        if (!navigationGoalAccepted_ &&
+            navigationGoalOutput_.contains(QStringLiteral("Goal accepted"), Qt::CaseInsensitive)) {
+            navigationGoalAccepted_ = true;
+            navigationGoalStatus_->setText(tr("Nav2 已接受目标，导航执行中（可提交新目标）"));
+        }
         if (navigationGoalOutput_.size() > 100000)
             navigationGoalOutput_.remove(0, navigationGoalOutput_.size() - 100000);
     }
@@ -3077,8 +3083,8 @@ void MainWindow::readNavigationGoalProcess(QProcess *process)
             continue;
         if (line.contains(QStringLiteral("Goal rejected"), Qt::CaseInsensitive))
             navigationGoalStatus_->setText(tr("Nav2 拒绝目标；此前任务可能仍在执行"));
-        else if (line.contains(QStringLiteral("Goal accepted"), Qt::CaseInsensitive))
-            navigationGoalStatus_->setText(tr("Nav2 已接受目标，导航执行中（可提交新目标）"));
+        // Acceptance is latched from accumulated output above, including
+        // messages split across reads, and survives feedback log truncation.
     }
 }
 
