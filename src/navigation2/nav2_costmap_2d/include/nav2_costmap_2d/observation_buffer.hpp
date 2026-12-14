@@ -39,6 +39,7 @@
 
 #include <vector>
 #include <list>
+#include <memory>
 #include <string>
 
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
@@ -88,7 +89,8 @@ public:
     std::string sensor_frame,
     tf2::Duration tf_tolerance,
     std::string height_reference_frame = "", double height_reference_ground_z = 0.0,
-    std::string self_crop_frame = "", temporal_evidence::CropBox self_crop_box = {});
+    std::string self_crop_frame = "", temporal_evidence::CropBox self_crop_box = {},
+    bool retain_clearing_cloud = false);
 
   /**
    * @brief  Destructor... cleans up
@@ -137,6 +139,9 @@ public:
 
   // Caller holds buffer lock, as for getObservations().
   size_t lastSelfCropped() const {return last_self_cropped_;}
+  // Same acquisition as the newest marking observation; caller holds the buffer lock.
+  std::shared_ptr<const sensor_msgs::msg::PointCloud2> latestClearingCloud() const
+  {return latest_clearing_cloud_;}
 
 private:
   /**
@@ -157,6 +162,8 @@ private:
   const std::string self_crop_frame_;
   const temporal_evidence::CropBox self_crop_box_;
   size_t last_self_cropped_{0};
+  const bool retain_clearing_cloud_;
+  std::shared_ptr<const sensor_msgs::msg::PointCloud2> latest_clearing_cloud_;
   std::list<Observation> observation_list_;
   std::string topic_name_;
   double min_obstacle_height_, max_obstacle_height_;

@@ -8,50 +8,77 @@ constexpr int64_t s = 1000000000LL;
 TEST(TemporalEvidence, SparseHitsAccumulateAndExpire)
 {
   Cell c;
-  c.hit(s, 2, .8, .8, 5, s/2);
-  c.hit(s, 5, .8, .8, 5, s/2);
-  EXPECT_FALSE(c.occupied);  // same timestamp cannot count again
-  c.hit(s+s/10, 1, .8, .8, 5, s/2);
+  c.hit(s, 2, {8}, 5, s/2);
+  c.hit(s, 5, {8}, 5, s/2);
   EXPECT_FALSE(c.occupied);
-  c.hit(s+s/5, 2, .8, .9, 5, s/2);
+  c.hit(s+s/10, 1, {8}, 5, s/2);
+  EXPECT_FALSE(c.occupied);
+  c.hit(s+s/5, 2, {8, 9}, 5, s/2);
   EXPECT_TRUE(c.occupied);
   c.expire(10*s, s/2);
   EXPECT_TRUE(c.occupied);
+  EXPECT_EQ(c.bands.size(), 2u);
   Cell pending;
-  pending.hit(s, 4, .8, .8, 5, s/2);
-  pending.hit(2*s, 1, .8, .8, 5, s/2);
+  pending.hit(s, 4, {8}, 5, s/2);
+  pending.hit(2*s, 1, {8}, 5, s/2);
   EXPECT_FALSE(pending.occupied);
 }
 
-TEST(TemporalEvidence, ClearingRequiresCompatibleIndependentFrames)
+TEST(TemporalEvidence, BandsClearIndependentlyAcrossFreshFrames)
 {
   Cell c;
-  c.hit(s, 5, .8, 1.1, 5, s/2);
-  c.freeRay(.8, .1);
-  c.freeRay(1.1, .1);
-  EXPECT_FALSE(c.applyFree(s, 3, s));  // hit wins in same frame
-  c.free_flags = 0;
+  c.hit(s, 5, {8, 11}, 5, s/2);
+  c.freeRay(.85, .1);
+  c.freeRay(1.15, .1);
+  EXPECT_FALSE(c.applyFree(s, 3, s));
+  c.resetFrame();
   c.freeRay(1.5, .1);
   EXPECT_FALSE(c.applyFree(s+s/10, 3, s));
   for (int i=1; i<=3; ++i) {
-    c.free_flags = 0;
-    c.freeRay(.8, .1);
-    EXPECT_FALSE(c.applyFree(s+i*s/10, 3, s));  // only lower height
-    c.freeRay(1.1, .1);
-    EXPECT_EQ(c.applyFree(s+i*s/10, 3, s), i==3);
-    EXPECT_FALSE(c.applyFree(s+i*s/10, 3, s));  // same timestamp
+    c.resetFrame();
+    c.freeRay(.85, .1);
+    EXPECT_FALSE(c.applyFree(s+i*s/5, 3, s));
+    EXPECT_FALSE(c.applyFree(s+i*s/5, 3, s));
   }
+  ASSERT_EQ(c.bands.size(), 1u);
+  EXPECT_EQ(c.bands.front().bin, 11);
+  for (int i=1; i<=3; ++i) {
+    c.resetFrame();
+    c.freeRay(1.15, .1);
+    EXPECT_EQ(c.applyFree(2*s+i*s/5, 3, s), i==3);
+    EXPECT_FALSE(c.applyFree(2*s+i*s/5, 3, s));
+  }
+}
+
+TEST(TemporalEvidence, NoBlindExpiryAndMissGapResetsEvidence)
+{
+  Cell c;
+  c.hit(s, 5, {8, 11}, 5, s/2);
+  c.expire(50*s, s/2);
+  EXPECT_TRUE(c.occupied);
+  c.resetFrame();
+  EXPECT_FALSE(c.applyFree(50*s, 3, s));
+  for (int i=1; i<=2; ++i) {
+    c.resetFrame();
+    c.freeRay(.85, .1);
+    EXPECT_FALSE(c.applyFree(50*s+i*s/10, 3, s));
+  }
+  c.resetFrame();
+  c.freeRay(.85, .1);
+  EXPECT_FALSE(c.applyFree(52*s, 3, s));
+  EXPECT_EQ(c.bands.size(), 2u);
 }
 
 TEST(TemporalEvidence, NewHitResetsClearingAndRollingShiftPreservesWorldCell)
 {
   Cells grid;
   auto & c = grid[34];
-  c.hit(s, 5, .9, .9, 5, s/2);
-  c.freeRay(.9, .1);
+  c.hit(s, 5, {9}, 5, s/2);
+  c.freeRay(.95, .1);
   EXPECT_FALSE(c.applyFree(s+s/10, 3, s));
-  c.hit(s+s/5, 1, .9, .9, 5, s/2);
-  EXPECT_EQ(c.misses, 0);
+  c.hit(s+s/5, 1, {9}, 5, s/2);
+  EXPECT_EQ(c.bands.front().misses, 0);
+  EXPECT_FALSE(c.applyFree(s+s/5, 3, s));
   shift(grid, 10, 10, 2, 1);
   ASSERT_EQ(grid.count(22), 1u);
   EXPECT_TRUE(grid.at(22).occupied);

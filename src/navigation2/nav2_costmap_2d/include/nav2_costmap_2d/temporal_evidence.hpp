@@ -36,80 +36,123 @@ struct CropBox
   }
 };
 
+// Quantize observed Z in odom into 10 cm bands. Only actually sampled
+// bands are retained; do not invent occupied heights between returns.
+constexpr double height_band_m = 0.10;
+inline int64_t heightBand(double z)
+{
+  return static_cast<int64_t>(std::floor(z / height_band_m));
+}
+
+inline void addHeightBand(std::vector<int64_t> & bins, int64_t bin)
+{
+  if (std::find(bins.begin(), bins.end(), bin) == bins.end()) {bins.push_back(bin);}
+}
+
 struct HitSample
 {
   int64_t stamp;
   int count;
-  double low, high;
+  std::vector<int64_t> bins;
+};
+
+struct HeightEvidence
+{
+  int64_t bin;
+  int misses{0};
+  int64_t last_miss{0};
+  bool free_this_frame{false};
 };
 
 struct Cell
 {
   bool occupied{false};
-  double low{0.0}, high{0.0};
-  int misses{0};
-  int64_t last_miss{0}, last_hit{0};
-  unsigned int free_flags{0};  // scratch: reset for every new scan
+  int64_t last_hit{0};
   std::vector<HitSample> pending;
+  std::vector<HeightEvidence> bands;
+
+  void addBand(int64_t bin)
+  {
+    if (std::none_of(bands.begin(), bands.end(),
+      [=](const HeightEvidence & b) {return b.bin == bin;}))
+    {bands.push_back({bin});}
+  }
+
+  void resetFrame()
+  {
+    for (auto & b : bands) {b.free_this_frame = false;}
+  }
+
+  bool allFreeThisFrame() const
+  {
+    return !bands.empty() && std::all_of(bands.begin(), bands.end(),
+      [](const HeightEvidence & b) {return b.free_this_frame;});
+  }
 
   void expire(int64_t stamp, int64_t window)
   {
+    if (occupied) {return;}
     pending.erase(std::remove_if(pending.begin(), pending.end(),
       [=](const HitSample & h) {return stamp - h.stamp > window;}), pending.end());
-    if (!occupied && !pending.empty()) {
-      low = pending.front().low;
-      high = pending.front().high;
-      for (const auto & h : pending) {
-        low = std::min(low, h.low);
-        high = std::max(high, h.high);
-      }
+    bands.clear();
+    for (const auto & h : pending) {
+      for (const auto bin : h.bins) {addBand(bin);}
     }
   }
 
-  void hit(int64_t stamp, int count, double z_low, double z_high,
+  void hit(int64_t stamp, int count, const std::vector<int64_t> & bins,
     int threshold, int64_t window)
   {
-    if (stamp <= last_hit || count <= 0) {return;}
-    misses = 0;
-    last_miss = 0;
+    if (stamp <= last_hit || count <= 0 || bins.empty()) {return;}
     last_hit = stamp;
+    // Any hit in the XY column vetoes clearing that frame and resets
+    // outstanding miss streaks, even when below the marking threshold.
     if (occupied) {
-      low = std::min(low, z_low);
-      high = std::max(high, z_high);
+      for (const auto bin : bins) {addBand(bin);}
+      for (auto & b : bands) {
+        b.misses = 0;
+        b.last_miss = 0;
+        b.free_this_frame = false;
+      }
       return;
     }
     expire(stamp, window);
-    pending.push_back({stamp, std::min(count, threshold), z_low, z_high});
+    pending.push_back({stamp, std::min(count, threshold), bins});
+    for (const auto bin : bins) {addBand(bin);}
     int64_t total = 0;
-    low = z_low;
-    high = z_high;
-    for (const auto & sample : pending) {
-      total += sample.count;
-      low = std::min(low, sample.low);
-      high = std::max(high, sample.high);
-    }
+    for (const auto & sample : pending) {total += sample.count;}
     if (total >= threshold) {
       occupied = true;
       pending.clear();
     }
   }
 
-  // A 2-D column may only receive clearing evidence if rays sample both
-  // ends of its observed vertical envelope (possibly one ray for a thin
-  // obstacle). A ray above/below that envelope cannot clear it.
+  // Compare each actual occupied band against the ray height in this XY
+  // cell. Bands receive independent evidence across fresh scans; a single
+  // ground or overhead ray cannot erase the rest of a tall obstacle.
   void freeRay(double z, double tolerance)
   {
-    if (std::abs(z - low) <= tolerance) {free_flags |= 1u;}
-    if (std::abs(z - high) <= tolerance) {free_flags |= 2u;}
+    for (auto & b : bands) {
+      const double center = (static_cast<double>(b.bin) + 0.5) * height_band_m;
+      if (std::abs(z - center) <= tolerance) {b.free_this_frame = true;}
+    }
   }
 
   bool applyFree(int64_t stamp, int frames, int64_t max_gap)
   {
-    if (last_hit == stamp || free_flags != 3u || stamp <= last_miss) {return false;}
-    if (!occupied) {return true;}  // contradictory evidence invalidates pending hits
-    if (last_miss == 0 || stamp - last_miss > max_gap) {misses = 0;}
-    last_miss = stamp;
-    return ++misses >= frames;
+    if (last_hit == stamp || bands.empty()) {return false;}
+    if (!occupied) {
+      return allFreeThisFrame();  // contradictory evidence invalidates pending hits
+    }
+    for (auto it = bands.begin(); it != bands.end();) {
+      auto & b = *it;
+      if (!b.free_this_frame || stamp <= b.last_miss) {++it; continue;}
+      if (b.last_miss == 0 || stamp - b.last_miss > max_gap) {b.misses = 0;}
+      b.last_miss = stamp;
+      if (++b.misses >= frames) {it = bands.erase(it);} else {++it;}
+    }
+    // Never turn an unobserved occupied column into free space by age alone.
+    return bands.empty();
   }
 };
 

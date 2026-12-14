@@ -192,7 +192,7 @@ local_costmap:
         evidence_hit_window_s: 0.5
         evidence_clear_frames: 3
         evidence_clear_max_gap_s: 1.0
-        evidence_clear_height_tolerance: 0.10  # metres in odom, match observed obstacle height
+        evidence_clear_height_tolerance: 0.10  # metres in odom, match observed 10 cm height bands
         evidence_max_scan_age_s: 0.5  # stale scan makes costmap not current
         evidence_self_filter_enabled: false  # enable only after measuring physical body Z bounds
         evidence_self_min_z: 0.0  # base_link metres; uncalibrated

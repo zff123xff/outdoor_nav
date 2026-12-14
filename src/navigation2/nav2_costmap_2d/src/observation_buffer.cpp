@@ -61,7 +61,8 @@ ObservationBuffer::ObservationBuffer(
   std::string sensor_frame,
   tf2::Duration tf_tolerance,
   std::string height_reference_frame, double height_reference_ground_z,
-  std::string self_crop_frame, temporal_evidence::CropBox self_crop_box)
+  std::string self_crop_frame, temporal_evidence::CropBox self_crop_box,
+  bool retain_clearing_cloud)
 : tf2_buffer_(tf2_buffer),
   observation_keep_time_(rclcpp::Duration::from_seconds(observation_keep_time)),
   expected_update_rate_(rclcpp::Duration::from_seconds(expected_update_rate)),
@@ -71,6 +72,7 @@ ObservationBuffer::ObservationBuffer(
   height_reference_ground_z_(height_reference_ground_z),
   self_crop_frame_(std::move(self_crop_frame)),
   self_crop_box_(std::move(self_crop_box)),
+  retain_clearing_cloud_(retain_clearing_cloud),
   topic_name_(topic_name),
   min_obstacle_height_(min_obstacle_height), max_obstacle_height_(max_obstacle_height),
   obstacle_max_range_(obstacle_max_range), obstacle_min_range_(obstacle_min_range),
@@ -225,6 +227,13 @@ void ObservationBuffer::bufferCloud(const sensor_msgs::msg::PointCloud2 & cloud)
     modifier.resize(point_count);
     observation_cloud.header.stamp = cloud.header.stamp;
     observation_cloud.header.frame_id = global_frame_cloud.header.frame_id;
+    // Keep the full self-cropped cloud only in temporal mode. Ground and
+    // above-band returns cannot mark obstacles, but their rays may clear
+    // observed heights. Publish the paired snapshot only after filtering succeeds.
+    if (retain_clearing_cloud_) {
+      latest_clearing_cloud_ =
+        std::make_shared<sensor_msgs::msg::PointCloud2>(std::move(global_frame_cloud));
+    }
     last_self_cropped_ = cropped;
     if (!self_crop_frame_.empty()) {
       RCLCPP_INFO_THROTTLE(logger_, *clock_, 2000,

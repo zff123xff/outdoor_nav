@@ -286,7 +286,8 @@ void ObstacleLayer::onInitialize()
           global_frame_,
           sensor_frame, tf2::durationFromSec(transform_tolerance),
           height_reference_frame, height_reference_ground_z,
-          self_crop_enabled_ ? self_crop_frame_ : std::string(), self_crop_box_)));
+          self_crop_enabled_ ? self_crop_frame_ : std::string(), self_crop_box_,
+          temporal_evidence_enabled_)));
 
     // check if we'll add this buffer to our marking observation buffers
     if (marking) {
@@ -676,6 +677,7 @@ void ObstacleLayer::updateTemporalEvidence(
   buffer->getObservations(observations);
   const bool buffer_current = buffer->isCurrent();
   const size_t cropped = buffer->lastSelfCropped();
+  const auto clearing_cloud = buffer->latestClearingCloud();
   buffer->unlock();
   const int64_t now = clock_->now().nanoseconds();
   const auto ns = [](double seconds) {return static_cast<int64_t>(seconds * 1e9);};
@@ -691,6 +693,8 @@ void ObstacleLayer::updateTemporalEvidence(
   const int64_t key = stamp.nanoseconds();
   if (!temporal_evidence::fresh(key, now, ns(evidence_max_scan_age_s_)) ||
     key < last_evidence_stamp_ || cloud.header.frame_id != global_frame_ ||
+    !clearing_cloud || clearing_cloud->header.stamp != cloud.header.stamp ||
+    clearing_cloud->header.frame_id != global_frame_ ||
     !std::isfinite(obs.origin_.x) || !std::isfinite(obs.origin_.y) ||
     !std::isfinite(obs.origin_.z))
   {
@@ -758,18 +762,30 @@ void ObstacleLayer::updateTemporalEvidence(
   // Sensor-fixed self crop has already run before the height filter in
   // ObservationBuffer. Do not transform/crop the same scan again here.
   struct Point {double x, y, z;};
-  struct Hit {int count{0}; double low{0.0}, high{0.0};};
+  struct Hit {int count{0}; std::vector<int64_t> bins;};
   std::vector<Point> rays;
   std::unordered_map<unsigned int, Hit> hits;
+  // Clearing uses the full sensor-fixed self-cropped scan, NOT the height
+  // filtered marking cloud. In particular ground returns can be endpoints.
+  const auto & ray_cloud = *clearing_cloud;
+  if (ray_cloud.width != 0 && ray_cloud.height != 0 && !ray_cloud.data.empty()) {
+    rays.reserve(static_cast<size_t>(ray_cloud.width) * ray_cloud.height);
+    sensor_msgs::PointCloud2ConstIterator<float> x(ray_cloud, "x"),
+      y(ray_cloud, "y"), z(ray_cloud, "z");
+    for (; x != x.end(); ++x, ++y, ++z) {
+      const double px = *x, py = *y, pz = *z;
+      if (std::isfinite(px) && std::isfinite(py) && std::isfinite(pz) &&
+        !self_return(px, py, pz))
+      {rays.push_back({px, py, pz});}
+    }
+  }
   if (cloud.width != 0 && cloud.height != 0 && !cloud.data.empty()) {
-    rays.reserve(static_cast<size_t>(cloud.width) * cloud.height);
     sensor_msgs::PointCloud2ConstIterator<float> x(cloud, "x"), y(cloud, "y"), z(cloud, "z");
     for (; x != x.end(); ++x, ++y, ++z) {
       const double px = *x, py = *y, pz = *z;
       if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
         self_return(px, py, pz))
       {continue;}
-      rays.push_back({px, py, pz});
       if (pz < min_obstacle_height_ || pz > max_obstacle_height_) {continue;}
       const double range = std::hypot(std::hypot(px - obs.origin_.x, py - obs.origin_.y),
         pz - obs.origin_.z);
@@ -778,9 +794,7 @@ void ObstacleLayer::updateTemporalEvidence(
         !worldToMap(px, py, mx, my))
       {continue;}
       auto & hit = hits[getIndex(mx, my)];
-      if (hit.count == 0) {hit.low = hit.high = pz;}
-      hit.low = std::min(hit.low, pz);
-      hit.high = std::max(hit.high, pz);
+      temporal_evidence::addHeightBand(hit.bins, temporal_evidence::heightBand(pz));
       if (hit.count < min_points_per_cell_) {++hit.count;}
     }
   }
@@ -793,7 +807,7 @@ void ObstacleLayer::updateTemporalEvidence(
   const auto hit_window = ns(evidence_hit_window_s_);
   for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
     auto & c = it->second;
-    c.free_flags = 0;
+    c.resetFrame();
     if (!c.occupied) {
       c.expire(key, hit_window);
       if (c.pending.empty()) {it = evidence_cells_.erase(it); continue;}
@@ -803,8 +817,7 @@ void ObstacleLayer::updateTemporalEvidence(
   // Any valid hit in this frame vetoes clearing, even below marking threshold.
   for (const auto & entry : hits) {
     auto & c = evidence_cells_[entry.first];
-    c.hit(key, entry.second.count, entry.second.low, entry.second.high,
-      min_points_per_cell_, hit_window);
+    c.hit(key, entry.second.count, entry.second.bins, min_points_per_cell_, hit_window);
     if (c.occupied && costmap_[entry.first] != LETHAL_OBSTACLE) {
       costmap_[entry.first] = LETHAL_OBSTACLE;
       touch_cell(entry.first);
@@ -841,7 +854,7 @@ void ObstacleLayer::updateTemporalEvidence(
       raytraceLine([&](unsigned int index) {
           if (index >= lookup.size()) {return;}
           auto * c = lookup[index];
-          if (!c || c->free_flags == 3u) {return;}
+          if (!c || c->allFreeThisFrame()) {return;}
           double wx, wy;
           mapToWorld(index % size_x_, index / size_x_, wx, wy);
           const double along = (wx - ox) * ux + (wy - oy) * uy;
@@ -851,7 +864,7 @@ void ObstacleLayer::updateTemporalEvidence(
         }, sx, sy, ex, ey);
     }
   }
-  size_t cleared = 0;
+  size_t cleared = 0, occupied_bands = 0;
   for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
     auto & c = it->second;
     if (c.applyFree(key, evidence_clear_frames_, ns(evidence_clear_max_gap_s_))) {
@@ -861,14 +874,17 @@ void ObstacleLayer::updateTemporalEvidence(
         ++cleared;
       }
       it = evidence_cells_.erase(it);
-    } else {++it;}
+    } else {
+      if (c.occupied) {occupied_bands += c.bands.size();}
+      ++it;
+    }
   }
   last_evidence_stamp_ = key;
   evidence_ready_ = true;
   current_ = true;
   RCLCPP_DEBUG_THROTTLE(logger_, *clock_, 1000,
-    "[TEMPORAL_OBSTACLE_UPDATE] stamp_ns=%lld rays=%zu self_cropped=%zu hit_cells=%zu tracked_cells=%zu cleared=%zu elapsed_ms=%.2f",
-    static_cast<long long>(key), rays.size(), cropped, hits.size(), evidence_cells_.size(), cleared,
+    "[TEMPORAL_OBSTACLE_UPDATE] stamp_ns=%lld rays=%zu self_cropped=%zu hit_cells=%zu tracked_cells=%zu occupied_bands=%zu cleared=%zu elapsed_ms=%.2f",
+    static_cast<long long>(key), rays.size(), cropped, hits.size(), evidence_cells_.size(), occupied_bands, cleared,
     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 }
 
