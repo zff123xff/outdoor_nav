@@ -78,4 +78,11 @@ ament_export_dependencies(
   tf2_geometry_msgs
 )
 
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(route_progress_test test/route_progress_test.cpp)
+  target_include_directories(route_progress_test PRIVATE include)
+  add_test(NAME route_progress_test COMMAND route_progress_test)
+endif()
+
 ament_package()

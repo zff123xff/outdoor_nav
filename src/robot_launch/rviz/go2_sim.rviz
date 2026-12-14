@@ -38,13 +38,28 @@ Visualization Manager:
         Durability Policy: Transient Local
         Reliability Policy: Reliable
     - Class: rviz_default_plugins/Path
-      Name: Tracking path
+      Name: Global planner path
       Enabled: true
       Topic:
-        Value: /robot/received_global_plan
+        Value: /robot/global_path
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+      Color: 25; 255; 70
+      Line Style: Billboards
+      Line Width: 0.04
+      Buffer Length: 1
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.04
+    - Class: rviz_default_plugins/Path
+      Name: Local planner path
+      Enabled: true
+      Topic:
+        Value: /robot/local_plan
         Reliability Policy: Reliable
         Durability Policy: Volatile
-      Color: 25; 255; 70
+      Color: 190; 80; 255
       Line Style: Billboards
       Line Width: 0.035
       Buffer Length: 1
@@ -53,8 +68,8 @@ Visualization Manager:
         Y: 0
         Z: 0.04
     - Class: rviz_default_plugins/Path
-      Name: Collision projection
-      Enabled: true
+      Name: Collision projection (diagnostic)
+      Enabled: false
       Topic:
         Value: /robot/lookahead_collision_arc
         Reliability Policy: Reliable
@@ -64,8 +79,8 @@ Visualization Manager:
       Line Width: 0.025
       Buffer Length: 1
     - Class: rviz_default_plugins/PointStamped
-      Name: Lookahead point
-      Enabled: true
+      Name: Lookahead point (diagnostic)
+      Enabled: false
       Topic:
         Value: /robot/lookahead_point
         Reliability Policy: Reliable
