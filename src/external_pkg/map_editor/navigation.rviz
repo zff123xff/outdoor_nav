@@ -70,12 +70,12 @@ Visualization Manager:
         Reliability Policy: Reliable
         Durability Policy: Transient Local
     - Class: rviz_default_plugins/Path
-      Name: Planned path
+      Name: Global planner path
       Enabled: true
       Topic:
         Value: "/@ROBOT_NS@/global_path"
         Reliability Policy: Reliable
-        Durability Policy: Volatile
+        Durability Policy: Transient Local
       Color: 30; 255; 80
       Line Style: Billboards
       Line Width: 0.04

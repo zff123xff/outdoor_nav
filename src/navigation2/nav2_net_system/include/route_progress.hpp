@@ -24,10 +24,12 @@ public:
         std::hypot(points_[i].x - points_[i - 1].x, points_[i].y - points_[i - 1].y);
     }
     progress_ = 0.0;
+    confirmed_ = 0.0;
     have_anchor_ = false;
   }
 
   double progress() const {return progress_;}
+  double confirmed() const {return confirmed_;}
   double total() const {return cumulative_.empty() ? 0.0 : cumulative_.back();}
   const std::vector<double> & cumulative() const {return cumulative_;}
 
@@ -68,7 +70,8 @@ public:
   // Only a successful FollowPath action may confirm a slice endpoint.
   void confirm(double arc)
   {
-    progress_ = std::clamp(std::max(progress_, arc), 0.0, total());
+    confirmed_ = std::clamp(std::max(confirmed_, arc), 0.0, total());
+    progress_ = confirmed_;
     have_anchor_ = false;
   }
 
@@ -76,6 +79,7 @@ private:
   std::vector<RoutePoint> points_;
   std::vector<double> cumulative_;
   double progress_{0.0};
+  double confirmed_{0.0};
   RoutePoint anchor_{0.0, 0.0};
   bool have_anchor_{false};
 };
