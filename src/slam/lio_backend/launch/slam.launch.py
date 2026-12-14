@@ -74,6 +74,8 @@ def make_nodes(context):
                  'mapping.extrinsic_est_en': False,
                  'mapping.extrinsic_T': mounts['fastlio_extrinsic_T'],
                  'mapping.extrinsic_R': mounts['fastlio_extrinsic_R'],
+                 'initialization.base_imu_T': mounts['base_imu_T'],
+                 'initialization.base_imu_R': mounts['base_imu_R'],
                  'pcd_save.pcd_save_en': False,
              }])
     backend_node = Node(package='lio_backend', executable='lio_backend_node', name='lio_backend',

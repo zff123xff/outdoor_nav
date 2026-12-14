@@ -126,6 +126,11 @@ install(
 
 if(BUILD_TESTING)
   enable_testing()
+  add_executable(initial_odom_frame_test test/initial_odom_frame.cpp)
+  target_include_directories(initial_odom_frame_test PRIVATE include)
+  target_link_libraries(initial_odom_frame_test Eigen3::Eigen)
+  target_compile_options(initial_odom_frame_test PRIVATE -UNDEBUG)
+  add_test(NAME initial_odom_frame COMMAND initial_odom_frame_test)
   add_executable(lidar_backlog_test test/lidar_backlog.cpp)
   target_include_directories(lidar_backlog_test PRIVATE include)
   target_compile_options(lidar_backlog_test PRIVATE -UNDEBUG)

@@ -46,6 +46,8 @@ cmd = [str(WORKSPACE / 'build/fast_lio/fastlio_mapping'), '--ros-args',
        '-p', 'point_filter_num:=1', '-p', 'filter_size_surf:=0.15', '-p', 'filter_size_map:=0.15',
        '-p', 'mapping.extrinsic_est_en:=false',
        '-p', 'mapping.extrinsic_T:=[0.0,0.0,0.0]',
+        '-p', 'initialization.base_imu_T:=[0.0,0.0,0.0]',
+        '-p', 'initialization.base_imu_R:=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]',
        '-p', 'mapping.extrinsic_R:=[1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0]',
        # Compressed but self-consistent bounds for a short test run.
        '-p', 'recovery.waiting_timeout_s:=0.4',

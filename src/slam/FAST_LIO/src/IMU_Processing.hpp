@@ -26,6 +26,7 @@
 #include "use-ikfom.hpp"
 #include "imu_trajectory_history.hpp"
 #include "fast_lio_state_validation.hpp"
+#include "initial_odom_frame.hpp"
 
 /// *************Preconfiguration
 
@@ -463,6 +464,11 @@ class ImuProcess
   void set_extrinsic(const V3D &transl, const M3D &rot);
   void set_extrinsic(const V3D &transl);
   void set_extrinsic(const MD(4,4) &T);
+  void set_initial_base_mount(const V3D &translation, const M3D &rotation)
+  {
+    initial_base_imu_translation_ = translation;
+    initial_base_imu_rotation_ = rotation;
+  }
   void set_gyr_cov(const V3D &scaler);
   void set_acc_cov(const V3D &scaler);
   void set_gyr_bias_cov(const V3D &b_g);
@@ -542,7 +548,7 @@ class ImuProcess
   size_t diagnostic_imu_sample_count = 0;
 
  private:
-  void IMU_init(const MeasureGroup &meas, FastLioFilter &kf_state, int &N);
+  bool IMU_init(const MeasureGroup &meas, FastLioFilter &kf_state, int &N);
   ImuProcessOutput UndistortPcl(const MeasureGroup &meas, FastLioFilter &kf_state,
                                 PointCloudXYZI &pcl_in_out, bool mid360_timing);
   ImuPropagationResult propagate_imu_interval(const ImuMessagePtr &left,
@@ -553,6 +559,8 @@ class ImuProcess
   ImuPropagationContext propagation_context_;
   M3D Lidar_R_wrt_IMU;
   V3D Lidar_T_wrt_IMU;
+  M3D initial_base_imu_rotation_ = M3D::Identity();
+  V3D initial_base_imu_translation_ = V3D::Zero();
   double start_timestamp_;
   int    init_iter_num = 1;
   bool   b_first_frame_ = true;
@@ -628,7 +636,7 @@ void ImuProcess::set_acc_bias_cov(const V3D &b_a)
   propagation_context_.cov_bias_acc = b_a;
 }
 
-void ImuProcess::IMU_init(const MeasureGroup &meas, FastLioFilter &kf_state, int &N)
+bool ImuProcess::IMU_init(const MeasureGroup &meas, FastLioFilter &kf_state, int &N)
 {
   /** 1. initializing the gravity, gyro bias, acc and gyro covariance
    ** 2. normalize the acceleration measurenments to unit gravity **/
@@ -670,14 +678,14 @@ void ImuProcess::IMU_init(const MeasureGroup &meas, FastLioFilter &kf_state, int
   }
   state_ikfom init_state = kf_state.get_x();
 
-  // Use the minimum world-frame rotation that aligns measured gravity with
-  // world down. Gravity does not constrain yaw, so this is only a local heading
-  // convention. The accelerometer specific-force direction is opposite to gravity.
-  const V3D gravity_body = -propagation_context_.mean_acc.normalized();
-  const V3D gravity_world = init_state.rot * gravity_body;
-  const Eigen::Quaterniond gravity_leveling = Eigen::Quaterniond::FromTwoVectors(
-      gravity_world, V3D(0.0, 0.0, -1.0));
-  init_state.rot = SO3(gravity_leveling.toRotationMatrix() * init_state.rot.toRotationMatrix());
+  // Cold initialization only, before the first map/pose output.
+  M3D r_odom_imu;
+  V3D p_odom_imu;
+  if (!fast_lio_initialization::gravity_aligned_base_origin(
+      propagation_context_.mean_acc, initial_base_imu_rotation_,
+      initial_base_imu_translation_, r_odom_imu, p_odom_imu)) return false;
+  init_state.rot = SO3(r_odom_imu);
+  init_state.pos = p_odom_imu;
   init_state.grav = S2(V3D(0.0, 0.0, -G_m_s2));
 
   init_state.bg  = propagation_context_.mean_gyr;
@@ -694,6 +702,7 @@ void ImuProcess::IMU_init(const MeasureGroup &meas, FastLioFilter &kf_state, int
   init_P(21,21) = init_P(22,22) = 0.00001; 
   kf_state.change_P(init_P);
   propagation_context_.last_imu = meas.imu.back();
+  return true;
 
 }
 
@@ -979,7 +988,14 @@ ImuProcessOutput ImuProcess::Process(const MeasureGroup &meas,
       out.result = ImuProcessResult::kDropLidar;
       return out;
     }
-    IMU_init(init_meas, kf_state, init_iter_num);
+    if (!IMU_init(init_meas, kf_state, init_iter_num)) {
+      Reset();
+      b_first_frame_ = true;
+      out.result = ImuProcessResult::kDropLidar;
+      RCLCPP_WARN(rclcpp::get_logger("fast_lio.initialization"),
+          "Cannot initialize gravity-aligned base origin: invalid gravity or vertical forward axis");
+      return out;
+    }
     propagation_context_.last_imu = init_meas.imu.back();
     propagation_context_.has_imu_reference = true;
     propagation_context_.integration_end_ns = imu_stamp_ns(propagation_context_.last_imu);
@@ -998,6 +1014,10 @@ ImuProcessOutput ImuProcess::Process(const MeasureGroup &meas,
       imu_need_init_ = false;
       propagation_context_.cov_acc = propagation_context_.cov_acc_scale;
       propagation_context_.cov_gyr = propagation_context_.cov_gyr_scale;
+      const auto initialized = kf_state.get_x();
+      RCLCPP_INFO(rclcpp::get_logger("fast_lio.initialization"),
+          "[ODOM_ORIGIN] datum=initial_base_link imu_position=(%.6f,%.6f,%.6f) z=gravity_up x=base_forward_horizontal",
+          initialized.pos(0), initialized.pos(1), initialized.pos(2));
       std::cout << "IMU Initial Done" << std::endl;
       fout_imu.open(DEBUG_FILE_DIR("imu.txt"), ios::out);
     }

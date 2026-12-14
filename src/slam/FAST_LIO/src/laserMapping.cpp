@@ -2316,6 +2316,8 @@ public:
         this->declare_parameter<int>("pcd_save.interval", -1);
         this->declare_parameter<vector<double>>("mapping.extrinsic_T", vector<double>());
         this->declare_parameter<vector<double>>("mapping.extrinsic_R", vector<double>());
+        this->declare_parameter<vector<double>>("initialization.base_imu_T", vector<double>());
+        this->declare_parameter<vector<double>>("initialization.base_imu_R", vector<double>());
 
         this->get_parameter_or<bool>("publish.path_en", path_en, true);
         this->get_parameter_or<bool>("publish.effect_map_en", effect_pub_en, false);
@@ -2472,6 +2474,22 @@ public:
         Lidar_T_wrt_IMU<<VEC_FROM_ARRAY(extrinT);
         Lidar_R_wrt_IMU<<MAT_FROM_ARRAY(extrinR);
         p_imu->set_extrinsic(Lidar_T_wrt_IMU, Lidar_R_wrt_IMU);
+        const auto base_imu_t = this->get_parameter("initialization.base_imu_T").as_double_array();
+        const auto base_imu_r = this->get_parameter("initialization.base_imu_R").as_double_array();
+        if (base_imu_t.size() != 3 || base_imu_r.size() != 9) {
+            throw std::runtime_error("initialization.base_imu_T/R must come from shared sensor mounts");
+        }
+        V3D initial_base_imu_t;
+        M3D initial_base_imu_r;
+        for (int i = 0; i < 3; ++i) {
+            initial_base_imu_t(i) = base_imu_t[i];
+            for (int j = 0; j < 3; ++j) initial_base_imu_r(i,j) = base_imu_r[3*i+j];
+        }
+        if (!initial_base_imu_t.allFinite() ||
+            !fast_lio_initialization::valid_rotation(initial_base_imu_r)) {
+            throw std::runtime_error("initialization.base_imu_T/R must be a finite rigid transform");
+        }
+        p_imu->set_initial_base_mount(initial_base_imu_t, initial_base_imu_r);
         p_imu->set_gyr_cov(V3D(gyr_cov, gyr_cov, gyr_cov));
         p_imu->set_acc_cov(V3D(acc_cov, acc_cov, acc_cov));
         p_imu->set_gyr_bias_cov(V3D(b_gyr_cov, b_gyr_cov, b_gyr_cov));
