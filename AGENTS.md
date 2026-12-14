@@ -682,3 +682,9 @@ map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互
 ### SLAM 源码目录约束
 
 - SLAM 相关 ROS 包统一位于 `src/slam/`，保持 ROS package 名、接口、参数及 TF 语义不变。迁移时同步更新测试、诊断脚本和文档的源路径；旧路径的构建缓存需要重新配置。ikd-Tree 源码随 FAST-LIO 一起直接管理。
+
+### Localization TF publication decoupling
+
+- In PCD localization mode, only accepted NDT results update the committed map→odom relation. Match observation stamp, commit ROS time and effective TF publication stamp are independent. Never compare a delayed match against the latest effective TF stamp when deciding whether it may commit.
+- Publish the committed piecewise-constant relation from validated real odometry sample timestamps, monotonically, without waiting for NDT. No publication while relocation is active/blocked, no map or committed correction exists, or odometry/correction observation is stale. Do not use now() as an effective TF stamp. Keep the adapter the sole map TF broadcaster; mapping mode is unchanged.
+- Initial publication limits: odom age 0.30 s, accepted correction observation age 2.0 s; these are engineering limits requiring NX drift and latency validation. Failed matches do not extend correction validity. Controller freshness and timeout parameters stay unchanged. A stale committed relocation may require a fresh successful tracking update before TF resumes.

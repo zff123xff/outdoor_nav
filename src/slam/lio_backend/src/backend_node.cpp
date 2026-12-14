@@ -1,4 +1,5 @@
 #include "backend_statistics.hpp"
+#include "correction_timing.hpp"
 #include "exact_crop_index.hpp"
 #include "relocalization_quality.hpp"
 #include "voxel_ray_evidence.hpp"
@@ -409,6 +410,8 @@ class Backend : public rclcpp::Node {
     max_ndt_calls_ = declare_parameter<int>("relocalization_max_total_ndt_calls", 80);
     max_pair_age_s_ = positive("localization_max_pair_age_s", 2.0);
     max_future_stamp_s_ = positive("localization_max_future_stamp_s", 0.10);
+    tf_max_odom_age_s_ = positive("localization_tf_max_odom_age_s", 0.30);
+    tf_max_correction_age_s_ = positive("localization_tf_max_correction_age_s", 2.0);
     allow_high_confidence_early_exit_ = declare_parameter<bool>("relocalization_allow_high_confidence_early_exit", false);
     high_max_xy_correction_m_ = positive("relocalization_high_max_xy_correction_m", 0.5);
     high_max_yaw_correction_deg_ = positive("relocalization_high_max_yaw_correction_deg", 5.0);
@@ -809,15 +812,36 @@ class Backend : public rclcpp::Node {
       publish_diagnostic(event.str());
     }
   }
-  // Caller holds state_mutex_. Localization mode only. A stamp already sent
-  // must not later be reused for a different correction.
-  bool publish_localization_correction_locked(const builtin_interfaces::msg::Time &stamp) {
-    const int64_t key = stamp_ns(stamp);
-    if (!map_to_odom_ || key <= 0 ||
-        (last_localization_tf_stamp_ && key <= *last_localization_tf_stamp_)) return false;
+  // Called only by the validated localization odometry callback. The accepted
+  // correction is a piecewise-constant map->odom relation, not a new observation.
+  // Never stamp it with wall time or with an unvalidated odometry sample.
+  void publish_localization_on_odom(const builtin_interfaces::msg::Time &stamp) {
+    // Do not wait behind a reload or a commit. A subsequent odom callback retries.
+    // Keep the established request -> state lock order, including publication,
+    // so a failed/active relocation or map reload cannot race an old correction.
+    std::unique_lock<std::mutex> request_lock(request_mutex_, std::try_to_lock);
+    if (!request_lock.owns_lock() || active_request_ || relocation_blocked_) return;
+    std::unique_lock<std::mutex> state_lock(state_mutex_, std::try_to_lock);
+    if (!state_lock.owns_lock() || !map_to_odom_ || !target_ || worker_stopping_.load()) return;
+    const int64_t key = stamp_ns(stamp), current = now().nanoseconds();
+    if (!correction_timing_.can_publish(key, current, tf_max_odom_age_s_,
+                                       tf_max_correction_age_s_, max_future_stamp_s_)) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+          "[LOCALIZATION_TF_HELD] odom_age_s=%.3f correction_observation_age_s=%.3f "
+          "last_published_ns=%lld",
+          (static_cast<long double>(current) - key) * 1e-9L > 0
+              ? static_cast<double>((static_cast<long double>(current) - key) * 1e-9L) : 0.0,
+          static_cast<double>((static_cast<long double>(current) -
+                               correction_timing_.observation_ns) * 1e-9L),
+          static_cast<long long>(correction_timing_.published_ns));
+      return;
+    }
     publish_map_to_odom(*map_to_odom_, stamp);
-    last_localization_tf_stamp_ = key;
-    return true;
+    correction_timing_.published_ns = key;
+    RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 2000,
+        "[LOCALIZATION_TF_PUBLISHED] observation_ns=%lld commit_ros_ns=%lld effective_ns=%lld",
+        static_cast<long long>(correction_timing_.observation_ns),
+        static_cast<long long>(correction_timing_.commit_ros_ns), static_cast<long long>(key));
   }
   bool localization_stamp_fresh(int64_t stamp) const {
     const int64_t current = now().nanoseconds();
@@ -1000,6 +1024,7 @@ class Backend : public rclcpp::Node {
           static_cast<long long>(odom_stamp));
       return;
     }
+    if (mode_ == "localization") publish_localization_on_odom(m.header.stamp);
     {
       std::lock_guard<std::mutex> lock(pair_mutex_);
       odoms_[odom_stamp] = m;
@@ -1320,11 +1345,9 @@ class Backend : public rclcpp::Node {
         if (request.map_generation != item.map_generation) return;
         if (const char *failure = request_budget_failure_locked(request, monotonic_now_ns())) {
           fail_active_request_locked(failure);
-          publish_localization_correction_locked(item.odom.header.stamp);
           return;
         }
         if (!request.click_map_odom || item.stamp < request.click_reference_stamp_ns || request.in_flight) {
-          publish_localization_correction_locked(item.odom.header.stamp);
           return;
         }
         input.request_id = request.id;
@@ -1342,9 +1365,8 @@ class Backend : public rclcpp::Node {
             ? 0 : static_cast<size_t>(max_ndt_calls_) - started_calls;
         input.allow_full_search = request.full_search_runs < static_cast<size_t>(max_full_search_runs_);
       } else if (relocation_blocked_) {
-        // Failed relocation: keep the last verified relation, do not run tracking
-        // or advertise another success until a new valid request is committed.
-        publish_localization_correction_locked(item.odom.header.stamp);
+        // Preserve the last verified relation internally; stop refreshing TF
+        // and do not resume tracking until a new valid relocation commits.
         return;
       } else if (input.committed_correction_snapshot) {
         input.candidate_prior = *input.committed_correction_snapshot * odom_imu;
@@ -1353,9 +1375,8 @@ class Backend : public rclcpp::Node {
         publish_status("waiting_initialpose");
         return;
       }
-      // Do not publish the previous correction at this stamp before alignment.
-      // Exactly one correction (new on success, old on rejection) is emitted
-      // for this processed pair; a long alignment may create a TF freshness gap.
+      // Matching only computes/commits the correction. Valid odometry callbacks
+      // independently publish the last committed relation within its age budget.
     }
 
     CancellationToken token;
@@ -1455,8 +1476,8 @@ class Backend : public rclcpp::Node {
     else if (!std::isfinite(result.fitness) ||
         !quality_passes(result.quality, input.quality_config))
       reject = "commit_quality_gate";
-    else if (input.sensor_stamp_ns <= 0 || (last_localization_tf_stamp_ &&
-        input.sensor_stamp_ns <= *last_localization_tf_stamp_)) reject = "nonmonotonic_commit_stamp";
+    else if (!correction_timing_.can_commit(input.sensor_stamp_ns))
+      reject = "nonmonotonic_commit_stamp";
     else if (!input.relocalization_request && !localization_stamp_fresh(input.sensor_stamp_ns))
       reject = "tracking_result_stale";
 
@@ -1467,9 +1488,8 @@ class Backend : public rclcpp::Node {
       if (!valid_rigid_pose(*correction)) reject = "invalid_correction";
     }
     if (reject) {
-      // Failure must never change map_to_odom_ or correction_generation_.
-      if (localization_stamp_fresh(input.sensor_stamp_ns))
-        publish_localization_correction_locked(input.paired_odometry.header.stamp);
+      // Failure must never change map_to_odom_, correction generation, or
+      // accepted observation time. The odometry publisher enforces expiry.
       if (input.relocalization_request) {
         RCLCPP_WARN(get_logger(), "[RELOCALIZATION_%s] request_id=%zu attempt_id=%zu reason=%s ndt_calls=%zu",
             result.ambiguous ? "AMBIGUOUS" : "RETRY", input.request_id, input.attempt_id, reject,
@@ -1500,7 +1520,7 @@ class Backend : public rclcpp::Node {
     ++correction_generation_;
     candidate_map_to_odom_.reset();
     initialpose_clicked_base_.reset();
-    publish_localization_correction_locked(input.paired_odometry.header.stamp);
+    correction_timing_.commit(input.sensor_stamp_ns, now().nanoseconds());
     if (input.relocalization_request) relocation_blocked_ = false;
     publish_status("localization_committed");
     if (input.relocalization_request) {
@@ -2818,6 +2838,7 @@ class Backend : public rclcpp::Node {
     ++map_generation_;
     target_.reset(); registration_map_.reset();
     map_to_odom_.reset(); candidate_map_to_odom_.reset();
+    correction_timing_.invalidate();
     ++correction_generation_;
     latest_raw_.reset();
     initialpose_clicked_base_.reset();
@@ -3598,9 +3619,11 @@ class Backend : public rclcpp::Node {
   double ambiguity_inlier_rmse_gap_m_ = 0.02;
   // request_mutex_: a failed/active relocation cannot be cleared by tracking.
   bool relocation_blocked_ = false;
-  // state_mutex_: only the localization worker advances these stamps.
+  // state_mutex_: pair stamp belongs to matcher, observation/commit and
+  // effective TF time are independent; both use the request -> state lock order.
   std::optional<int64_t> last_localization_pair_stamp_;
-  std::optional<int64_t> last_localization_tf_stamp_;
+  lio_timing::CorrectionTiming correction_timing_;
+  double tf_max_odom_age_s_ = 0.30, tf_max_correction_age_s_ = 2.0;
   double max_alignment_translation_,max_alignment_angle_;
   double search_xy_ = 2.0, search_step_ = 1.0, search_yaw_deg_ = 15.0, search_yaw_step_deg_ = 15.0;
   double local_search_xy_ = 0.5, local_search_step_ = 0.5;

@@ -37,6 +37,12 @@
     quality_high_inlier_rmse_m: 0.15
     quality_high_full_rmse_m: 0.35
 
+    # Localization TF is driven by real, validated odometry timestamps, not NDT completion.
+    # Stop refreshing TF if odom or the last accepted NDT observation exceeds its budget.
+    # Correction age is an initial engineering limit; validate drift on the robot.
+    localization_tf_max_odom_age_s: 0.30
+    localization_tf_max_correction_age_s: 2.0
+
     # Bounded request budget; logical timeout does not interrupt an active PCL align().
     relocalization_data_wait_timeout_s: 3.0
     relocalization_request_timeout_s: 15.0
