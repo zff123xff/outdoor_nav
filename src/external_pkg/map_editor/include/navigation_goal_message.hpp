@@ -68,3 +68,11 @@ inline NavigationCellState checkNavigationOccupancyCell(const QByteArray &data,
     if (value >= 99) return NavigationCellState::Occupied;
     return value == 0 ? NavigationCellState::Free : NavigationCellState::SoftInflated;
 }
+
+// Admission is deliberately weaker than path feasibility. Unknown is sent to
+// the planner; only its runtime allow_unknown policy decides reachability.
+inline bool navigationGoalCellMaySubmit(NavigationCellState state)
+{
+    return state == NavigationCellState::Free || state == NavigationCellState::SoftInflated ||
+           state == NavigationCellState::Unknown;
+}

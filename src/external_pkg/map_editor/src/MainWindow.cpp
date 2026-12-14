@@ -54,6 +54,7 @@
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -1442,7 +1443,7 @@ void MainWindow::refreshToolLegend()
         legendLabel_->setText(tr("【选初始位置】在已导入的地图上按下并拖动：起点是 X/Y，箭头方向是朝向；在右侧设置 Z 后发送初始位姿。\n%1").arg(common));
         return;
     case kToolNavigationGoal:
-        legendLabel_->setText(tr("【选取目标点】在 PCD/栅格俯视地图上按下确定位置，拖动确定 yaw，松开后确认目标；按 ESC 退出。PCD 仅提供几何预览，发送还需新鲜定位 TF 与已知可通行格。按住空格可临时平移，滚轮缩放。\n%1").arg(common));
+        legendLabel_->setText(tr("【选取目标点】在 PCD/栅格俯视地图上按下确定位置，拖动确定 yaw，松开后确认目标；按 ESC 退出。PCD 仅提供几何预览；目标可达性、未知区域与路径碰撞由导航后端判断。按住空格可临时平移，滚轮缩放。\n%1").arg(common));
         return;
     default:
         legendLabel_->setText(tr("请选择左侧工具。"));
@@ -2015,13 +2016,19 @@ MainWindow::~MainWindow()
     if (saveProcess_ &&
         (saveProcess_->state() != QProcess::NotRunning || saveProcessGroupId_ > 0))
         stopProcessGroup(saveProcess_, saveProcessGroupId_, 1000);
-    if (navigationGoalProcess_ && navigationGoalProcess_->state() != QProcess::NotRunning) {
-        navigationGoalProcess_->terminate();
-        if (!navigationGoalProcess_->waitForFinished(1000)) {
-            navigationGoalProcess_->kill();
-            navigationGoalProcess_->waitForFinished(1000);
+    // Disconnect before waiting: finished handlers otherwise mutate the list.
+    for (auto *process : navigationGoalProcesses_) {
+        process->disconnect(this);
+        if (process->state() != QProcess::NotRunning) {
+            process->terminate();
+            if (!process->waitForFinished(1000)) {
+                process->kill();
+                process->waitForFinished(1000);
+            }
         }
     }
+    navigationGoalProcesses_.clear();
+    navigationGoalProcess_ = nullptr;
 }
 
 bool MainWindow::remoteMode() const
@@ -2857,8 +2864,6 @@ bool MainWindow::validateNavigationGoal(QString *reason)
             return false;
         }
     }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-
     const QString ns = namespaceEdit_->text().trimmed();
     const QString actionPrefix = ns.isEmpty() ? QString() : QStringLiteral("/") + ns;
     const QStringList requiredActions{
@@ -2927,8 +2932,17 @@ bool MainWindow::validateNavigationGoal(QString *reason)
         return false;
     }
 
-    const double x = networkX_->value();
-    const double y = networkY_->value();
+    // The editor is a task submission client, not a second planner.
+    // An available, current global costmap may veto a definite hard collision
+    // or out-of-map goal. Unknown and soft costs are interpreted by NavFn;
+    // stale/missing previews and static/live display grids are not admission gates.
+    const double x = networkX_->value(), y = networkY_->value();
+    if (!std::isfinite(x) || !std::isfinite(y) ||
+        !std::isfinite(networkZ_->value()) || !std::isfinite(networkYaw_->value())) {
+        if (reason) *reason = tr("目标坐标或朝向无效");
+        return false;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const bool costmapFresh = globalCostmap_.receiptTimeMs > 0 &&
         now >= globalCostmap_.receiptTimeMs && now - globalCostmap_.receiptTimeMs <= 2500;
     if (costmapFresh) {
@@ -2940,65 +2954,35 @@ bool MainWindow::validateNavigationGoal(QString *reason)
         const NavigationCellState state = checkNavigationOccupancyCell(globalCostmap_.data,
             globalCostmap_.width, globalCostmap_.height, globalCostmap_.resolution,
             globalCostmap_.originX, globalCostmap_.originY, globalCostmap_.originYaw, x, y);
-        if (state == NavigationCellState::Free || state == NavigationCellState::SoftInflated)
-            return true;
-        if (reason) {
-            switch (state) {
-            case NavigationCellState::Outside:
-                *reason = tr("目标超出当前全局代价地图范围"); break;
-            case NavigationCellState::Unknown:
-                *reason = tr("目标位于全局代价地图未知区域"); break;
-            case NavigationCellState::Occupied:
-                *reason = tr("目标位于内切碰撞区或致命障碍"); break;
-            default:
-                *reason = tr("全局代价地图数据无效"); break;
+        if (!navigationGoalCellMaySubmit(state)) {
+            if (reason) {
+                switch (state) {
+                case NavigationCellState::Outside:
+                    *reason = tr("目标超出当前全局代价地图范围"); break;
+                case NavigationCellState::Occupied:
+                    *reason = tr("目标位于内切碰撞区或致命障碍"); break;
+                default:
+                    *reason = tr("全局代价地图数据无效"); break;
+                }
             }
-        }
-        return false;
-    }
-
-    QString gridReason;
-    QString expectedStaticGridPath;
-    if (!activePcdMode || tomogramPathEdit_->text().trimmed().isEmpty()) {
-        const QString candidate = QDir(mapDirectoryEdit_->text().trimmed())
-                                      .filePath(QStringLiteral("map.yaml"));
-        if (QFileInfo(candidate).isFile())
-            expectedStaticGridPath = QFileInfo(candidate).absoluteFilePath();
-    }
-    const auto normalizedPath = [](const QString &path) {
-        const QFileInfo info(path);
-        const QString canonical = info.canonicalFilePath();
-        return QDir::cleanPath(canonical.isEmpty() ? info.absoluteFilePath() : canonical);
-    };
-    const bool staticGridMatches = view_->hasStaticGrid() && !expectedStaticGridPath.isEmpty() &&
-        !loadedRasterMapPath_.isEmpty() &&
-        normalizedPath(loadedRasterMapPath_) == normalizedPath(expectedStaticGridPath);
-    if (staticGridMatches) {
-        if (!view_->isStaticGridCellFree(x, y, &gridReason)) {
-            if (reason) *reason = tr("静态栅格不可通行：%1").arg(gridReason);
             return false;
         }
-        return true;
     }
-    const bool liveGridFresh = liveMapReceiptTimeMs_ > 0 && now >= liveMapReceiptTimeMs_ &&
-                               now - liveMapReceiptTimeMs_ <= 2500;
-    if (view_->hasLiveGrid() && liveMapFrame_ == mapFrame && liveGridFresh) {
-        if (!view_->isLiveGridCellFree(x, y, &gridReason)) {
-            if (reason) *reason = tr("实时栅格不可通行：%1").arg(gridReason);
-            return false;
-        }
-        return true;
-    }
-    if (reason) *reason = tr("当前没有新鲜全局代价地图或与已加载地图匹配的已知自由栅格；PCD 的未知空间不能视作可通行");
-    return false;
+    return true;
 }
 
 void MainWindow::sendNavigationGoal()
 {
     if (remoteMode() && !requireRemoteConnection())
         return;
-    if (navigationGoalProcess_ && navigationGoalProcess_->state() != QProcess::NotRunning) {
-        navigationGoalStatus_->setText(tr("上一导航目标仍在等待结果"));
+    if (navigationGoalSubmitting_)
+        return;
+    QScopedValueRollback<bool> submitting(navigationGoalSubmitting_, true);
+    // Do not send a second request while the first is still awaiting admission.
+    // Once accepted, NetNavigator owns preemption and cancels its previous goal.
+    if (navigationGoalProcess_ && navigationGoalProcess_->state() != QProcess::NotRunning &&
+        !navigationGoalOutput_.contains(QStringLiteral("Goal accepted"), Qt::CaseInsensitive)) {
+        navigationGoalStatus_->setText(tr("上一目标尚未收到接受确认，请稍后重试"));
         return;
     }
     QString reason;
@@ -3017,32 +3001,51 @@ void MainWindow::sendNavigationGoal()
     const QStringList args{QStringLiteral("action"), QStringLiteral("send_goal"), endpoint,
                            QStringLiteral("nav2_msgs/action/NavigateToPose"), goal,
                            QStringLiteral("--feedback")};
-    if (!navigationGoalProcess_) {
-        navigationGoalProcess_ = new QProcess(this);
-        connect(navigationGoalProcess_, &QProcess::readyReadStandardOutput,
-                this, &MainWindow::readNavigationGoalProcess);
-        connect(navigationGoalProcess_, &QProcess::readyReadStandardError,
-                this, &MainWindow::readNavigationGoalProcess);
-        connect(navigationGoalProcess_, &QProcess::started, this, [this] {
-            navigationGoalStatus_->setText(tr("目标命令已启动，等待 Nav2 接受/完成"));
-        });
-        connect(navigationGoalProcess_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
-            navigationGoalStatus_->setText(tr("发送命令失败：%1").arg(navigationGoalProcess_->errorString()));
-            appendOperationLog(tr("导航目标命令错误：%1").arg(navigationGoalProcess_->errorString()));
-        });
-        connect(navigationGoalProcess_, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-                this, [this](int code, QProcess::ExitStatus) {
-            readNavigationGoalProcess();
-            if (code == 0) {
-                const bool succeeded = navigationGoalOutput_.contains(QStringLiteral("SUCCEEDED"), Qt::CaseInsensitive);
-                navigationGoalStatus_->setText(succeeded ? tr("导航 Action 报告 SUCCEEDED")
-                    : tr("Action 命令结束（代码 0）；结果状态见 ROS / 操作日志"));
-            } else {
-                navigationGoalStatus_->setText(tr("导航 Action 失败/被拒绝（代码 %1）").arg(code));
-            }
-            appendOperationLog(tr("NavigateToPose 命令结束，退出码 %1").arg(code));
-        });
-    }
+    // Keep older CLI clients alive until the server reports their terminal
+    // result. Killing a CLI/SSH process is not a ROS Action cancellation.
+    // Only the newest request may update the target status widget.
+    auto *process = new QProcess(this);
+    navigationGoalProcess_ = process;
+    navigationGoalProcesses_.append(process);
+    connect(process, &QProcess::readyReadStandardOutput, this,
+            [this, process] { readNavigationGoalProcess(process); });
+    connect(process, &QProcess::readyReadStandardError, this,
+            [this, process] { readNavigationGoalProcess(process); });
+    connect(process, &QProcess::started, this, [this, process] {
+        if (navigationGoalProcess_ == process)
+            navigationGoalStatus_->setText(tr("目标命令已启动，等待 Nav2 接受"));
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (navigationGoalProcess_ == process)
+            navigationGoalStatus_->setText(tr("目标命令错误：%1；若旧目标未被抢占，可能仍在执行")
+                .arg(process->errorString()));
+        appendOperationLog(tr("导航目标命令错误：%1").arg(process->errorString()));
+        if (error == QProcess::FailedToStart) {
+            if (navigationGoalProcess_ == process) navigationGoalProcess_ = nullptr;
+            navigationGoalProcesses_.removeAll(process);
+            process->deleteLater();
+        }
+    });
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            this, [this, process](int code, QProcess::ExitStatus) {
+        readNavigationGoalProcess(process);
+        if (navigationGoalProcess_ == process) {
+            if (navigationGoalOutput_.contains(QStringLiteral("Goal rejected"), Qt::CaseInsensitive))
+                navigationGoalStatus_->setText(tr("Nav2 拒绝目标；此前任务可能仍在执行"));
+            else if (code == 0 && navigationGoalOutput_.contains(QStringLiteral("SUCCEEDED"), Qt::CaseInsensitive))
+                navigationGoalStatus_->setText(tr("导航 Action 报告 SUCCEEDED"));
+            else if (navigationGoalOutput_.contains(QStringLiteral("ABORTED"), Qt::CaseInsensitive))
+                navigationGoalStatus_->setText(tr("导航后端报告 ABORTED，请查看规划/控制日志"));
+            else if (navigationGoalOutput_.contains(QStringLiteral("CANCELED"), Qt::CaseInsensitive))
+                navigationGoalStatus_->setText(tr("导航后端报告 CANCELED"));
+            else
+                navigationGoalStatus_->setText(tr("导航命令结束（代码 %1），请查看 Action 结果").arg(code));
+            navigationGoalProcess_ = nullptr;
+        }
+        appendOperationLog(tr("NavigateToPose 命令结束，退出码 %1").arg(code));
+        navigationGoalProcesses_.removeAll(process);
+        process->deleteLater();
+    });
     navigationGoalOutput_.clear();
     navigationGoalStatus_->setText(tr("正在发送到 %1，目标 (%2, %3, %4) yaw=%5°")
         .arg(endpoint).arg(networkX_->value(), 0, 'f', 3).arg(networkY_->value(), 0, 'f', 3)
@@ -3050,28 +3053,32 @@ void MainWindow::sendNavigationGoal()
     appendOperationLog(tr("发送 NavigateToPose：%1 frame=%2 x=%3 y=%4 z=%5 yaw=%6°")
         .arg(endpoint, frame).arg(networkX_->value(), 0, 'f', 8).arg(networkY_->value(), 0, 'f', 8)
         .arg(networkZ_->value(), 0, 'f', 8).arg(networkYaw_->value(), 0, 'f', 6));
-    startRosProcess(navigationGoalProcess_, args);
+    startRosProcess(process, args);
 }
 
-void MainWindow::readNavigationGoalProcess()
+void MainWindow::readNavigationGoalProcess(QProcess *process)
 {
-    if (!navigationGoalProcess_)
+    if (!process)
         return;
-    const QString output = QString::fromUtf8(navigationGoalProcess_->readAllStandardOutput()) +
-                          QString::fromUtf8(navigationGoalProcess_->readAllStandardError());
+    const QString output = QString::fromUtf8(process->readAllStandardOutput()) +
+                          QString::fromUtf8(process->readAllStandardError());
     if (output.isEmpty())
         return;
-    navigationGoalOutput_ += output;
-    if (navigationGoalOutput_.size() > 100000)
-        navigationGoalOutput_.remove(0, navigationGoalOutput_.size() - 100000);
+    if (navigationGoalProcess_ == process) {
+        navigationGoalOutput_ += output;
+        if (navigationGoalOutput_.size() > 100000)
+            navigationGoalOutput_.remove(0, navigationGoalOutput_.size() - 100000);
+    }
     const QStringList lines = output.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     for (const QString &line : lines) {
         appendLog(tr("NavigateToPose"), line.contains(QStringLiteral("reject"), Qt::CaseInsensitive) ? 30 : 20,
                   line.trimmed());
+        if (navigationGoalProcess_ != process)
+            continue;
         if (line.contains(QStringLiteral("Goal rejected"), Qt::CaseInsensitive))
-            navigationGoalStatus_->setText(tr("Nav2 拒绝了导航目标"));
+            navigationGoalStatus_->setText(tr("Nav2 拒绝目标；此前任务可能仍在执行"));
         else if (line.contains(QStringLiteral("Goal accepted"), Qt::CaseInsensitive))
-            navigationGoalStatus_->setText(tr("Nav2 已接受目标，导航执行中"));
+            navigationGoalStatus_->setText(tr("Nav2 已接受目标，导航执行中（可提交新目标）"));
     }
 }
 

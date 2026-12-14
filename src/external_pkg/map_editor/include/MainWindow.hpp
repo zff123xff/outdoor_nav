@@ -79,7 +79,7 @@ private slots:
     void selectNavigationGoalTool();
     void cancelNavigationGoalSelection();
     void sendNavigationGoal();
-    void readNavigationGoalProcess();
+    void readNavigationGoalProcess(QProcess *process);
     void saveMappingResults();
     void onGpsGoalRequested(double latitude, double longitude, double altitude);
     void connectRemote();
@@ -194,6 +194,8 @@ private:
     QProcess *taskProcess_ = nullptr;
     QProcess *saveProcess_ = nullptr;
     QProcess *navigationGoalProcess_ = nullptr;
+    QVector<QProcess *> navigationGoalProcesses_;
+    bool navigationGoalSubmitting_ = false;
     QProcess *rvizProcess_ = nullptr;
     QTemporaryFile *rvizConfigFile_ = nullptr;
     qint64 navProcessGroupId_ = 0;

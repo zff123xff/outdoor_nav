@@ -274,7 +274,7 @@ int main(int argc, char **argv)
                  "confirmed free costmap cell passes") ||
         !require(checkNavigationOccupancyCell(costmap, 2, 2, 1.0, 1.0, 2.0, 0.0,
                  2.5, 2.5) == NavigationCellState::Unknown,
-                 "unknown costmap cell is rejected") ||
+                 "unknown costmap cell is classified separately") ||
         !require(checkNavigationOccupancyCell(costmap, 2, 2, 1.0, 1.0, 2.0, 0.0,
                  1.5, 3.5) == NavigationCellState::SoftInflated,
                  "soft inflation cost 65 remains traversable") ||
@@ -293,6 +293,14 @@ int main(int argc, char **argv)
         !require(checkNavigationOccupancyCell(costmap, 2, 2, 1.0, 1.0, 2.0, 0.0,
                  4.0, 2.5) == NavigationCellState::Outside,
                  "out-of-map goal is rejected")) return 1;
+    if (!require(navigationGoalCellMaySubmit(NavigationCellState::Free) &&
+                 navigationGoalCellMaySubmit(NavigationCellState::SoftInflated) &&
+                 navigationGoalCellMaySubmit(NavigationCellState::Unknown),
+                 "free, soft and unknown goals are submitted to planner") ||
+        !require(!navigationGoalCellMaySubmit(NavigationCellState::Occupied) &&
+                 !navigationGoalCellMaySubmit(NavigationCellState::Outside) &&
+                 !navigationGoalCellMaySubmit(NavigationCellState::Invalid),
+                 "hard obstacles, map bounds and invalid fresh snapshots remain blocked")) return 1;
     std::cout << "PASS: PCD picking, drag yaw, camera transform, grid parity, validation and Escape\n";
     return 0;
 }

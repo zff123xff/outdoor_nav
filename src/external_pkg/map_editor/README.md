@@ -41,9 +41,9 @@ or the only PCD). Selecting a PCD file also refreshes this local preview.
 The local project root is located above the running editor executable; no PCD
 is downloaded from the remote host. Missing local files are reported in the
 operation log. Keep local and remote copies of the selected map consistent.
-Navigation paths remain remote project-relative paths. PCD previews do not
-authorize goals in unknown space; existing localization and traversability
-checks still apply.
+Navigation paths remain remote project-relative paths. PCD previews are not
+traversability maps; the navigation backend decides path feasibility and
+unknown-space policy.
 The remote project path and navigation parameter file still refer directly to
 the remote filesystem. Stop navigation before changing the SSH target. Closing the
 editor stops the navigation processes it launched.
@@ -198,11 +198,14 @@ Sending is blocked unless the editor has a map, a fresh `map → base_link` TF
 exists in the selected robot's map frame, the `NavigateToPose`,
 `compute_path_to_pose`, and `follow_path` actions are available, and the active
 localization node reports the same map file currently shown in the editor. A
-fresh global costmap is checked first. If it is unavailable, a known-free cell
-in the loaded static/live OccupancyGrid is accepted; occupied, inflated,
-unknown, out-of-bounds, and masked cells are rejected. PCD geometry alone has
-no free/unknown semantics, so PCD-only preview does not authorize sending
-without a costmap. The editor never moves an invalid goal to a nearby cell.
+fresh global costmap, when available, provides only a hard-collision and
+map-boundary precheck (including frame and data validity). Unknown cells and
+soft inflation are not rejected by the editor. Missing/stale costmap previews
+and static/live display grids do not block submission. The planner owns
+allow_unknown, goal tolerance and reachability; the controller owns physical
+collision protection. The editor never silently moves a goal. Once a goal is
+accepted, a new goal may be submitted; NetNavigator preempts the old mission.
+Old CLI feedback cannot overwrite the latest request's status.
 
 Build the focused mouse/coordinate and payload checks with:
 
