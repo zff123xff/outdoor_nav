@@ -1,4 +1,5 @@
 #include "backend_statistics.hpp"
+#include "exact_crop_index.hpp"
 #include "relocalization_quality.hpp"
 #include "voxel_ray_evidence.hpp"
 #include "online_dynamic_detector.hpp"
@@ -1056,6 +1057,14 @@ class Backend : public rclcpp::Node {
       clouds_.erase(ci);
     }
     stats_.count(BackendStatistics::Event::ExactPair);
+    // A pair can expire while waiting for its counterpart. Do not spend
+    // dynamic-detector copying or worker capacity on it in localization mode.
+    if (mode_ == "localization" && !localization_stamp_fresh(key)) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+          "[MATCH_INPUT_DROPPED] reason=stale_before_enqueue stamp=%lld",
+          static_cast<long long>(key));
+      return;
+    }
     // Diagnostic failure must never prevent the original NDT pair enqueue.
     if (online_dynamic_) online_dynamic_->offer(odom, cloud);
     size_t dropped_now = 0;
@@ -1252,6 +1261,14 @@ class Backend : public rclcpp::Node {
       return;
     }
 
+    // Check again after queueing, before allocating and converting the cloud.
+    // The locked check below still guards freshness and monotonicity at use.
+    if (!localization_stamp_fresh(item.stamp)) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+          "[MATCH_INPUT_DROPPED] reason=stale_before_conversion stamp=%lld",
+          static_cast<long long>(item.stamp));
+      return;
+    }
     Cloud::Ptr raw_source = std::make_shared<Cloud>();
     try { pcl::fromROSMsg(item.cloud, *raw_source); }
     catch (const std::exception &error) {
@@ -1876,6 +1893,10 @@ class Backend : public rclcpp::Node {
     const Cloud *map_identity = nullptr;
     pcl::Indices crop_indices;
     TargetCache target;
+    // Worker-owned index; invalidate on loaded map identity or generation.
+    lio_backend::ExactCropIndex<pcl::Indices::value_type> crop_index;
+    const Cloud *crop_index_map_identity = nullptr;
+    uint64_t crop_index_generation = 0;
   };
   TargetCache online_target_;
   struct AlignmentReply {
@@ -1982,14 +2003,25 @@ class Backend : public rclcpp::Node {
     }
     const Eigen::Vector3f center = center_map_base.translation().cast<float>();
     const float radius = static_cast<float>(input.solver_config.target_crop_radius_m);
-    pcl::CropBox<pcl::PointXYZI> crop;
-    crop.setInputCloud(input.target_map);
-    crop.setMin(Eigen::Vector4f(center.x() - radius, center.y() - radius,
-                                center.z() - radius, 1.0f));
-    crop.setMax(Eigen::Vector4f(center.x() + radius, center.y() + radius,
-                                center.z() + radius, 1.0f));
+    if (context.crop_index_map_identity != input.target_map.get() ||
+        context.crop_index_generation != input.map_generation) {
+      context.crop_index.reset(*input.target_map);
+      context.crop_index_map_identity = input.target_map.get();
+      context.crop_index_generation = input.map_generation;
+    }
+    const Eigen::Vector4f crop_min(center.x() - radius, center.y() - radius,
+                                  center.z() - radius, 1.0f);
+    const Eigen::Vector4f crop_max(center.x() + radius, center.y() + radius,
+                                  center.z() + radius, 1.0f);
     pcl::Indices crop_indices;
-    crop.filter(crop_indices);
+    if (!context.crop_index.query(*input.target_map, crop_min.x(), crop_max.x(),
+          crop_min.y(), crop_max.y(), crop_min.z(), crop_max.z(), crop_indices)) {
+      pcl::CropBox<pcl::PointXYZI> crop;
+      crop.setInputCloud(input.target_map);
+      crop.setMin(crop_min);
+      crop.setMax(crop_max);
+      crop.filter(crop_indices);
+    }
     if (crop_indices.size() < 100) {
       output.reason = "target_crop_too_small";
       return output;
