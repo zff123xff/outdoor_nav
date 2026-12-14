@@ -1,0 +1,155 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c7bbe48..30c8aba 100755
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -126,6 +126,10 @@ install(
+ 
+ if(BUILD_TESTING)
+   enable_testing()
++  add_executable(lidar_backlog_test test/lidar_backlog.cpp)
++  target_include_directories(lidar_backlog_test PRIVATE include)
++  target_compile_options(lidar_backlog_test PRIVATE -UNDEBUG)
++  add_test(NAME lidar_backlog COMMAND lidar_backlog_test)
+   add_executable(fast_lio_state_validation_test test/fast_lio_state_validation.cpp)
+   target_include_directories(fast_lio_state_validation_test PRIVATE include ${EIGEN3_INCLUDE_DIR})
+   target_link_libraries(fast_lio_state_validation_test Eigen3::Eigen)
+diff --git a/include/lidar_backlog.hpp b/include/lidar_backlog.hpp
+new file mode 100644
+index 0000000..252f404
+--- /dev/null
++++ b/include/lidar_backlog.hpp
+@@ -0,0 +1,45 @@
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++
++namespace fast_lio_realtime {
++// Select only a completely IMU-covered scan. Bound the open-loop propagation
++// since the last committed LiDAR update; never remove any IMU samples here.
++// Times are real sensor nanoseconds. The caller owns all three LiDAR queues.
++constexpr int64_t kBacklogTriggerNs = 200000000;
++constexpr int64_t kMaximumAdvanceNs = 350000000;
++
++template <typename Timings>
++std::size_t select_scan(const Timings &timings, int64_t committed_ns,
++                        int64_t imu_tail_ns) {
++  if (timings.size() < 3 || committed_ns <= 0 || imu_tail_ns <= committed_ns)
++    return 0;
++  int64_t first_end = 0, previous_begin = 0, previous_end = 0, covered_end = 0;
++  std::size_t selected = 0;
++  for (std::size_t i = 0; i < timings.size(); ++i) {
++    const auto &t = timings[i];
++    if (t.stamp_ns <= 0 || t.point_time_max_offset_ns <= 0 ||
++        t.stamp_ns > std::numeric_limits<int64_t>::max() - t.point_time_max_offset_ns)
++      return 0;
++    const int64_t end = t.stamp_ns + t.point_time_max_offset_ns;
++    if (i == 0) {
++      first_end = end;
++      if (end <= committed_ns) return 0; // existing clock-reset handling
++    } else if (t.stamp_ns <= previous_begin || end <= previous_end) {
++      return 0; // leave abnormal sequences to existing validation
++    }
++    previous_begin = t.stamp_ns;
++    previous_end = end;
++    if (end > imu_tail_ns) break;
++    covered_end = end;
++    if (i > 0 && t.stamp_ns >= committed_ns &&
++        end - committed_ns <= kMaximumAdvanceNs)
++      selected = i;
++  }
++  // Require at least two scan periods of *covered* backlog, not merely a
++  // new scan still waiting for its right IMU bracket.
++  return covered_end >= first_end && covered_end - first_end >= kBacklogTriggerNs
++      ? selected : 0;
++}
++}  // namespace fast_lio_realtime
+diff --git a/src/laserMapping.cpp b/src/laserMapping.cpp
+index 4199b55..9b138cc 100755
+--- a/src/laserMapping.cpp
++++ b/src/laserMapping.cpp
+@@ -61,6 +61,7 @@
+ #include "recovery_estimator.hpp"
+ #include "recovery_commit.hpp"
+ #include "recovery_watchdog.hpp"
++#include "lidar_backlog.hpp"
+ #include "dynamic_map_clear.hpp"
+ #include "runtime_debug_stream.hpp"
+ #include <memory>
+@@ -2787,6 +2788,26 @@ private:
+         }
+         const bool diagnostics_enabled = get_parameter("diagnostics_enabled").as_bool();
+         lio_diagnostics_enabled.store(diagnostics_enabled, std::memory_order_relaxed);
++        // Only catch up after a valid LiDAR posterior, never during initialization,
++        // recovery or a prediction-only streak. The estimator lock serializes
++        // this with the sensor callbacks and the normal queue transaction.
++        if (p_pre->lidar_type == MID360 && last_valid_estimator_snapshot.valid &&
++            last_valid_estimator_snapshot.lidar_constrained &&
++            last_valid_estimator_snapshot.integration_end_ns == p_imu->integration_end_time_ns() &&
++            !imu_buffer.empty() && lidar_buffer.size() == time_buffer.size() &&
++            lidar_buffer.size() == raw_lidar_timing_buffer.size()) {
++            const auto skip = fast_lio_realtime::select_scan(raw_lidar_timing_buffer,
++                p_imu->integration_end_time_ns(), imu_stamp_ns(imu_buffer.back()));
++            if (skip > 0) {
++                for (std::size_t i = 0; i < skip; ++i) drop_front_lidar_frame();
++                lidar_imu_wait_active = false;
++                // Skipped scans cannot contribute dynamic-clearing evidence.
++                if (dynamic_clear_->enabled()) dynamic_clear_->invalidate();
++                RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
++                    "[LIO_BACKLOG] skipped_scans=%zu remaining=%zu; IMU queue preserved",
++                    skip, lidar_buffer.size());
++            }
++        }
+         if(sync_packages(Measures))
+         {
+             lidar_frame_diagnostics = LidarFrameDiagnostics{};
+@@ -2988,7 +3009,7 @@ private:
+             feats_down_world->resize(feats_down_size);
+ 
+             V3D ext_euler = SO3ToEuler(state_point.offset_R_L_I);
+-            fout_pre<<setw(20)<<Measures.lidar_beg_time - first_lidar_time<<" "<<euler_cur.transpose()<<" "<< state_point.pos.transpose()<<" "<<ext_euler.transpose() << " "<<state_point.offset_T_L_I.transpose()<< " " << state_point.vel.transpose() \
++            if (runtime_pos_log) fout_pre<<setw(20)<<Measures.lidar_beg_time - first_lidar_time<<" "<<euler_cur.transpose()<<" "<< state_point.pos.transpose()<<" "<<ext_euler.transpose() << " "<<state_point.offset_T_L_I.transpose()<< " " << state_point.vel.transpose() \
+             <<" "<<state_point.bg.transpose()<<" "<<state_point.ba.transpose()<<" "<<state_point.grav<< endl;
+ 
+             if(0) // If you need to see map point, change to "if(1)"
+diff --git a/test/lidar_backlog.cpp b/test/lidar_backlog.cpp
+new file mode 100644
+index 0000000..0e5ebf2
+--- /dev/null
++++ b/test/lidar_backlog.cpp
+@@ -0,0 +1,35 @@
++#include "lidar_backlog.hpp"
++#include <cassert>
++#include <deque>
++#include <limits>
++
++struct Timing { int64_t stamp_ns; int64_t point_time_max_offset_ns; };
++int main() {
++  constexpr int64_t ms = 1000000;
++  constexpr int64_t t = 1000 * ms;
++  std::deque<Timing> scans;
++  for (int i = 0; i < 13; ++i) scans.push_back({t + i * 100 * ms, 100 * ms});
++  using fast_lio_realtime::select_scan;
++  assert(select_scan(scans, t, t + 1300 * ms) == 2);
++  assert(select_scan(scans, t, t + 299 * ms) == 0);
++  assert(select_scan(scans, t, t + 300 * ms) == 2);
++  assert(select_scan(scans, 0, t + 1300 * ms) == 0);
++  assert(select_scan(scans, t - 400 * ms, t + 1300 * ms) == 0);
++  assert(select_scan(scans, t + 100 * ms, t + 1300 * ms) == 0);
++  auto bad = scans; bad[1].stamp_ns = bad[0].stamp_ns;
++  assert(select_scan(bad, t, t + 1300 * ms) == 0);
++  bad = scans; bad[1].point_time_max_offset_ns = 0;
++  assert(select_scan(bad, t, t + 1300 * ms) == 0);
++  bad = scans; bad[1].stamp_ns = std::numeric_limits<int64_t>::max();
++  assert(select_scan(bad, t, t + 1300 * ms) == 0);
++  // Catch-up advances at most 350 ms per accepted posterior.
++  int64_t committed = t;
++  while (scans.size() > 2) {
++    const auto skip = select_scan(scans, committed, t + 1300 * ms);
++    for (std::size_t i = 0; i < skip; ++i) scans.pop_front();
++    const auto end = scans.front().stamp_ns + scans.front().point_time_max_offset_ns;
++    assert(end > committed && end - committed <= 350 * ms);
++    committed = end; scans.pop_front();
++  }
++  assert(committed >= t + 1100 * ms);
++}
