@@ -226,6 +226,14 @@ public:
     pointCloud2Callback(std::make_shared<sensor_msgs::msg::PointCloud2>(cloud),
       observation_buffers_.front());
   }
+  size_t lastCropped()
+  {
+    auto & buffer = observation_buffers_.front();
+    buffer->lock();
+    const auto count = buffer->lastSelfCropped();
+    buffer->unlock();
+    return count;
+  }
 };
 
 TEST_F(ObstacleDensityTest, TemporalModeIntegration)
@@ -242,6 +250,7 @@ TEST_F(ObstacleDensityTest, TemporalModeIntegration)
   temporal_node->declare_parameter("evidence.points.data_type", std::string("PointCloud2"));
   temporal_node->declare_parameter("evidence.points.marking", true);
   temporal_node->declare_parameter("evidence.points.clearing", true);
+  temporal_node->declare_parameter("evidence.points.min_obstacle_height", .75);
   temporal_node->declare_parameter("evidence.points.max_obstacle_height", 3.0);
   temporal_node->declare_parameter("evidence.points.obstacle_max_range", 4.0);
   temporal_node->declare_parameter("evidence.points.raytrace_max_range", 4.0);
@@ -286,12 +295,18 @@ TEST_F(ObstacleDensityTest, TemporalModeIntegration)
       return static_cast<unsigned int>(rolling.getCostmap()->getCost(x, y));
     };
   // Crop is transformed from odom/map into the actual sensor frame.
-  feed(99.7, 5, .12f, .02f, .7f);
+  // This point would fail the height threshold (.75), but must still be
+  // counted by the earlier crop. A second crop hit is above that threshold.
+  feed(99.6, 5, .12f, .02f, .7f);
+  EXPECT_EQ(evidence->lastCropped(), 5u);
+  feed(99.7, 5, .12f, .02f, .8f);
+  EXPECT_EQ(evidence->lastCropped(), 5u);
   unsigned int cx, cy;
   ASSERT_TRUE(rolling.getCostmap()->worldToMap(.12, .02, cx, cy));
   EXPECT_EQ(rolling.getCostmap()->getCost(cx, cy), 0u);
   // A rear point outside the small crop still marks a real obstacle.
-  feed(99.8, 5, -.35f, .02f, .7f);
+  feed(99.8, 5, -.35f, .02f, .8f);
+  EXPECT_EQ(evidence->lastCropped(), 0u);
   ASSERT_TRUE(rolling.getCostmap()->worldToMap(-.35, .02, cx, cy));
   EXPECT_EQ(rolling.getCostmap()->getCost(cx, cy), 254u);
   feed(100., 2, 1.05f, .05f, .9f);

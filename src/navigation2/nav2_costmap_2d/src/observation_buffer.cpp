@@ -41,6 +41,7 @@
 #include <string>
 #include <vector>
 #include <chrono>
+#include <stdexcept>
 
 #include "tf2/convert.h"
 #include "sensor_msgs/point_cloud2_iterator.hpp"
@@ -59,7 +60,8 @@ ObservationBuffer::ObservationBuffer(
   std::string global_frame,
   std::string sensor_frame,
   tf2::Duration tf_tolerance,
-  std::string height_reference_frame, double height_reference_ground_z)
+  std::string height_reference_frame, double height_reference_ground_z,
+  std::string self_crop_frame, temporal_evidence::CropBox self_crop_box)
 : tf2_buffer_(tf2_buffer),
   observation_keep_time_(rclcpp::Duration::from_seconds(observation_keep_time)),
   expected_update_rate_(rclcpp::Duration::from_seconds(expected_update_rate)),
@@ -67,6 +69,8 @@ ObservationBuffer::ObservationBuffer(
   sensor_frame_(sensor_frame),
   height_reference_frame_(height_reference_frame),
   height_reference_ground_z_(height_reference_ground_z),
+  self_crop_frame_(std::move(self_crop_frame)),
+  self_crop_box_(std::move(self_crop_box)),
   topic_name_(topic_name),
   min_obstacle_height_(min_obstacle_height), max_obstacle_height_(max_obstacle_height),
   obstacle_max_range_(obstacle_max_range), obstacle_min_range_(obstacle_min_range),
@@ -77,6 +81,13 @@ ObservationBuffer::ObservationBuffer(
   clock_ = node->get_clock();
   logger_ = node->get_logger();
   last_updated_ = node->now();
+  if (!self_crop_frame_.empty()) {
+    if (!self_crop_box_.valid()) {throw std::invalid_argument("invalid self crop box");}
+    RCLCPP_INFO(logger_, "[SELF_CROP_CONFIG] topic=%s frame=%s min=(%.3f,%.3f,%.3f) max=(%.3f,%.3f,%.3f)",
+      topic_name_.c_str(), self_crop_frame_.c_str(),
+      self_crop_box_.min[0], self_crop_box_.min[1], self_crop_box_.min[2],
+      self_crop_box_.max[0], self_crop_box_.max[1], self_crop_box_.max[2]);
+  }
 }
 
 ObservationBuffer::~ObservationBuffer()
@@ -113,19 +124,66 @@ void ObservationBuffer::bufferCloud(const sensor_msgs::msg::PointCloud2 & cloud)
     observation_list_.front().obstacle_max_range_ = obstacle_max_range_;
     observation_list_.front().obstacle_min_range_ = obstacle_min_range_;
 
+    // First discard self returns in the sensor-fixed box. Keep original
+    // point records (including intensity/time fields) for all survivors.
+    // No masked return can become a height hit or a clearing ray.
+    sensor_msgs::msg::PointCloud2 cropped_cloud;
+    const sensor_msgs::msg::PointCloud2 * input = &cloud;
+    size_t cropped = 0;
+    const size_t raw_points = static_cast<size_t>(cloud.width) * cloud.height;
+    if (!self_crop_frame_.empty() && raw_points != 0) {
+      // MID360 uses tightly packed XYZ records. Reject malformed or padded
+      // input rather than letting iterators pair unrelated point records.
+      if (cloud.point_step == 0 ||
+        cloud.row_step != static_cast<size_t>(cloud.width) * cloud.point_step ||
+        cloud.data.size() != raw_points * cloud.point_step)
+      {
+        throw std::runtime_error("self crop requires tightly packed PointCloud2 records");
+      }
+      sensor_msgs::msg::PointCloud2 crop_coordinates;
+      const auto * coordinates = &cloud;
+      if (cloud.header.frame_id != self_crop_frame_) {
+        tf2_buffer_.transform(cloud, crop_coordinates, self_crop_frame_, tf_tolerance_);
+        coordinates = &crop_coordinates;
+      }
+      cropped_cloud = cloud;
+      cropped_cloud.height = 1;
+      cropped_cloud.width = 0;
+      cropped_cloud.row_step = 0;
+      cropped_cloud.data.clear();
+      cropped_cloud.data.reserve(cloud.data.size());
+      sensor_msgs::PointCloud2ConstIterator<float> x(*coordinates, "x"),
+        y(*coordinates, "y"), z(*coordinates, "z");
+      for (size_t i = 0; i < raw_points; ++i, ++x, ++y, ++z) {
+        if (self_crop_box_.contains(*x, *y, *z)) {
+          ++cropped;
+          continue;
+        }
+        const auto start = cloud.data.begin() + i * cloud.point_step;
+        cropped_cloud.data.insert(cropped_cloud.data.end(), start, start + cloud.point_step);
+        ++cropped_cloud.width;
+      }
+      cropped_cloud.row_step = cropped_cloud.width * cropped_cloud.point_step;
+      input = &cropped_cloud;
+    }
     sensor_msgs::msg::PointCloud2 global_frame_cloud;
-
-    // transform the point cloud
-    tf2_buffer_.transform(cloud, global_frame_cloud, global_frame_, tf_tolerance_);
+    // Empty scans (including all-cropped scans) carry no free-space evidence.
+    if (input->width == 0 || input->height == 0) {
+      global_frame_cloud = *input;
+      global_frame_cloud.header.frame_id = global_frame_;
+    } else {
+      tf2_buffer_.transform(*input, global_frame_cloud, global_frame_, tf_tolerance_);
+    }
     global_frame_cloud.header.stamp = cloud.header.stamp;
 
     // The body frame carries IMU-fused roll/pitch. Its XY plane approximates
     // local terrain; filter signed height there, retain physical global XYZ.
     sensor_msgs::msg::PointCloud2 height_cloud;
-    if (height_reference_frame_.empty() || height_reference_frame_ == global_frame_) {
+    if (global_frame_cloud.width == 0 || global_frame_cloud.height == 0 ||
+      height_reference_frame_.empty() || height_reference_frame_ == global_frame_) {
       height_cloud = global_frame_cloud;
     } else {
-      tf2_buffer_.transform(cloud, height_cloud, height_reference_frame_, tf_tolerance_);
+      tf2_buffer_.transform(*input, height_cloud, height_reference_frame_, tf_tolerance_);
     }
 
     // now we need to remove observations from the cloud that are below
@@ -145,6 +203,7 @@ void ObservationBuffer::bufferCloud(const sensor_msgs::msg::PointCloud2 & cloud)
     unsigned int point_count = 0;
 
     // copy over the points that are within our height bounds
+    if (cloud_size != 0) {
     sensor_msgs::PointCloud2ConstIterator<float> iter_z(height_cloud, "z");
     std::vector<unsigned char>::const_iterator iter_global = global_frame_cloud.data.begin(),
       iter_global_end = global_frame_cloud.data.end();
@@ -161,11 +220,18 @@ void ObservationBuffer::bufferCloud(const sensor_msgs::msg::PointCloud2 & cloud)
       }
     }
 
+    }
     // resize the cloud for the number of legal points
     modifier.resize(point_count);
     observation_cloud.header.stamp = cloud.header.stamp;
     observation_cloud.header.frame_id = global_frame_cloud.header.frame_id;
-  } catch (tf2::TransformException & ex) {
+    last_self_cropped_ = cropped;
+    if (!self_crop_frame_.empty()) {
+      RCLCPP_INFO_THROTTLE(logger_, *clock_, 2000,
+        "[SELF_CROP] topic=%s raw=%zu self_cropped=%zu after_height=%u",
+        topic_name_.c_str(), raw_points, cropped, point_count);
+    }
+  } catch (const std::exception & ex) {
     // if an exception occurs, we need to remove the empty observation from the list
     observation_list_.pop_front();
     RCLCPP_ERROR(

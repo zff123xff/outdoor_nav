@@ -47,6 +47,7 @@
 #include "tf2_sensor_msgs/tf2_sensor_msgs.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "nav2_costmap_2d/observation.hpp"
+#include "nav2_costmap_2d/temporal_evidence.hpp"
 #include "nav2_util/lifecycle_node.hpp"
 
 
@@ -86,7 +87,8 @@ public:
     std::string global_frame,
     std::string sensor_frame,
     tf2::Duration tf_tolerance,
-    std::string height_reference_frame = "", double height_reference_ground_z = 0.0);
+    std::string height_reference_frame = "", double height_reference_ground_z = 0.0,
+    std::string self_crop_frame = "", temporal_evidence::CropBox self_crop_box = {});
 
   /**
    * @brief  Destructor... cleans up
@@ -133,6 +135,9 @@ public:
    */
   void resetLastUpdated();
 
+  // Caller holds buffer lock, as for getObservations().
+  size_t lastSelfCropped() const {return last_self_cropped_;}
+
 private:
   /**
    * @brief  Removes any stale observations from the buffer list
@@ -149,6 +154,9 @@ private:
   std::string sensor_frame_;
   std::string height_reference_frame_;
   double height_reference_ground_z_;
+  const std::string self_crop_frame_;
+  const temporal_evidence::CropBox self_crop_box_;
+  size_t last_self_cropped_{0};
   std::list<Observation> observation_list_;
   std::string topic_name_;
   double min_obstacle_height_, max_obstacle_height_;
