@@ -39,6 +39,7 @@
 #include "nav2_costmap_2d/obstacle_layer.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -643,6 +644,7 @@ void ObstacleLayer::clearArea(int start_x, int start_y, int end_x, int end_y, bo
 void ObstacleLayer::updateTemporalEvidence(
   double * min_x, double * min_y, double * max_x, double * max_y)
 {
+  const auto started = std::chrono::steady_clock::now();
   // One snapshot of the newest buffered scan, shared by marking and clearing.
   // A costmap tick without a new sensor timestamp never counts another hit/miss.
   std::vector<Observation> observations;
@@ -823,12 +825,14 @@ void ObstacleLayer::updateTemporalEvidence(
         }, sx, sy, ex, ey);
     }
   }
+  size_t cleared = 0;
   for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
     auto & c = it->second;
     if (c.applyFree(key, evidence_clear_frames_, ns(evidence_clear_max_gap_s_))) {
       if (c.occupied) {
         costmap_[it->first] = FREE_SPACE;
         touch_cell(it->first);
+        ++cleared;
       }
       it = evidence_cells_.erase(it);
     } else {++it;}
@@ -836,6 +840,10 @@ void ObstacleLayer::updateTemporalEvidence(
   last_evidence_stamp_ = key;
   evidence_ready_ = true;
   current_ = true;
+  RCLCPP_DEBUG_THROTTLE(logger_, *clock_, 1000,
+    "[TEMPORAL_OBSTACLE_UPDATE] stamp_ns=%lld rays=%zu hit_cells=%zu tracked_cells=%zu cleared=%zu elapsed_ms=%.2f",
+    static_cast<long long>(key), rays.size(), hits.size(), evidence_cells_.size(), cleared,
+    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 }
 
 void
@@ -854,6 +862,9 @@ ObstacleLayer::updateBounds(
   if (temporal_evidence_enabled_) {
     useExtraBounds(min_x, min_y, max_x, max_y);
     updateTemporalEvidence(min_x, min_y, max_x, max_y);
+    // An empty but fresh scan must still allow the rolling master map to
+    // initialize/update; touching the robot position does not clear a cell.
+    touch(robot_x, robot_y, min_x, min_y, max_x, max_y);
     // A calibrated optional 3-D self mask uses acquisition-time pose.
     // Never blindly erase confirmed obstacles beneath the current footprint.
     return;
