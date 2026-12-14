@@ -29,7 +29,7 @@ def test_costmaps_use_global_map_and_local_odom():
 
 
 def test_only_bridge_and_global_adapter_own_dynamic_tf_edges():
-    fast_lio = (ROOT / 'src/external_pkg/slam/LIO/FAST_LIO/src/laserMapping.cpp').read_text(
+    fast_lio = (ROOT / 'src/slam/FAST_LIO/src/laserMapping.cpp').read_text(
         encoding='utf-8')
     assert 'TransformBroadcaster' not in fast_lio
     assert 'camera_init' not in fast_lio
@@ -41,7 +41,7 @@ def test_only_bridge_and_global_adapter_own_dynamic_tf_edges():
     assert 'lookupTransform(' in bridge
     assert 'odom_source * base_from_imu.inverse()' in bridge
 
-    backend = (ROOT / 'src/external_pkg/slam/LIO/lio_backend/src/backend_node.cpp').read_text(
+    backend = (ROOT / 'src/slam/lio_backend/src/backend_node.cpp').read_text(
         encoding='utf-8')
     assert 'TransformBroadcaster' not in backend
     assert '*map_match * raw.inverse()' in backend
@@ -68,8 +68,8 @@ def test_gps_mode_selects_mavros_odom_and_does_not_start_fast_lio():
 
 def test_active_fastlio_launch_profiles_share_mount_configuration():
     paths = (
-        'src/external_pkg/slam/LIO/lio_backend/launch/slam.launch.py',
-        'src/external_pkg/slam/LIO/FAST_LIO/launch/mapping.launch.py',
+        'src/slam/lio_backend/launch/slam.launch.py',
+        'src/slam/FAST_LIO/launch/mapping.launch.py',
         'src/robot_launch/robot_launch/bringup/network_nav.py',
         'src/slam/slam_debug_recorder/launch/slam_debug.launch.py',
     )
@@ -79,7 +79,7 @@ def test_active_fastlio_launch_profiles_share_mount_configuration():
         assert 'fastlio_extrinsic_T' in source and 'fastlio_extrinsic_R' in source, relative
         assert 'extrinsic_est_en' in source and 'False' in source, relative
 
-    profile_dir = ROOT / 'src/external_pkg/slam/LIO/FAST_LIO/config'
+    profile_dir = ROOT / 'src/slam/FAST_LIO/config'
     for profile in ('mid360.yaml', 'avia.yaml', 'horizon.yaml',
                     'ouster64.yaml', 'velodyne.yaml'):
         data = yaml.safe_load((profile_dir / profile).read_text(encoding='utf-8'))

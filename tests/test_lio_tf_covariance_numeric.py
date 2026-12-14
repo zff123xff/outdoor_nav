@@ -160,7 +160,7 @@ def test_bridge_pose_and_twist_nonzero_lever_arm_jacobians():
 
 
 def test_production_paths_apply_the_checked_jacobians():
-    fastlio = (ROOT / 'src/external_pkg/slam/LIO/FAST_LIO/src/laserMapping.cpp').read_text()
+    fastlio = (ROOT / 'src/slam/FAST_LIO/src/laserMapping.cpp').read_text()
     bridge = (ROOT / 'src/navigation2/nav2_input_bridge/src/input_bridge_node.cpp').read_text()
     assert 'pose_jacobian.block<3, 3>(3, 3) = R_odom_imu' in fastlio
     assert 'twist_jacobian.block<3, 3>(0, 3)' in fastlio
@@ -202,7 +202,7 @@ def test_new_map_origin_is_gravity_aligned_and_anchored_at_base():
         mapped_ground_z = (map_odom_rotation @ ground.T + map_odom_translation[:, None])[2]
         assert np.max(mapped_ground_z) - np.min(mapped_ground_z) < 1e-12
 
-    backend = (ROOT / 'src/external_pkg/slam/LIO/lio_backend/src/backend_node.cpp').read_text()
+    backend = (ROOT / 'src/slam/lio_backend/src/backend_node.cpp').read_text()
     start = backend.index('void initialize_new_map_origin(')
     end = backend.index('\n  void create_cloud_subscription()', start)
     initializer = backend[start:end]

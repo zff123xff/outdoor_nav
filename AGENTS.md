@@ -673,8 +673,12 @@ map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互
 ### FAST-LIO 积压追赶第一阶段
 
 - 本轮及后续定位实时性修改统一使用既有分支 `fix/localization-realtime`，不直接修改 slam。
-- FAST-LIO 仍为 gitlink，上传的源码在独立工作区修改；补丁位于 patches/fastlio_realtime.patch，需在真实 FAST-LIO 源码目录应用后才能参与构建。不能将父仓库补丁提交等同于子仓库源码已更新。
+- FAST-LIO 和 lio_backend 均为主仓库直接跟踪的普通源码包，分别位于 `src/slam/FAST_LIO` 与 `src/slam/lio_backend`；`src/slam/slam_debug_recorder` 保持不变。禁止恢复重复源码目录、嵌套 Git 指针或重复应用已合入的积压补丁。
 - MID360 在有效激光后验与当前传播终点一致时，允许从已获得 IMU 右侧覆盖的积压扫描中选择较新帧。触发条件为已覆盖扫描时间跨度至少 200 ms，单次跳帧追赶传播跨度上限 350 ms，均为待实机验证工程初值；不改变 IMU 硬断层阈值。
 - 三个激光队列同步移除被跳过的观测，保留所有未提交 IMU 样本，由既有事务传播、去畸变、状态与协方差校验及恢复机制决定是否提交。跳帧时使动态清理证据失效。禁止修改历史数据时间戳或安全检查。
 - runtime_pos_log_enable=false 时停止逐帧 pre-update 文件写入。
 - 已在用户上传的 FAST-LIO.zip 原始源码上通过补丁应用检查，并独立编译运行 C++17 lidar_backlog 测试。未完成 ROS/PCL 整体编译、真实 IMU 传播回归和 NX 验证；尚未改线程组织或实现硬队列上限。
+
+### SLAM 源码目录约束
+
+- SLAM 相关 ROS 包统一位于 `src/slam/`，保持 ROS package 名、接口、参数及 TF 语义不变。迁移时同步更新测试、诊断脚本和文档的源路径；旧路径的构建缓存需要重新配置。ikd-Tree 源码随 FAST-LIO 一起直接管理。

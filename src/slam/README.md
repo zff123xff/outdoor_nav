@@ -1,7 +1,7 @@
 # Go2-W LIO integration boundary
 
 The [FAST-LIO](https://github.com/hku-mars/FAST_LIO) ROS 2 source is checked
-out in `FAST_LIO/` with its pinned `ikd-Tree` submodule. Its ROS package name
+in `FAST_LIO/`, with `ikd-Tree` source tracked directly by the workspace. Its ROS package name
 is `fast_lio`. The MID360 PointCloud2 handler and public frame parameters are
 adapted for this workspace. The Livox ROS 2 driver is in
 `src/driver/livox_ros_driver2`.
@@ -37,7 +37,7 @@ incremental updates, and saved-map localization; see `lio_backend/README.md`.
 A successful build does not establish hardware data reception or calibration
 accuracy.
 
-`lio_backend/slam.launch.py` starts `slam_occupancy_grid_node` alongside
+`lio_backend/launch/slam.launch.py` starts `slam_occupancy_grid_node` alongside
 FAST-LIO and the backend. It queries TF2 at each cloud's timestamp to project
 the physical sensor cloud into `ns/map`. `pcd_to_grid` preserves its XY
 projection when the source PCD already follows the gravity-aligned map

@@ -152,10 +152,10 @@ snapshot() {
     echo "workspace_commit=$(git -C "$WS" rev-parse HEAD 2>/dev/null || echo unavailable)"
     echo "workspace_status:"; git -C "$WS" status --short 2>/dev/null || true
     echo "workspace_diff_stat:"; git -C "$WS" diff --stat 2>/dev/null || true
-    local fastlio="$WS/src/external_pkg/slam/LIO/FAST_LIO"
+    local fastlio="$WS/src/slam/FAST_LIO"
     echo "fast_lio_commit=$(git -C "$fastlio" rev-parse HEAD 2>/dev/null || echo unavailable)"
-    echo "fast_lio_status:"; git -C "$fastlio" status --short 2>/dev/null || true
-    echo "fast_lio_diff_stat:"; git -C "$fastlio" diff --stat 2>/dev/null || true
+    echo "fast_lio_status:"; git -C "$fastlio" status --short -- . 2>/dev/null || true
+    echo "fast_lio_diff_stat:"; git -C "$fastlio" diff --stat -- . 2>/dev/null || true
   } > "$SESSION/meta/git_state.txt"
   for node in "$node_prefix/fast_lio" "$node_prefix/lio_backend" \
               "$node_prefix/slam_occupancy_grid" "$node_prefix/nav2_input_bridge" "$node_prefix/map_editor"; do
@@ -165,7 +165,7 @@ snapshot() {
   for topic in "${TOPICS[@]}"; do
     timeout 8 ros2 topic info --verbose "$topic" >> "$SESSION/meta/qos_endpoints.txt" 2>&1 || true
   done
-  for f in "$WS/src/external_pkg/slam/LIO/FAST_LIO/config/mid360.yaml" \
+  for f in "$WS/src/slam/FAST_LIO/config/mid360.yaml" \
            "$WS/src/robot_launch/config/go2w_nav2.yaml"; do
     [[ -f "$f" ]] && cp -a "$f" "$SESSION/meta/"
   done

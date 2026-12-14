@@ -19,7 +19,7 @@
 
 下文用以下路径缩写。B 的行号均指同一个翻译单元。
 
-- L 为 `src/external_pkg/slam/LIO`，B 为 `src/external_pkg/slam/LIO/lio_backend/src/backend_node.cpp`，F 为 `src/external_pkg/slam/LIO/FAST_LIO/src/laserMapping.cpp`。
+- L 为 `src/slam`（历史审计时目录位于 `src/external_pkg/slam/LIO`），B 为 `src/slam/lio_backend/src/backend_node.cpp`，F 为 `src/slam/FAST_LIO/src/laserMapping.cpp`。
 - R 为 `src/robot_launch/robot_launch`，N 为 `src/navigation2`。
 - P 为本机 `/usr/include/pcl-1.12/pcl/registration`，D 为 `/usr/include/pcl-1.12/pcl/registration/impl/ndt.hpp`。这些是实际编译依赖，未将其他版本的库行为当作本机行为。
 
@@ -191,7 +191,7 @@ B284–318,683,1156,1966 的两线程执行器下，点击、云、odom、reload
 
 ```bash
 source "${CODEX_HOME:-$HOME/.codex}/ros/setup.bash"
-pkg=src/external_pkg/slam/LIO/lio_backend
+pkg=src/slam/lio_backend
 cmake -S "$pkg" -B /tmp/ndt.audit.build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build /tmp/ndt.audit.build --target lio_backend_node
 cmake -S "$pkg" -B /tmp/ndt.iter.build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLIO_NDT_ITERATION_TRACE=ON
