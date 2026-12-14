@@ -126,6 +126,8 @@ protected:
   virtual std::vector<geometry_msgs::msg::Point> localGoalFootprint() const
   {return costmap_ros_->getRobotFootprint();}
   bool prefer_supplied_path_{true};
+  // A predicted command collision rejects the supplied guide for this goal.
+  bool force_theta_replan_{false};
   bool block_inscribed_cost_{true};
   int local_path_smoothing_iterations_{2};
   /**

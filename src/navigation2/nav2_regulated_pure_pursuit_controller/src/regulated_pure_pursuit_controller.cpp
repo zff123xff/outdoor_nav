@@ -392,6 +392,7 @@ void RegulatedPurePursuitController::configure(
 void RegulatedPurePursuitController::cleanup()
 {
   path_hysteresis_.reset();
+  force_theta_replan_ = false;
   global_plan_progress_index_ = 0;
   global_base_s_ = 0.0;
   have_last_planning_goal_ = false;
@@ -409,6 +410,7 @@ void RegulatedPurePursuitController::cleanup()
 void RegulatedPurePursuitController::activate()
 {
   path_hysteresis_.reset();
+  force_theta_replan_ = false;
   global_plan_progress_index_ = 0;
   global_base_s_ = 0.0;
   have_last_planning_goal_ = false;
@@ -439,6 +441,7 @@ void RegulatedPurePursuitController::activate()
 void RegulatedPurePursuitController::deactivate()
 {
   path_hysteresis_.reset();
+  force_theta_replan_ = false;
   global_plan_progress_index_ = 0;
   global_base_s_ = 0.0;
   have_last_planning_goal_ = false;
@@ -539,6 +542,7 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
   auto old_plan = std::move(local_plan_);
   const char * allocation_stage = "goal checker";
   bool command_collision = false;
+  bool replan_after_collision = false;
   try {
 
   // Update for the current goal checker's state
@@ -704,6 +708,10 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
   if (use_collision_detection_ && isCollisionImminent(
       planning_pose, linear_vel, angular_vel, carrot_dist)) {
     command_collision = true;
+    // Do not try to escape a collision at the current pose by changing the guide.
+    // Only a blocked future command requests a different local route.
+    replan_after_collision = !inCollision(
+      planning_pose.pose.position.x, planning_pose.pose.position.y, pose_yaw);
     RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
       "[RPP_COMMAND_BLOCKED] mode=%s vx=%.4f wz=%.4f carrot=%.3f "
       "robot=(%.3f,%.3f,%.3f) frame=%s source=%s",
@@ -793,6 +801,11 @@ geometry_msgs::msg::TwistStamped RegulatedPurePursuitController::computeVelocity
       // A collision invalidates a sticky route even when other decisions roll back.
       path_hysteresis_.reset();
       have_last_planning_goal_ = false;
+      if (replan_after_collision) {
+        force_theta_replan_ = true;
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+          "[RPP_REPLAN] reason=predicted_collision next_source=theta_star");
+      }
     }
     throw;
   }
@@ -1250,6 +1263,7 @@ void RegulatedPurePursuitController::applyConstraints(
 void RegulatedPurePursuitController::setPlan(const nav_msgs::msg::Path & path)
 {
   if (path.poses.empty()) {
+    force_theta_replan_ = false;
     global_plan_ = path;
     local_plan_ = nav_msgs::msg::Path{};
     global_plan_progress_index_ = 0;
@@ -1289,6 +1303,16 @@ void RegulatedPurePursuitController::setPlan(const nav_msgs::msg::Path & path)
   if (log_path_trace_) {
     RCLCPP_INFO(logger_, "[RPP_TRACE_PLAN] plan=%llu points=%zu frame=%s",
       static_cast<unsigned long long>(plan_seq_), normalized.poses.size(), normalized.header.frame_id.c_str());
+  }
+  // A repeated global plan for the same goal must not undo collision feedback.
+  if (global_plan_.poses.empty() || global_plan_.header.frame_id != normalized.header.frame_id ||
+    planarDistance(global_plan_.poses.back(), normalized.poses.back()) > 1e-3 ||
+    std::abs(global_plan_.poses.back().pose.position.z -
+    normalized.poses.back().pose.position.z) > 1e-3 ||
+    std::abs(std::remainder(tf2::getYaw(global_plan_.poses.back().pose.orientation) -
+    tf2::getYaw(normalized.poses.back().pose.orientation), 2.0 * M_PI)) > 1e-3)
+  {
+    force_theta_replan_ = false;
   }
   path_hysteresis_.setGoal(normalized);
   global_plan_ = std::move(normalized);
@@ -1555,7 +1579,7 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
   // Preserve the task planner's optimized guide instead of replacing every
   // curve by a new start-to-end Theta* path. Newly blocked guides still use
   // Theta*; all existing footprint/command collision checks remain in place.
-  bool supplied_safe = prefer_supplied_path_;
+  bool supplied_safe = prefer_supplied_path_ && !force_theta_replan_;
   std::vector<coordsW> supplied{{robot_pose.pose.position.x, robot_pose.pose.position.y}};
   unsigned int previous_x = 0, previous_y = 0;
   bool have_previous = false;
@@ -1588,20 +1612,29 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
   if (supplied_safe) {
     candidate_source_ = "supplied";
     local_plan_ = linearInterpolation(supplied, costmap_->getResolution());
-  } else {
+    setPlanMetadata(local_plan_, planning_global_plan.header.frame_id,
+      robot_pose.header.stamp, &goal.pose.orientation);
+    // selectLocalPath validates the entire candidate footprint even when
+    // hysteresis is disabled. If no safe retained or supplied path exists,
+    // try the existing local planner rather than sending the unsafe guide.
+    local_plan_ = selectLocalPath(local_plan_, robot_pose);
+    if (local_plan_.poses.empty()) {
+      RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+        "[RPP_REPLAN] reason=supplied_path_rejected next_source=theta_star");
+    }
+  }
+  if (!supplied_safe || local_plan_.poses.empty()) {
     candidate_source_ = "theta_star";
     planner_->setStartAndGoal(robot_pose, goal);
     getPlan(local_plan_);
+    if (local_plan_.poses.empty()) {
+      path_hysteresis_.reset();
+      return local_plan_;
+    }
+    setPlanMetadata(local_plan_, planning_global_plan.header.frame_id,
+      robot_pose.header.stamp, &goal.pose.orientation);
+    local_plan_ = selectLocalPath(local_plan_, robot_pose);
   }
-
-  if (local_plan_.poses.empty()) {
-    path_hysteresis_.reset();
-    return local_plan_;
-  }
-
-  setPlanMetadata(local_plan_, planning_global_plan.header.frame_id,
-    robot_pose.header.stamp, &goal.pose.orientation);
-  local_plan_ = selectLocalPath(local_plan_, robot_pose);
   if (!local_plan_.poses.empty() &&
     (!have_last_planning_goal_ || path_hysteresis_.decision().switched ||
     path_hysteresis_.decision().reason == "horizon_continue" ||

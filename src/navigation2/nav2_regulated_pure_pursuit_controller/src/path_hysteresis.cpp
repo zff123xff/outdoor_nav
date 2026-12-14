@@ -243,24 +243,31 @@ nav_msgs::msg::Path PathHysteresis::select(
     std::none_of(candidate.poses.begin(), candidate.poses.end(), [&candidate](const auto & pose) {
       return !pose.header.frame_id.empty() && pose.header.frame_id != candidate.header.frame_id;
     });
-  if (!enabled || candidate.poses.empty()) {
-    reset(); decision_.reason = enabled ? "planner_failed" : "disabled";
-    return candidate;  // In particular, planner failure never resurrects a cached path.
+  if (candidate.poses.empty()) {
+    reset(); decision_.reason = "planner_failed";
+    return candidate;  // Planner failure never resurrects a cached path.
   }
   if (!frame_valid) {
     reset();
     decision_.reason = "frame_mismatch";
     return nav_msgs::msg::Path{};
   }
+  if (!enabled) {
+    reset();
+    decision_.candidate_cost = score(candidate, map, euclidean_weight, traversal_weight,
+      retained_safety);
+    decision_.candidate_valid = std::isfinite(decision_.candidate_cost);
+    decision_.reason = decision_.candidate_valid ? "disabled" : "candidate_invalid";
+    return decision_.candidate_valid ? candidate : nav_msgs::msg::Path{};
+  }
   decision_.current_id = current_id_;
   auto previous = remaining(selected_, robot, candidate.poses.back(), map);
   decision_.current_cost = score(previous, map, euclidean_weight, traversal_weight, retained_safety);
   const bool horizon_complete = switch_only_on_obstacle && current_id_ &&
     !selected_.poses.empty() && distance(robot, selected_.poses.back()) < .5;
-  // The candidate needs a footprint scan only when it can actually be used.
+  // Collision admissibility is independent of the route switching policy.
   decision_.candidate_cost = score(candidate, map, euclidean_weight, traversal_weight,
-    switch_only_on_obstacle && (!std::isfinite(decision_.current_cost) || horizon_complete) ?
-    retained_safety : SafetyCheck{});
+    retained_safety);
   decision_.current_valid = std::isfinite(decision_.current_cost);
   decision_.candidate_valid = std::isfinite(decision_.candidate_cost);
   const bool same = !switch_only_on_obstacle && decision_.current_valid &&
@@ -296,11 +303,17 @@ nav_msgs::msg::Path PathHysteresis::select(
   if (take_candidate) {
     if (!decision_.candidate_valid) {
       reset();
-      return switch_only_on_obstacle ? nav_msgs::msg::Path{} : candidate;
+      return nav_msgs::msg::Path{};
     }
     if (!same && !horizon_complete) {current_id_ = next_id_++; last_switch_ = now;}
     selected_ = candidate;
-  } else {selected_ = std::move(previous);}
+  } else {
+    if (!decision_.current_valid) {
+      reset();
+      return nav_msgs::msg::Path{};
+    }
+    selected_ = std::move(previous);
+  }
   return selected_;
 }
 }  // namespace nav2_regulated_pure_pursuit_controller

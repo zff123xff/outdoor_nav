@@ -267,8 +267,9 @@ NavFn::setCostmap(const COSTTYPE * cmap, bool isROS, bool allow_unknown)
           }
           *cm = v;
         } else if (v == COST_UNKNOWN_ROS && allow_unknown) {
-          v = COST_OBS - 1;
-          *cm = v;
+          // Unknown remains 255 in the shared costmap; only the private
+          // NavFn traversal cost is neutral when unknown planning is allowed.
+          *cm = COST_NEUTRAL;
         }
       }
     }

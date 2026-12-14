@@ -274,3 +274,28 @@ TEST_F(PathHysteresisTest, ShrinkingHorizonCropsOldTailWithoutTurningBack)
   EXPECT_EQ(selector.currentId(), 1u);
   EXPECT_EQ(selected.poses, shorter.poses);
 }
+
+TEST_F(PathHysteresisTest, UnsafeNewCandidateIsNeverReturned)
+{
+  for (bool enabled : {true, false}) {
+    for (bool obstacle_only : {true, false}) {
+      selector.reset();
+      selector.enabled = enabled;
+      selector.switch_only_on_obstacle = obstacle_only;
+      const auto selected = selector.select(route(6.5), pose(1., 4.), map, 0., 2., 1.,
+          [](double, double y, double) {return y < 6.0;});
+      EXPECT_TRUE(selected.poses.empty());
+      EXPECT_FALSE(selector.decision().candidate_valid);
+    }
+  }
+}
+
+TEST_F(PathHysteresisTest, BothInvalidRoutesFailClosed)
+{
+  choose(route(6.5), 0.);
+  const auto selected = selector.select(route(1.5), pose(1., 4.), map, .1, 2., 1.,
+      [](double, double, double) {return false;});
+  EXPECT_TRUE(selected.poses.empty());
+  EXPECT_FALSE(selector.decision().current_valid);
+  EXPECT_FALSE(selector.decision().candidate_valid);
+}

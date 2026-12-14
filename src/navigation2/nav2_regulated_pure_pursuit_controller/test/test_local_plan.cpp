@@ -75,6 +75,8 @@ public:
   uint64_t selectedRouteId() const {return path_hysteresis_.currentId();}
   std::string selectionReason() const {return path_hysteresis_.decision().reason;}
   std::string candidateSource() const {return candidate_source_;}
+  void requestThetaReplan() {force_theta_replan_ = true;}
+  bool thetaReplanRequested() const {return force_theta_replan_;}
   bool candidateValid() const {return path_hysteresis_.decision().candidate_valid;}
   double candidateCost() const {return path_hysteresis_.decision().candidate_cost;}
   double traversalWeight() const {return planner_->w_traversal_cost_;}
@@ -624,4 +626,52 @@ TEST(LocalPlanRegression, ThetaWeightsUpdatePlannerAndRejectInvalidBatch)
   EXPECT_TRUE(controller.dynamicParametersCallback({
     rclcpp::Parameter("FollowPath.w_traversal_cost", 0.0)}).successful);
   EXPECT_DOUBLE_EQ(controller.traversalWeight(), 0.0);
+}
+
+TEST(LocalPlanRegression, FootprintBlockedGuideInvokesThetaStar)
+{
+  nav2_costmap_2d::Costmap2D costmap(100, 100, 0.1, 0.0, 0.0, 0);
+  LocalPlanController controller(&costmap);
+  nav_msgs::msg::Path global;
+  global.header.frame_id = "map";
+  for (double x : {2.05, 5.05, 8.05}) {
+    geometry_msgs::msg::PoseStamped p;
+    p.header.frame_id = "map";
+    p.pose.position.x = x; p.pose.position.y = 5.05; p.pose.orientation.w = 1.;
+    global.poses.push_back(p);
+  }
+  costmap.setCost(50, 52, 254);  // Offset from the guide centerline, inside the footprint.
+  controller.setPlan(global);
+  auto path = controller.getLocalPlan(global.poses.front());
+  EXPECT_EQ(controller.candidateSource(), "theta_star");
+  // Theta* is a centerline search: it may fail full-footprint acceptance.
+  for (size_t i = 1; i < path.poses.size(); ++i) {
+    const auto & a = path.poses[i - 1].pose.position;
+    const auto & b = path.poses[i].pose.position;
+    EXPECT_TRUE(controller.isRetainedPathPoseSafe(a.x, a.y, std::atan2(b.y-a.y, b.x-a.x)));
+  }
+}
+
+TEST(LocalPlanRegression, CollisionFeedbackSurvivesSameGoalPlan)
+{
+  nav2_costmap_2d::Costmap2D costmap(100, 100, 0.1, 0.0, 0.0, 0);
+  LocalPlanController controller(&costmap);
+  nav_msgs::msg::Path global;
+  global.header.frame_id = "map";
+  for (double x : {2.05, 5.05, 8.05}) {
+    geometry_msgs::msg::PoseStamped p;
+    p.header.frame_id = "map";
+    p.pose.position.x = x; p.pose.position.y = 5.05; p.pose.orientation.w = 1.;
+    global.poses.push_back(p);
+  }
+  controller.setPlan(global);
+  controller.requestThetaReplan();
+  controller.setPlan(global);
+  EXPECT_TRUE(controller.thetaReplanRequested());
+  auto path = controller.getLocalPlan(global.poses.front());
+  EXPECT_EQ(controller.candidateSource(), "theta_star");
+  ASSERT_FALSE(path.poses.empty());
+  global.poses.back().pose.position.x -= 1.;
+  controller.setPlan(global);
+  EXPECT_FALSE(controller.thetaReplanRequested());
 }
