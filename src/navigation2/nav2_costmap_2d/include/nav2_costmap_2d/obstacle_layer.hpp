@@ -57,6 +57,7 @@
 #include "nav2_costmap_2d/layered_costmap.hpp"
 #include "nav2_costmap_2d/observation_buffer.hpp"
 #include "nav2_costmap_2d/footprint.hpp"
+#include "nav2_costmap_2d/temporal_evidence.hpp"
 
 namespace nav2_costmap_2d
 {
@@ -125,6 +126,9 @@ public:
    * @brief Reset this costmap
    */
   virtual void reset();
+  void matchSize() override;
+  void updateOrigin(double new_origin_x, double new_origin_y) override;
+  void clearArea(int start_x, int start_y, int end_x, int end_y, bool invert) override;
 
   /**
    * @brief If clearing operations should be processed on this layer or not
@@ -259,6 +263,16 @@ protected:
   int min_points_per_cell_{1};
   /// Zero counts each cloud independently; positive values combine recent clouds.
   double point_count_window_s_{0.0};
+  // Opt-in single-source rolling PointCloud2 evidence mode. State is protected
+  // by the layer mutex; keys move with the actual grid-aligned origin.
+  bool temporal_evidence_enabled_{false}, evidence_ready_{false};
+  double evidence_hit_window_s_{0.5}, evidence_max_scan_age_s_{0.5};
+  double evidence_clear_height_tolerance_{0.1}, evidence_clear_max_gap_s_{1.0};
+  int evidence_clear_frames_{3};
+  int64_t last_evidence_stamp_{0};
+  std::string evidence_base_frame_;
+  temporal_evidence::Cells evidence_cells_;
+  void updateTemporalEvidence(double * min_x, double * min_y, double * max_x, double * max_y);
   bool have_marking_bounds_{false};
   double marking_min_x_{0.0}, marking_min_y_{0.0};
   double marking_max_x_{0.0}, marking_max_y_{0.0};

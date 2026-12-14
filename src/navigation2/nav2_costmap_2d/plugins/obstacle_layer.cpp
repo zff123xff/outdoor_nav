@@ -86,6 +86,12 @@ void ObstacleLayer::onInitialize()
   declareParameter("clear_before_update", rclcpp::ParameterValue(false));
   declareParameter("min_points_per_cell", rclcpp::ParameterValue(1));
   declareParameter("point_count_window_s", rclcpp::ParameterValue(0.0));
+  declareParameter("temporal_evidence_enabled", rclcpp::ParameterValue(false));
+  declareParameter("evidence_hit_window_s", rclcpp::ParameterValue(0.5));
+  declareParameter("evidence_max_scan_age_s", rclcpp::ParameterValue(0.5));
+  declareParameter("evidence_clear_height_tolerance", rclcpp::ParameterValue(0.1));
+  declareParameter("evidence_clear_max_gap_s", rclcpp::ParameterValue(1.0));
+  declareParameter("evidence_clear_frames", rclcpp::ParameterValue(3));
   declareParameter("observation_sources", rclcpp::ParameterValue(std::string("")));
 
   auto node = node_.lock();
@@ -101,6 +107,21 @@ void ObstacleLayer::onInitialize()
   node->get_parameter(name_ + "." + "clear_before_update", clear_before_update_);
   node->get_parameter(name_ + ".min_points_per_cell", min_points_per_cell_);
   node->get_parameter(name_ + ".point_count_window_s", point_count_window_s_);
+  node->get_parameter(name_ + ".temporal_evidence_enabled", temporal_evidence_enabled_);
+  node->get_parameter(name_ + ".evidence_hit_window_s", evidence_hit_window_s_);
+  node->get_parameter(name_ + ".evidence_max_scan_age_s", evidence_max_scan_age_s_);
+  node->get_parameter(name_ + ".evidence_clear_height_tolerance", evidence_clear_height_tolerance_);
+  node->get_parameter(name_ + ".evidence_clear_max_gap_s", evidence_clear_max_gap_s_);
+  node->get_parameter(name_ + ".evidence_clear_frames", evidence_clear_frames_);
+  const auto valid_positive = [](double v) {return std::isfinite(v) && v > 0.0 && v <= 10.0;};
+  if (temporal_evidence_enabled_ &&
+    (!valid_positive(evidence_hit_window_s_) || !valid_positive(evidence_max_scan_age_s_) ||
+    !valid_positive(evidence_clear_height_tolerance_) ||
+    !valid_positive(evidence_clear_max_gap_s_) || evidence_clear_frames_ < 1 ||
+    evidence_clear_frames_ > 100 || clear_before_update_ || point_count_window_s_ != 0.0))
+  {
+    throw std::invalid_argument("invalid temporal evidence configuration");
+  }
   if (!std::isfinite(point_count_window_s_) || point_count_window_s_ < 0.0) {
     throw std::invalid_argument("point_count_window_s must be finite and nonnegative");
   }
@@ -122,6 +143,12 @@ void ObstacleLayer::onInitialize()
     "Subscribed to Topics: %s", topics_string.c_str());
 
   rolling_window_ = layered_costmap_->isRolling();
+  if (temporal_evidence_enabled_) {
+    node->get_parameter("robot_base_frame", evidence_base_frame_);
+    if (!rolling_window_ || track_unknown_space || evidence_base_frame_.empty()) {
+      throw std::invalid_argument("temporal evidence requires rolling free-default local map and robot_base_frame");
+    }
+  }
 
   if (track_unknown_space) {
     default_value_ = NO_INFORMATION;
@@ -189,6 +216,12 @@ void ObstacleLayer::onInitialize()
     node->get_parameter(name_ + "." + source + "." + "marking", marking);
     node->get_parameter(name_ + "." + source + "." + "clearing", clearing);
 
+    if (temporal_evidence_enabled_ &&
+      (data_type != "PointCloud2" || !marking || !clearing ||
+      observation_keep_time != 0.0 || !observation_buffers_.empty()))
+    {
+      throw std::invalid_argument("temporal evidence requires one PointCloud2 source with marking, clearing and persistence=0");
+    }
     if (!(data_type == "PointCloud2" || data_type == "LaserScan")) {
       RCLCPP_FATAL(
         logger_,
@@ -312,6 +345,12 @@ void ObstacleLayer::onInitialize()
     }
     observation_notifiers_.back()->setTargetFrames(target_frames);
   }
+  if (temporal_evidence_enabled_ && observation_buffers_.size() != 1) {
+    throw std::invalid_argument("temporal evidence requires exactly one observation source");
+  }
+  if (temporal_evidence_enabled_) {
+    current_ = false;
+  }
 }
 
 rcl_interfaces::msg::SetParametersResult
@@ -323,6 +362,16 @@ ObstacleLayer::dynamicParametersCallback(
 
   // Validate the entire request before mutating any layer settings.
   for (const auto & parameter : parameters) {
+    const auto param = parameter.get_name();
+    if (param == name_ + ".temporal_evidence_enabled" ||
+      param.rfind(name_ + ".evidence_", 0) == 0 ||
+      (temporal_evidence_enabled_ &&
+      (param == name_ + ".point_count_window_s" || param == name_ + ".clear_before_update")))
+    {
+      result.successful = false;
+      result.reason = "temporal evidence mode/settings require lifecycle reconfiguration";
+      return result;
+    }
     if (parameter.get_name() == name_ + ".point_count_window_s" &&
       (parameter.get_type() != ParameterType::PARAMETER_DOUBLE ||
       !std::isfinite(parameter.as_double()) || parameter.as_double() < 0.0))
@@ -543,6 +592,222 @@ ObstacleLayer::pointCloud2Callback(
   buffer->unlock();
 }
 
+void ObstacleLayer::matchSize()
+{
+  std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
+  CostmapLayer::matchSize();
+  if (temporal_evidence_enabled_) {
+    evidence_cells_.clear();
+    evidence_ready_ = false;
+    current_ = false;
+  }
+}
+
+void ObstacleLayer::updateOrigin(double new_origin_x, double new_origin_y)
+{
+  std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
+  const double old_x = origin_x_, old_y = origin_y_;
+  Costmap2D::updateOrigin(new_origin_x, new_origin_y);
+  if (temporal_evidence_enabled_ && resolution_ > 0.0) {
+    temporal_evidence::shift(evidence_cells_, static_cast<int>(size_x_),
+      static_cast<int>(size_y_), static_cast<int>(std::llround((origin_x_ - old_x) / resolution_)),
+      static_cast<int>(std::llround((origin_y_ - old_y) / resolution_)));
+  }
+}
+
+void ObstacleLayer::clearArea(int start_x, int start_y, int end_x, int end_y, bool invert)
+{
+  std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
+  CostmapLayer::clearArea(start_x, start_y, end_x, end_y, invert);
+  if (!temporal_evidence_enabled_) {return;}
+  for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
+    const int x = static_cast<int>(it->first % size_x_);
+    const int y = static_cast<int>(it->first / size_x_);
+    const bool inside = x > start_x && x < end_x && y > start_y && y < end_y;
+    if (inside != invert) {it = evidence_cells_.erase(it);} else {++it;}
+  }
+  evidence_ready_ = false;
+  current_ = false;
+}
+
+void ObstacleLayer::updateTemporalEvidence(
+  double * min_x, double * min_y, double * max_x, double * max_y)
+{
+  // One snapshot of the newest buffered scan, shared by marking and clearing.
+  // A costmap tick without a new sensor timestamp never counts another hit/miss.
+  std::vector<Observation> observations;
+  auto & buffer = observation_buffers_.front();
+  buffer->lock();
+  buffer->getObservations(observations);
+  const bool buffer_current = buffer->isCurrent();
+  buffer->unlock();
+  const int64_t now = clock_->now().nanoseconds();
+  const auto ns = [](double seconds) {return static_cast<int64_t>(seconds * 1e9);};
+  current_ = false;
+  if (!buffer_current || observations.empty()) {return;}
+  const auto & obs = observations.front();
+  const auto & cloud = *obs.cloud_;
+  const rclcpp::Time stamp(cloud.header.stamp, clock_->get_clock_type());
+  const int64_t key = stamp.nanoseconds();
+  if (!temporal_evidence::fresh(key, now, ns(evidence_max_scan_age_s_)) ||
+    key < last_evidence_stamp_ || cloud.header.frame_id != global_frame_ ||
+    !std::isfinite(obs.origin_.x) || !std::isfinite(obs.origin_.y) ||
+    !std::isfinite(obs.origin_.z))
+  {
+    return;
+  }
+  if (key == last_evidence_stamp_) {
+    current_ = evidence_ready_;
+    return;
+  }
+  unsigned int sx, sy;
+  if (!worldToMap(obs.origin_.x, obs.origin_.y, sx, sy)) {return;}
+
+  // Use the acquisition-time physical footprint, not the current robot
+  // location and not the padded collision margin, to suppress self returns.
+  std::vector<geometry_msgs::msg::Point> body;
+  if (footprint_clearing_enabled_) {
+    try {
+      const auto tf = tf_->lookupTransform(global_frame_, evidence_base_frame_,
+        stamp, rclcpp::Duration::from_seconds(0.0));
+      const auto & q = tf.transform.rotation;
+      const auto & p = tf.transform.translation;
+      const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+        1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+      auto physical = getFootprint();
+      double padding = 0.0;
+      auto node = node_.lock();
+      if (!node || !node->get_parameter("footprint_padding", padding) ||
+        !std::isfinite(padding) || padding < 0.0 || physical.size() < 3 ||
+        !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(yaw))
+      {return;}
+      padFootprint(physical, -padding);
+      transformFootprint(p.x, p.y, yaw, physical, body);
+    } catch (const tf2::TransformException &) {
+      return;  // No substitute current-pose transform; retry while scan is fresh.
+    }
+  }
+  const auto self_return = [&body](double x, double y) {
+      bool inside = false;
+      if (body.size() < 3) {return false;}
+      for (size_t i = 0, j = body.size() - 1; i < body.size(); j = i++) {
+        const auto & a = body[j];
+        const auto & b = body[i];
+        if ((a.y > y) != (b.y > y) &&
+          x < a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y))
+        {inside = !inside;}
+      }
+      return inside;
+    };
+
+  struct Point {double x, y, z;};
+  struct Hit {int count{0}; double low{0.0}, high{0.0};};
+  std::vector<Point> rays;
+  std::unordered_map<unsigned int, Hit> hits;
+  if (cloud.width != 0 && cloud.height != 0 && !cloud.data.empty()) {
+    rays.reserve(static_cast<size_t>(cloud.width) * cloud.height);
+    sensor_msgs::PointCloud2ConstIterator<float> x(cloud, "x"), y(cloud, "y"), z(cloud, "z");
+    for (; x != x.end(); ++x, ++y, ++z) {
+      const double px = *x, py = *y, pz = *z;
+      if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
+        self_return(px, py))
+      {continue;}
+      rays.push_back({px, py, pz});
+      if (pz < min_obstacle_height_ || pz > max_obstacle_height_) {continue;}
+      const double range = std::hypot(std::hypot(px - obs.origin_.x, py - obs.origin_.y),
+        pz - obs.origin_.z);
+      unsigned int mx, my;
+      if (range < obs.obstacle_min_range_ || range >= obs.obstacle_max_range_ ||
+        !worldToMap(px, py, mx, my))
+      {continue;}
+      auto & hit = hits[getIndex(mx, my)];
+      if (hit.count == 0) {hit.low = hit.high = pz;}
+      hit.low = std::min(hit.low, pz);
+      hit.high = std::max(hit.high, pz);
+      if (hit.count < min_points_per_cell_) {++hit.count;}
+    }
+  }
+
+  const auto touch_cell = [&](unsigned int index) {
+      double wx, wy;
+      mapToWorld(index % size_x_, index / size_x_, wx, wy);
+      touch(wx, wy, min_x, min_y, max_x, max_y);
+    };
+  const auto hit_window = ns(evidence_hit_window_s_);
+  for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
+    auto & c = it->second;
+    c.free_flags = 0;
+    if (!c.occupied) {
+      c.expire(key, hit_window);
+      if (c.pending.empty()) {it = evidence_cells_.erase(it); continue;}
+    }
+    ++it;
+  }
+  // Any valid hit in this frame vetoes clearing, even below marking threshold.
+  for (const auto & entry : hits) {
+    auto & c = evidence_cells_[entry.first];
+    c.hit(key, entry.second.count, entry.second.low, entry.second.high,
+      min_points_per_cell_, hit_window);
+    if (c.occupied && costmap_[entry.first] != LETHAL_OBSTACLE) {
+      costmap_[entry.first] = LETHAL_OBSTACLE;
+      touch_cell(entry.first);
+    }
+  }
+
+  // Dense pointer lookup is temporary and bounded by the rolling map. No
+  // repeated hash lookup per ray cell, no retained historical clouds.
+  if (!evidence_cells_.empty()) {
+    std::vector<temporal_evidence::Cell *> lookup(
+      static_cast<size_t>(size_x_) * size_y_, nullptr);
+    for (auto & entry : evidence_cells_) {
+      if (entry.second.last_hit != key) {lookup[entry.first] = &entry.second;}
+    }
+    const double ox = obs.origin_.x, oy = obs.origin_.y, oz = obs.origin_.z;
+    const double right = std::nextafter(origin_x_ + getSizeInMetersX(), origin_x_);
+    const double top = std::nextafter(origin_y_ + getSizeInMetersY(), origin_y_);
+    const double margin = std::sqrt(2.0) * resolution_;
+    for (const auto & p : rays) {
+      const double dx = p.x - ox, dy = p.y - oy, dz = p.z - oz;
+      const double length = std::hypot(dx, dy);
+      if (length <= margin || obs.raytrace_max_range_ <= 0.0) {continue;}
+      const double ux = dx / length, uy = dy / length;
+      // Shorten the ray before the physical return, even if it failed
+      // marking thresholds; never clear an endpoint or its adjacent cell.
+      double end = std::min(length - margin, obs.raytrace_max_range_);
+      if (ux > 0.0) {end = std::min(end, (right - ox) / ux);}
+      else if (ux < 0.0) {end = std::min(end, (origin_x_ - ox) / ux);}
+      if (uy > 0.0) {end = std::min(end, (top - oy) / uy);}
+      else if (uy < 0.0) {end = std::min(end, (origin_y_ - oy) / uy);}
+      if (end <= obs.raytrace_min_range_) {continue;}
+      unsigned int ex, ey;
+      if (!worldToMap(ox + ux * end, oy + uy * end, ex, ey)) {continue;}
+      raytraceLine([&](unsigned int index) {
+          auto * c = lookup[index];
+          if (!c || c->free_flags == 3u) {return;}
+          double wx, wy;
+          mapToWorld(index % size_x_, index / size_x_, wx, wy);
+          const double along = (wx - ox) * ux + (wy - oy) * uy;
+          if (along < obs.raytrace_min_range_ || along > end) {return;}
+          const double z_at_cell = oz + dz * along / length;
+          c->freeRay(z_at_cell, evidence_clear_height_tolerance_);
+        }, sx, sy, ex, ey);
+    }
+  }
+  for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
+    auto & c = it->second;
+    if (c.applyFree(key, evidence_clear_frames_, ns(evidence_clear_max_gap_s_))) {
+      if (c.occupied) {
+        costmap_[it->first] = FREE_SPACE;
+        touch_cell(it->first);
+      }
+      it = evidence_cells_.erase(it);
+    } else {++it;}
+  }
+  last_evidence_stamp_ = key;
+  evidence_ready_ = true;
+  current_ = true;
+}
+
 void
 ObstacleLayer::updateBounds(
   double robot_x, double robot_y, double robot_yaw, double * min_x,
@@ -553,6 +818,14 @@ ObstacleLayer::updateBounds(
     updateOrigin(robot_x - getSizeInMetersX() / 2, robot_y - getSizeInMetersY() / 2);
   }
   if (!enabled_) {
+    return;
+  }
+
+  if (temporal_evidence_enabled_) {
+    useExtraBounds(min_x, min_y, max_x, max_y);
+    updateTemporalEvidence(min_x, min_y, max_x, max_y);
+    // Self returns are excluded at their acquisition pose; do not blindly
+    // erase already confirmed obstacles beneath the current padded footprint.
     return;
   }
 
@@ -699,12 +972,12 @@ ObstacleLayer::updateCosts(
   }
 
   // if not current due to reset, set current now after clearing
-  if (!current_ && was_reset_) {
+  if (!temporal_evidence_enabled_ && !current_ && was_reset_) {
     was_reset_ = false;
     current_ = true;
   }
 
-  if (footprint_clearing_enabled_) {
+  if (!temporal_evidence_enabled_ && footprint_clearing_enabled_) {
     setConvexPolygonCost(transformed_footprint_, nav2_costmap_2d::FREE_SPACE);
   }
 
@@ -913,6 +1186,13 @@ ObstacleLayer::updateRaytraceBounds(
 void
 ObstacleLayer::reset()
 {
+  std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
+  if (temporal_evidence_enabled_) {
+    evidence_cells_.clear();
+    evidence_ready_ = false;
+    addExtraBounds(origin_x_, origin_y_, origin_x_ + getSizeInMetersX(),
+      origin_y_ + getSizeInMetersY());
+  }
   resetMaps();
   resetBuffersLastUpdated();
   current_ = false;

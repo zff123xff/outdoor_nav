@@ -186,8 +186,14 @@ local_costmap:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
         clear_before_update: false  # retain the obstacle grid; current-scan rays clear stale cells
-        min_points_per_cell: 5  # valid returns per XY cell in one cloud
-        point_count_window_s: 0.0  # count each cloud independently; do not accumulate historical scans
+        min_points_per_cell: 5  # accumulated valid returns per XY cell
+        point_count_window_s: 0.0  # disable legacy history replay
+        temporal_evidence_enabled: true
+        evidence_hit_window_s: 0.5
+        evidence_clear_frames: 3
+        evidence_clear_max_gap_s: 1.0
+        evidence_clear_height_tolerance: 0.10  # metres in odom, match observed obstacle height
+        evidence_max_scan_age_s: 0.5  # stale scan makes costmap not current
         observation_sources: pointcloud
         min_obstacle_height: -100.0
         max_obstacle_height: 100.0
@@ -205,7 +211,8 @@ local_costmap:
           marking: true
           inf_is_valid: true
           data_type: "PointCloud2"
-          observation_persistence: 0.0  # keep only the newest scan; prevent replaying a multi-second trail
+          observation_persistence: 0.0  # only the latest scan, no history replay
+          expected_update_rate: 0.5  # seconds between successful buffered observations
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 5.0  # decay soft inflation costs faster
