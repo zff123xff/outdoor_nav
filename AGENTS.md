@@ -695,3 +695,9 @@ map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互
 - Nav2 InflationLayer must use LayeredCostmap::getInscribedRadius() for the guaranteed-collision core. Never substitute getCircumscribedRadius(): doing so treats diagonal clearance as lethal and can close narrow passages. The circumscribed radius is not the inscribed collision radius.
 - Keep physical footprint geometry separate from footprint_padding. Use a small, measured padding; do not inflate the footprint by arbitrary large margins to tune path preference.
 - Inflation costs outside the inscribed collision core are soft traversal costs. In Nav2 OccupancyGrid costmap publication, values 1..98 represent soft inflation, 99 is inscribed collision, 100 is lethal, and -1 is unknown. Map Editor goal prechecks may reject unknown, inscribed and lethal cells, but must not reject every nonzero soft inflation value. Nav2's planner/controller remain responsible for full-path and full-footprint collision validation.
+
+
+## Local costmap temporal-observation constraints
+
+- A rolling local ObstacleLayer using PointCloud2 marking and raytrace clearing should normally retain its obstacle grid and let fresh clearing rays remove stale cells. Do not enable clear_before_update while replaying a multi-second ObservationBuffer history: each update can re-mark old odom-frame returns at the robot's previous positions and create a trajectory-shaped ghost trail.
+- For the Go2-W local costmap, observation_persistence=0 keeps only the newest scan and point_count_window_s=0 applies min_points_per_cell within each scan. Keep the configured per-cell hit threshold unless scan-density validation shows it is too strict. If temporal accumulation is reintroduced, keep the window short and validate trail length against LiDAR rate, robot speed, TF timestamps and map resolution.
