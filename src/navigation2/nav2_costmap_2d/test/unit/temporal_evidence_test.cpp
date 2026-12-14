@@ -9,6 +9,8 @@ TEST(TemporalEvidence, SparseHitsAccumulateAndExpire)
 {
   Cell c;
   c.hit(s, 2, .8, .8, 5, s/2);
+  c.hit(s, 5, .8, .8, 5, s/2);
+  EXPECT_FALSE(c.occupied);  // same timestamp cannot count again
   c.hit(s+s/10, 1, .8, .8, 5, s/2);
   EXPECT_FALSE(c.occupied);
   c.hit(s+s/5, 2, .8, .9, 5, s/2);

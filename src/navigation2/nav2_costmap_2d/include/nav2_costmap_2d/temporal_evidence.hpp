@@ -32,11 +32,20 @@ struct Cell
   {
     pending.erase(std::remove_if(pending.begin(), pending.end(),
       [=](const HitSample & h) {return stamp - h.stamp > window;}), pending.end());
+    if (!occupied && !pending.empty()) {
+      low = pending.front().low;
+      high = pending.front().high;
+      for (const auto & h : pending) {
+        low = std::min(low, h.low);
+        high = std::max(high, h.high);
+      }
+    }
   }
 
   void hit(int64_t stamp, int count, double z_low, double z_high,
     int threshold, int64_t window)
   {
+    if (stamp <= last_hit || count <= 0) {return;}
     misses = 0;
     last_miss = 0;
     last_hit = stamp;

@@ -48,6 +48,8 @@
 #include "pluginlib/class_list_macros.hpp"
 #include "sensor_msgs/point_cloud2_iterator.hpp"
 #include "nav2_costmap_2d/costmap_math.hpp"
+#include "tf2/LinearMath/Quaternion.h"
+#include "tf2/LinearMath/Vector3.h"
 
 PLUGINLIB_EXPORT_CLASS(nav2_costmap_2d::ObstacleLayer, nav2_costmap_2d::Layer)
 
@@ -92,6 +94,9 @@ void ObstacleLayer::onInitialize()
   declareParameter("evidence_clear_height_tolerance", rclcpp::ParameterValue(0.1));
   declareParameter("evidence_clear_max_gap_s", rclcpp::ParameterValue(1.0));
   declareParameter("evidence_clear_frames", rclcpp::ParameterValue(3));
+  declareParameter("evidence_self_filter_enabled", rclcpp::ParameterValue(false));
+  declareParameter("evidence_self_min_z", rclcpp::ParameterValue(0.0));
+  declareParameter("evidence_self_max_z", rclcpp::ParameterValue(0.0));
   declareParameter("observation_sources", rclcpp::ParameterValue(std::string("")));
 
   auto node = node_.lock();
@@ -113,12 +118,17 @@ void ObstacleLayer::onInitialize()
   node->get_parameter(name_ + ".evidence_clear_height_tolerance", evidence_clear_height_tolerance_);
   node->get_parameter(name_ + ".evidence_clear_max_gap_s", evidence_clear_max_gap_s_);
   node->get_parameter(name_ + ".evidence_clear_frames", evidence_clear_frames_);
+  node->get_parameter(name_ + ".evidence_self_filter_enabled", evidence_self_filter_enabled_);
+  node->get_parameter(name_ + ".evidence_self_min_z", evidence_self_min_z_);
+  node->get_parameter(name_ + ".evidence_self_max_z", evidence_self_max_z_);
   const auto valid_positive = [](double v) {return std::isfinite(v) && v > 0.0 && v <= 10.0;};
   if (temporal_evidence_enabled_ &&
     (!valid_positive(evidence_hit_window_s_) || !valid_positive(evidence_max_scan_age_s_) ||
     !valid_positive(evidence_clear_height_tolerance_) ||
     !valid_positive(evidence_clear_max_gap_s_) || evidence_clear_frames_ < 1 ||
-    evidence_clear_frames_ > 100 || clear_before_update_ || point_count_window_s_ != 0.0))
+    evidence_clear_frames_ > 100 || clear_before_update_ || point_count_window_s_ != 0.0 ||
+    (evidence_self_filter_enabled_ && (!std::isfinite(evidence_self_min_z_) ||
+    !std::isfinite(evidence_self_max_z_) || evidence_self_max_z_ <= evidence_self_min_z_))))
   {
     throw std::invalid_argument("invalid temporal evidence configuration");
   }
@@ -644,7 +654,11 @@ void ObstacleLayer::updateTemporalEvidence(
   const int64_t now = clock_->now().nanoseconds();
   const auto ns = [](double seconds) {return static_cast<int64_t>(seconds * 1e9);};
   current_ = false;
-  if (!buffer_current || observations.empty()) {return;}
+  if (!buffer_current || observations.empty()) {
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 2000,
+      "[TEMPORAL_OBSTACLE_NOT_CURRENT] reason=observation_missing_or_buffer_stale");
+    return;
+  }
   const auto & obs = observations.front();
   const auto & cloud = *obs.cloud_;
   const rclcpp::Time stamp(cloud.header.stamp, clock_->get_clock_type());
@@ -654,6 +668,10 @@ void ObstacleLayer::updateTemporalEvidence(
     !std::isfinite(obs.origin_.x) || !std::isfinite(obs.origin_.y) ||
     !std::isfinite(obs.origin_.z))
   {
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 2000,
+      "[TEMPORAL_OBSTACLE_NOT_CURRENT] reason=invalid_or_stale_scan age_s=%.3f stamp_ns=%lld last_ns=%lld",
+      static_cast<double>((static_cast<long double>(now) - key) * 1e-9L),
+      static_cast<long long>(key), static_cast<long long>(last_evidence_stamp_));
     return;
   }
   if (key == last_evidence_stamp_) {
@@ -663,38 +681,49 @@ void ObstacleLayer::updateTemporalEvidence(
   unsigned int sx, sy;
   if (!worldToMap(obs.origin_.x, obs.origin_.y, sx, sy)) {return;}
 
-  // Use the acquisition-time physical footprint, not the current robot
-  // location and not the padded collision margin, to suppress self returns.
+  // A physical self mask is optional and requires measured vertical bounds.
+  // XY footprint alone is NOT sufficient: a high obstacle over the robot
+  // must not be mistaken for a reflection. Default is to preserve all
+  // returns surviving the existing source height/range filters.
   std::vector<geometry_msgs::msg::Point> body;
-  if (footprint_clearing_enabled_) {
+  tf2::Quaternion odom_to_body(0.0, 0.0, 0.0, 1.0);
+  tf2::Vector3 body_origin(0.0, 0.0, 0.0);
+  if (evidence_self_filter_enabled_) {
     try {
       const auto tf = tf_->lookupTransform(global_frame_, evidence_base_frame_,
         stamp, rclcpp::Duration::from_seconds(0.0));
       const auto & q = tf.transform.rotation;
       const auto & p = tf.transform.translation;
-      const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
-        1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+      tf2::Quaternion rotation(q.x, q.y, q.z, q.w);
       auto physical = getFootprint();
       double padding = 0.0;
       auto node = node_.lock();
       if (!node || !node->get_parameter("footprint_padding", padding) ||
         !std::isfinite(padding) || padding < 0.0 || physical.size() < 3 ||
-        !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(yaw))
+        !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+        !std::isfinite(rotation.length2()) || rotation.length2() < 1e-12)
       {return;}
       padFootprint(physical, -padding);
-      transformFootprint(p.x, p.y, yaw, physical, body);
+      body = std::move(physical);
+      rotation.normalize();
+      odom_to_body = rotation.inverse();
+      body_origin = tf2::Vector3(p.x, p.y, p.z);
     } catch (const tf2::TransformException &) {
-      return;  // No substitute current-pose transform; retry while scan is fresh.
+      RCLCPP_WARN_THROTTLE(logger_, *clock_, 2000,
+        "[TEMPORAL_OBSTACLE_NOT_CURRENT] reason=self_mask_tf_unavailable");
+      return;
     }
   }
-  const auto self_return = [&body](double x, double y) {
-      bool inside = false;
+  const auto self_return = [&](double x, double y, double z) {
       if (body.size() < 3) {return false;}
+      const auto local = tf2::quatRotate(odom_to_body, tf2::Vector3(x, y, z) - body_origin);
+      if (local.z() < evidence_self_min_z_ || local.z() > evidence_self_max_z_) {return false;}
+      bool inside = false;
       for (size_t i = 0, j = body.size() - 1; i < body.size(); j = i++) {
         const auto & a = body[j];
         const auto & b = body[i];
-        if ((a.y > y) != (b.y > y) &&
-          x < a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y))
+        if ((a.y > local.y()) != (b.y > local.y()) &&
+          local.x() < a.x + (local.y() - a.y) * (b.x - a.x) / (b.y - a.y))
         {inside = !inside;}
       }
       return inside;
@@ -710,7 +739,7 @@ void ObstacleLayer::updateTemporalEvidence(
     for (; x != x.end(); ++x, ++y, ++z) {
       const double px = *x, py = *y, pz = *z;
       if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
-        self_return(px, py))
+        self_return(px, py, pz))
       {continue;}
       rays.push_back({px, py, pz});
       if (pz < min_obstacle_height_ || pz > max_obstacle_height_) {continue;}
@@ -763,8 +792,8 @@ void ObstacleLayer::updateTemporalEvidence(
       if (entry.second.last_hit != key) {lookup[entry.first] = &entry.second;}
     }
     const double ox = obs.origin_.x, oy = obs.origin_.y, oz = obs.origin_.z;
-    const double right = std::nextafter(origin_x_ + getSizeInMetersX(), origin_x_);
-    const double top = std::nextafter(origin_y_ + getSizeInMetersY(), origin_y_);
+    const double right = std::nextafter(origin_x_ + size_x_ * resolution_, origin_x_);
+    const double top = std::nextafter(origin_y_ + size_y_ * resolution_, origin_y_);
     const double margin = std::sqrt(2.0) * resolution_;
     for (const auto & p : rays) {
       const double dx = p.x - ox, dy = p.y - oy, dz = p.z - oz;
@@ -782,6 +811,7 @@ void ObstacleLayer::updateTemporalEvidence(
       unsigned int ex, ey;
       if (!worldToMap(ox + ux * end, oy + uy * end, ex, ey)) {continue;}
       raytraceLine([&](unsigned int index) {
+          if (index >= lookup.size()) {return;}
           auto * c = lookup[index];
           if (!c || c->free_flags == 3u) {return;}
           double wx, wy;
@@ -824,8 +854,8 @@ ObstacleLayer::updateBounds(
   if (temporal_evidence_enabled_) {
     useExtraBounds(min_x, min_y, max_x, max_y);
     updateTemporalEvidence(min_x, min_y, max_x, max_y);
-    // Self returns are excluded at their acquisition pose; do not blindly
-    // erase already confirmed obstacles beneath the current padded footprint.
+    // A calibrated optional 3-D self mask uses acquisition-time pose.
+    // Never blindly erase confirmed obstacles beneath the current footprint.
     return;
   }
 

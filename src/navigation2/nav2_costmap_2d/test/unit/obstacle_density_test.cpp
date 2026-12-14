@@ -216,3 +216,84 @@ TEST_F(ObstacleDensityTest, InvalidWindowValuesRejectAtomically)
     EXPECT_TRUE(layer->isEnabled());
   }
 }
+
+// Exercise the actual layer, buffer, rolling map and raytrace integration.
+class TemporalObstacleLayer : public nav2_costmap_2d::ObstacleLayer
+{
+public:
+  void feed(const sensor_msgs::msg::PointCloud2 & cloud)
+  {
+    pointCloud2Callback(std::make_shared<sensor_msgs::msg::PointCloud2>(cloud),
+      observation_buffers_.front());
+  }
+};
+
+TEST_F(ObstacleDensityTest, TemporalModeIntegration)
+{
+  // Use an independent node/layer, because temporal mode is startup-only.
+  auto temporal_node = std::make_shared<nav2_util::LifecycleNode>("temporal_density_test");
+  temporal_node->declare_parameter("track_unknown_space", false);
+  temporal_node->declare_parameter("transform_tolerance", .3);
+  temporal_node->declare_parameter("robot_base_frame", std::string("base_link"));
+  temporal_node->declare_parameter("evidence.temporal_evidence_enabled", true);
+  temporal_node->declare_parameter("evidence.min_points_per_cell", 5);
+  temporal_node->declare_parameter("evidence.max_obstacle_height", 3.0);
+  temporal_node->declare_parameter("evidence.observation_sources", std::string("points"));
+  temporal_node->declare_parameter("evidence.points.data_type", std::string("PointCloud2"));
+  temporal_node->declare_parameter("evidence.points.marking", true);
+  temporal_node->declare_parameter("evidence.points.clearing", true);
+  temporal_node->declare_parameter("evidence.points.max_obstacle_height", 3.0);
+  temporal_node->declare_parameter("evidence.points.obstacle_max_range", 4.0);
+  temporal_node->declare_parameter("evidence.points.raytrace_max_range", 4.0);
+  auto tf_buffer = std::make_unique<tf2_ros::Buffer>(temporal_node->get_clock());
+  nav2_costmap_2d::LayeredCostmap rolling("map", true, false);
+  rolling.resizeMap(50, 50, .1, -2.5, -2.5);
+  auto evidence = std::make_shared<TemporalObstacleLayer>();
+  evidence->initialize(&rolling, "evidence", tf_buffer.get(), temporal_node, nullptr);
+  rolling.addPlugin(evidence);
+  auto advance = [&](double t) {
+      auto clock = temporal_node->get_clock()->get_clock_handle();
+      EXPECT_EQ(rcl_enable_ros_time_override(clock), RCL_RET_OK);
+      EXPECT_EQ(rcl_set_ros_time_override(clock, static_cast<int64_t>(t*1e9)), RCL_RET_OK);
+    };
+  auto feed = [&](double t, int count, float px, float py, float pz, double robot_x = 0.) {
+      advance(t);
+      sensor_msgs::msg::PointCloud2 cloud;
+      cloud.header.frame_id = "map";
+      cloud.header.stamp = temporal_node->now();
+      sensor_msgs::PointCloud2Modifier modifier(cloud);
+      modifier.setPointCloud2FieldsByString(1, "xyz");
+      modifier.resize(count);
+      if (count > 0) {
+        sensor_msgs::PointCloud2Iterator<float> x(cloud, "x"), y(cloud, "y"), z(cloud, "z");
+        for (int i=0; i<count; ++i) {*x=px; *y=py; *z=pz; ++x; ++y; ++z;}
+      }
+      evidence->feed(cloud);
+      rolling.updateMap(robot_x, 0., 0.);
+    };
+  auto at_obstacle = [&] {
+      unsigned int x, y;
+      if (!rolling.getCostmap()->worldToMap(1.05, .05, x, y)) {return 255u;}
+      return static_cast<unsigned int>(rolling.getCostmap()->getCost(x, y));
+    };
+  feed(100., 2, 1.05f, .05f, .9f);
+  for (int i=0; i<10; ++i) {rolling.updateMap(0., 0., 0.);}
+  EXPECT_EQ(at_obstacle(), 0u);
+  feed(100.1, 2, 1.05f, .05f, .9f);
+  feed(100.2, 1, 1.05f, .05f, .9f);
+  ASSERT_EQ(at_obstacle(), 254u);
+  feed(100.3, 1, 1.05f, .05f, .9f, .3);
+  EXPECT_EQ(at_obstacle(), 254u);  // endpoint hit and rolling origin preserve obstacle
+  feed(100.4, 1, .05f, 1.05f, .9f, .3);
+  EXPECT_EQ(at_obstacle(), 254u);  // missed azimuth is not free
+  feed(100.5, 1, 2.05f, .1f, 1.75f, .3);
+  for (int i=0; i<10; ++i) {rolling.updateMap(.3, 0., 0.);}
+  EXPECT_EQ(at_obstacle(), 254u);  // duplicate cached scan is not multiple misses
+  feed(100.6, 1, 2.05f, .1f, 1.75f, .3);
+  EXPECT_EQ(at_obstacle(), 254u);
+  feed(100.7, 1, 2.05f, .1f, 1.75f, .3);
+  EXPECT_EQ(at_obstacle(), 0u);
+  advance(101.3);
+  rolling.updateMap(.3, 0., 0.);
+  EXPECT_FALSE(rolling.isCurrent());
+}

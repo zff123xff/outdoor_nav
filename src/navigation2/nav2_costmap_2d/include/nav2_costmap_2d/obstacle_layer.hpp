@@ -269,6 +269,8 @@ protected:
   double evidence_hit_window_s_{0.5}, evidence_max_scan_age_s_{0.5};
   double evidence_clear_height_tolerance_{0.1}, evidence_clear_max_gap_s_{1.0};
   int evidence_clear_frames_{3};
+  bool evidence_self_filter_enabled_{false};
+  double evidence_self_min_z_{0.0}, evidence_self_max_z_{0.0};
   int64_t last_evidence_stamp_{0};
   std::string evidence_base_frame_;
   temporal_evidence::Cells evidence_cells_;
