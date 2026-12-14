@@ -6,7 +6,7 @@ lifecycle_startup_watchdog:
 lidar_mount:
   ros__parameters:
     xyz: [0.18, 0.0, 0.70]
-    rpy: [0.0, 0.3141592653589793, 0.0]
+    rpy: [0.0, 0.4188790, 0.0]
 
 # T_livox_imu for the static TF livox_frame -> imu_link. These are the
 # inverse of the existing FAST-LIO T_imu_livox calibration, preserving its
