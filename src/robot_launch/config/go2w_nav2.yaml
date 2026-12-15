@@ -42,7 +42,8 @@ controller_server:
     min_theta_velocity_threshold: 0.001
     failure_tolerance: 5.0
     navigation_data_timeout: 3.0
-    max_pose_age: 0.3
+    max_pose_age: 0.3  # continuous local odometry in PCD mode
+    max_global_correction_age: 2.0  # also bounded by the backend observation deadline
     progress_checker_plugin: "progress_checker"
     current_goal_checker: "general_goal_checker"
     goal_checker_plugins: ["general_goal_checker", "area_entry_goal_checker", "target_goal_checker"]

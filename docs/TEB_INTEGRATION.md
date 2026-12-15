@@ -72,3 +72,39 @@ Verify rearward targets, replans around +/-pi, rotation blocked by a
 nearby lethal cell, handoff, stop behavior, and actual angular acceleration
 on hardware/simulation. The sampled sweep and command ramp are not
 certified continuous collision or actuator braking guarantees.
+
+## Independent PCD control timestamps
+
+PCD network navigation enables use_independent_localization_correction.
+Local robot pose is the latest odom<-base_link TF, bounded by max_pose_age
+(0.3 s). The LIO backend publishes localization_correction (reliable,
+transient local, depth 1), a nav2_msgs/LocalizationCorrection data message
+containing the committed map<-odom transform, original accepted NDT
+observation time, validity deadline, epoch and valid flag. It is not a TF
+publisher. Revocations on reload and relocalization change the epoch;
+the backend deadline cannot be extended by the controller. The controller
+also limits correction observation age with max_global_correction_age
+(default 2.0 s). Missing, invalid, expired or frame-mismatched snapshots stop
+navigation; no fallback to old map TF.
+
+One frozen correction projects the complete original mission guide into odom
+per cycle. The projected guide is shared by goal checks, feedback and TEB.
+TEB retains the previously pruned prefix on ordinary projection updates.
+A correction jump (>0.25 m at the robot or >10 degrees orientation change),
+new epoch or first cycle resets the band, heading state and goal checker.
+A correction revoked/expired or materially changed during computation rejects
+the command. Existing data timeout, costmap and command collision checks,
+permission gate and TF publishers remain unchanged. GPS and grid/AMCL modes
+retain the common-time implementation. [CONTROL_DATA_AGES] reports both
+local odometry and accepted correction ages; [CONTROL_CORRECTION_UNAVAILABLE],
+[CONTROL_CORRECTION_RESET], and correction_available/correction_fresh fields
+distinguish failures. Existing global planner/readiness and map TF
+consumers are not changed. Rebuild the workspace including nav2_msgs,
+nav2_core, nav2_controller, teb_local_planner, lio_backend and robot_launch.
+
+Hardware acceptance: inject delayed global TF with fresh local odometry;
+ensure fresh committed corrections permit control; stale local pose,
+revoked/expired corrections, stale map observations and large mid-cycle
+correction changes reject motion; verify GPS/grid launch and progress on
+self-crossing paths. This separates correction latency from odometry latency,
+not a guarantee that the odometry or costmap is fresh.

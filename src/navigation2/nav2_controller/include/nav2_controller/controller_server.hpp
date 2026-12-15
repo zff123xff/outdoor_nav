@@ -22,6 +22,8 @@
 #include <unordered_map>
 #include <vector>
 #include <mutex>
+#include <optional>
+#include "nav2_msgs/msg/localization_correction.hpp"
 
 #include "nav2_core/controller.hpp"
 #include "nav2_core/progress_checker.hpp"
@@ -155,7 +157,8 @@ protected:
   void computeAndPublishVelocity(
     const geometry_msgs::msg::PoseStamped & pose,
     const nav_msgs::msg::Path & guide,
-    const nav_2d_msgs::msg::Twist2D & twist);
+    const nav_2d_msgs::msg::Twist2D & twist,
+    const nav2_msgs::msg::LocalizationCorrection * correction = nullptr);
   /**
    * @brief Calls setPlannerPath method with an updated path received from
    * action server
@@ -188,6 +191,15 @@ protected:
    * @return true if able to obtain current pose of the robot, else false
    */
   bool getRobotPose(geometry_msgs::msg::PoseStamped & pose);
+  using Correction = nav2_msgs::msg::LocalizationCorrection;
+  std::optional<Correction> latestCorrection();
+  bool isCorrectionFresh(const Correction & correction);
+  bool correctionStillValid(
+    const Correction & correction, const geometry_msgs::msg::PoseStamped & pose);
+  bool independent_correction_{false};
+  std::mutex correction_mutex_;
+  std::optional<Correction> latest_correction_;
+  rclcpp::Subscription<Correction>::SharedPtr correction_sub_;
 
   /**
    * @brief get the thresholded velocity

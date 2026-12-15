@@ -45,6 +45,7 @@
 
 // Navigation2 local planner base class and utilities
 #include <nav2_core/controller.hpp>
+#include <nav2_core/projected_guide_controller.hpp>
 
 // timed-elastic-band related classes
 #include "teb_local_planner/optimal_planner.h"
@@ -90,7 +91,7 @@ using CostmapROSPtr = std::shared_ptr<nav2_costmap_2d::Costmap2DROS>;
   * @brief Implements the actual abstract navigation stack routines of the teb_local_planner plugin
   * @todo Escape behavior, more efficient obstacle handling
   */
-class TebLocalPlannerROS : public nav2_core::Controller
+class TebLocalPlannerROS : public nav2_core::Controller, public nav2_core::ProjectedGuideController
 {
 
 public:
@@ -131,6 +132,7 @@ public:
     * @return
     */
   void setPlan(const nav_msgs::msg::Path & orig_global_plan) override;
+  void setProjectedGuide(const nav_msgs::msg::Path & guide, bool reset_band) override;
 
   /**
     * @brief Given the current position, orientation, and velocity of the robot, compute velocity commands to send to the base
@@ -383,6 +385,9 @@ private:
   std::shared_ptr<LethalFootprintChecker> costmap_model_;
   FailureDetector failure_detector_; //!< Detect if the robot got stucked
   
+  geometry_msgs::msg::PoseStamped mission_endpoint_;
+  size_t source_plan_size_{0};
+  size_t projected_full_count_{0};
   std::vector<geometry_msgs::msg::PoseStamped> global_plan_; //!< Store the current global plan
   
 

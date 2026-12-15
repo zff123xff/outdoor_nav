@@ -212,9 +212,9 @@ void TebLocalPlannerROS::setPlan(const nav_msgs::msg::Path & orig_global_plan)
 
   // Ordinary replans keep an active turn direction. A materially different
   // mission endpoint resets it; guide changes are also handled by State.
-  bool new_endpoint = global_plan_.empty() || orig_global_plan.poses.empty();
+  bool new_endpoint = source_plan_size_ == 0 || orig_global_plan.poses.empty();
   if (!new_endpoint) {
-    const auto & old_goal = global_plan_.back();
+    const auto & old_goal = mission_endpoint_;
     const auto & new_goal = orig_global_plan.poses.back();
     new_endpoint = old_goal.header.frame_id != orig_global_plan.header.frame_id ||
       std::hypot(old_goal.pose.position.x - new_goal.pose.position.x,
@@ -225,6 +225,13 @@ void TebLocalPlannerROS::setPlan(const nav_msgs::msg::Path & orig_global_plan)
   if (new_endpoint) {
     if (heading_alignment_.active()) {planner_->clearPlanner();}
     resetHeadingAlignment();
+  }
+
+  source_plan_size_ = orig_global_plan.poses.size();
+  projected_full_count_ = 0;
+  if (source_plan_size_ != 0) {
+    mission_endpoint_ = orig_global_plan.poses.back();
+    mission_endpoint_.header = orig_global_plan.header;
   }
 
   // store the global plan
@@ -243,6 +250,33 @@ void TebLocalPlannerROS::setPlan(const nav_msgs::msg::Path & orig_global_plan)
   return;
 }
 
+
+void TebLocalPlannerROS::setProjectedGuide(const nav_msgs::msg::Path & guide, bool reset_band)
+{
+  if (!initialized_ || guide.header.frame_id != cfg_->map_frame ||
+      guide.poses.empty() || guide.poses.size() != source_plan_size_) {
+    throw nav2_core::PlannerException("TEB invalid projected cycle guide");
+  }
+  // Keep the same monotonically pruned prefix across cycle projections.
+  // New source plans and large localization jumps may reacquire the guide.
+  size_t pruned = 0;
+  if (!reset_band && projected_full_count_ == guide.poses.size() &&
+      global_plan_.size() <= projected_full_count_) {
+    pruned = projected_full_count_ - global_plan_.size();
+  }
+  if (reset_band) {
+    planner_->clearPlanner();
+    resetHeadingAlignment();
+    failure_detector_.clear();
+    last_preferred_rotdir_ = RotType::none;
+    planner_->setPreferredTurningDir(RotType::none);
+    no_infeasible_plans_ = 0;
+    horizon_recovery_active_ = false;
+  }
+  projected_full_count_ = guide.poses.size();
+  global_plan_.assign(guide.poses.begin() + std::min(pruned, guide.poses.size() - 1),
+    guide.poses.end());
+}
 
 geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(const geometry_msgs::msg::PoseStamped &pose,
   const geometry_msgs::msg::Twist &velocity, nav2_core::GoalChecker *goal_checker)
@@ -729,9 +763,10 @@ bool TebLocalPlannerROS::pruneGlobalPlan(const geometry_msgs::msg::PoseStamped& 
   {
     // transform robot pose into the plan frame (we do not wait here, since pruning not crucial, if missed a few times)
     //geometry_msgs::msg::TransformStamped global_to_plan_transform = tf_->lookupTransform(global_plan.front().header.frame_id, global_pose.header.frame_id, tf2::timeFromSec(0));
-    geometry_msgs::msg::PoseStamped robot = tf_->transform(
-              global_pose,
-              global_plan.front().header.frame_id);
+    geometry_msgs::msg::PoseStamped robot = global_pose;
+    if (global_pose.header.frame_id != global_plan.front().header.frame_id) {
+      robot = tf_->transform(global_pose, global_plan.front().header.frame_id);
+    }
 
     //robot.setData( global_to_plan_transform * global_pose );
     
@@ -792,7 +827,12 @@ bool TebLocalPlannerROS::transformGlobalPlan(const std::vector<geometry_msgs::ms
   nav_msgs::msg::Path input, guide;
   input.header = global_plan.front().header;
   input.poses = global_plan;
-  if (!nav2_util::planar_frame_utils::transformPathToPlane(
+  if (projected_full_count_ != 0) {
+    // ControllerServer already performed the full 3D-to-planar projection
+    // using the frozen correction. Do not look up or reapply map->odom.
+    if (plan_frame != global_frame) {return false;}
+    guide = std::move(input);
+  } else if (!nav2_util::planar_frame_utils::transformPathToPlane(
       input, tf, global_frame, global_pose.pose.position.z, stamp, guide)) {return false;}
 
   const double rx = global_pose.pose.position.x, ry = global_pose.pose.position.y;
@@ -1103,6 +1143,8 @@ void TebLocalPlannerROS::cleanup() {
   visualization_.reset();
   costmap_model_.reset();
   global_plan_.clear();
+  source_plan_size_ = 0;
+  projected_full_count_ = 0;
   obstacles_.clear();
   via_points_.clear();
   custom_via_points_active_ = false;

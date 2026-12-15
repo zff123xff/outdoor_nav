@@ -24,6 +24,7 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <nav2_msgs/msg/localization_correction.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -580,6 +581,12 @@ class Backend : public rclcpp::Node {
     initial_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>("initialpose", 10,
         [this](geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr m) { on_initial(*m); });
     correction_pub_ = create_publisher<geometry_msgs::msg::TransformStamped>("map_to_odom", 10);
+    if (mode_ == "localization") {
+      localization_correction_epoch_ = static_cast<uint64_t>(monotonic_now_ns());
+      localization_correction_pub_ = create_publisher<nav2_msgs::msg::LocalizationCorrection>(
+          "localization_correction", rclcpp::QoS(1).reliable().transient_local());
+      revoke_localization_correction();
+    }
     status_pub_ = create_publisher<std_msgs::msg::String>("backend_status", rclcpp::QoS(1).transient_local());
     diagnostics_pub_ = create_publisher<std_msgs::msg::String>(
         get_parameter("diagnostics_topic").as_string(), 50);
@@ -783,6 +790,46 @@ class Backend : public rclcpp::Node {
       return false;
     }
   }
+  // Serialized by the existing request/state locks. This is a data snapshot,
+  // not a TF broadcaster. Revocations carry a new epoch even when a new
+  // accepted correction immediately replaces the invalid sample.
+  void revoke_localization_correction() {
+    if (!localization_correction_pub_) return;
+    nav2_msgs::msg::LocalizationCorrection msg;
+    msg.epoch = ++localization_correction_epoch_;
+    msg.valid = false;
+    msg.correction.header.frame_id = map_frame_;
+    msg.correction.child_frame_id = odom_frame_;
+    localization_correction_pub_->publish(msg);
+  }
+
+  void publish_committed_localization_correction() {
+    if (!localization_correction_pub_ || !map_to_odom_ || !target_ ||
+        active_request_ || relocation_blocked_ || worker_stopping_.load()) return;
+    const int64_t obs = correction_timing_.observation_ns;
+    if (obs <= 0) return;
+    const auto stamp = rclcpp::Time(obs, get_clock()->get_clock_type());
+    const auto deadline = stamp + rclcpp::Duration::from_seconds(tf_max_correction_age_s_);
+    if (now() > deadline) return;
+    nav2_msgs::msg::LocalizationCorrection msg;
+    msg.valid = true;
+    msg.epoch = localization_correction_epoch_;
+    msg.valid_until = deadline;
+    msg.correction.header.stamp = stamp;
+    msg.correction.header.frame_id = map_frame_;
+    msg.correction.child_frame_id = odom_frame_;
+    const auto & transform = *map_to_odom_;
+    const Eigen::Quaterniond q(transform.rotation());
+    msg.correction.transform.translation.x = transform.translation().x();
+    msg.correction.transform.translation.y = transform.translation().y();
+    msg.correction.transform.translation.z = transform.translation().z();
+    msg.correction.transform.rotation.x = q.x();
+    msg.correction.transform.rotation.y = q.y();
+    msg.correction.transform.rotation.z = q.z();
+    msg.correction.transform.rotation.w = q.w();
+    localization_correction_pub_->publish(msg);
+  }
+
   void publish_map_to_odom(const Pose &map_odom, const builtin_interfaces::msg::Time &stamp) {
     geometry_msgs::msg::TransformStamped correction;
     correction.header.stamp = stamp;
@@ -1222,6 +1269,7 @@ class Backend : public rclcpp::Node {
     active_request_.reset();
     relocation_generation_.fetch_add(1);
     relocation_blocked_ = true;
+    revoke_localization_correction();
     publish_status("localization_failed");
     RCLCPP_ERROR(get_logger(), "[RELOCALIZATION_FAILED] request_id=%zu generation=%llu reason=%s attempts=%zu "
         "ndt_calls=%zu total_ms=%.3f committed_pose_preserved=%s navigation_ready=false",
@@ -1268,6 +1316,7 @@ class Backend : public rclcpp::Node {
     active_request_.reset();
     relocation_generation_.fetch_add(1);
     relocation_blocked_ = true;
+    revoke_localization_correction();
     RCLCPP_INFO(get_logger(), "[RELOCALIZATION_CANCELLED] request_id=%zu reason=%s attempts=%zu "
         "ndt_calls=%zu total_ms=%.3f",
         cancelled.id, reason, cancelled.attempts, request_calls_locked(cancelled),
@@ -1550,6 +1599,7 @@ class Backend : public rclcpp::Node {
       LIO_DETAIL(debug_stream_.get(), get_logger(), "[RELOCALIZATION_COMMIT_TIMING] request_id=%zu commit_ms=%.3f",
           completed.id, commit_ms);
     }
+    publish_committed_localization_correction();
     return true;
   }
   void process_pair(WorkItem item) {
@@ -2815,6 +2865,7 @@ class Backend : public rclcpp::Node {
       request.had_committed_pose = committed_before_request;
       active_request_ = request;
       relocation_blocked_ = true;
+      revoke_localization_correction();
       request_last_wait_log_ns_ = start;
       publish_status("relocalization_in_progress");
       if (superseded) {
@@ -2839,6 +2890,7 @@ class Backend : public rclcpp::Node {
     target_.reset(); registration_map_.reset();
     map_to_odom_.reset(); candidate_map_to_odom_.reset();
     correction_timing_.invalidate();
+    revoke_localization_correction();
     ++correction_generation_;
     latest_raw_.reset();
     initialpose_clicked_base_.reset();
@@ -3700,6 +3752,8 @@ class Backend : public rclcpp::Node {
   int64_t live_grid_receive_monotonic_ns_ = 0;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_sub_;
   rclcpp::Publisher<geometry_msgs::msg::TransformStamped>::SharedPtr correction_pub_;
+  rclcpp::Publisher<nav2_msgs::msg::LocalizationCorrection>::SharedPtr localization_correction_pub_;
+  uint64_t localization_correction_epoch_{0};
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr diagnostics_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr static_map_diagnostics_pub_;

@@ -83,6 +83,7 @@ def _compose(context):
                 'use_foxglove': LaunchConfiguration('use_foxglove'),
                 'nav_cmd_vel_topic': 'cmd_vel_nav_raw', 'odom_topic': 'odom',
                 'use_static_map_odom': 'false', 'use_nav2_input_bridge': 'true',
+                'use_independent_localization_correction': 'true' if source == 'pcd' else 'false',
                 'input_odom_topic': 'Odometry', 'input_odom_fallback_topic': '',
                 'publish_base_odometry': 'true',
                 'use_straight_planner': 'false', 'use_sim_time': LaunchConfiguration('use_sim_time'),
