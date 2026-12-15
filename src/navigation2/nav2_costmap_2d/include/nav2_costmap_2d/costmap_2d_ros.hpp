@@ -372,6 +372,7 @@ protected:
    */
   void getParameters();
   bool always_send_full_costmap_{false};
+  bool publish_lethal_obstacles_{false};
   std::string visualization_ground_reference_frame_;
   double visualization_ground_offset_z_{0.0};
   std::string footprint_;

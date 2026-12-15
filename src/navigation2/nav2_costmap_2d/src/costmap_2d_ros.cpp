@@ -75,6 +75,7 @@ Costmap2DROS::Costmap2DROS(const rclcpp::NodeOptions & options)
   RCLCPP_INFO(get_logger(), "Creating Costmap");
 
   declare_parameter("always_send_full_costmap", rclcpp::ParameterValue(false));
+  declare_parameter("publish_lethal_obstacles", rclcpp::ParameterValue(false));
   declare_parameter("footprint_padding", rclcpp::ParameterValue(0.01f));
   declare_parameter("footprint", rclcpp::ParameterValue(std::string("[]")));
   declare_parameter("global_frame", rclcpp::ParameterValue(std::string("map")));
@@ -129,6 +130,7 @@ Costmap2DROS::Costmap2DROS(
   RCLCPP_INFO(get_logger(), "Creating Costmap");
 
   declare_parameter("always_send_full_costmap", rclcpp::ParameterValue(false));
+  declare_parameter("publish_lethal_obstacles", rclcpp::ParameterValue(false));
   declare_parameter("footprint_padding", rclcpp::ParameterValue(0.01f));
   declare_parameter("footprint", rclcpp::ParameterValue(std::string("[]")));
   declare_parameter("global_frame", rclcpp::ParameterValue(std::string("map")));
@@ -250,7 +252,8 @@ Costmap2DROS::on_configure(const rclcpp_lifecycle::State & /*state*/)
     shared_from_this(),
     layered_costmap_->getCostmap(), global_frame_,
     "costmap", always_send_full_costmap_, tf_buffer_,
-    visualization_ground_reference_frame_, visualization_ground_offset_z_);
+    visualization_ground_reference_frame_, visualization_ground_offset_z_,
+    publish_lethal_obstacles_);
 
   // Set the footprint
   if (use_radius_) {
@@ -372,6 +375,7 @@ Costmap2DROS::getParameters()
 
   // Get all of the required parameters
   get_parameter("always_send_full_costmap", always_send_full_costmap_);
+  get_parameter("publish_lethal_obstacles", publish_lethal_obstacles_);
   get_parameter("footprint", footprint_);
   get_parameter("footprint_padding", footprint_padding_);
   get_parameter("global_frame", global_frame_);

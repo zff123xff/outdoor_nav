@@ -24,17 +24,13 @@ Visualization Manager:
         Reliability Policy: Best Effort
       Size (m): 0.02
     - Class: rviz_default_plugins/Map
-      Name: Local costmap
+      Name: Local lethal obstacle cells
       Enabled: true
       Alpha: 0.65
       Color Scheme: costmap
       Draw Behind: true
       Topic:
-        Value: /robot/local_costmap/costmap
-        Durability Policy: Transient Local
-        Reliability Policy: Reliable
-      Update Topic:
-        Value: /robot/local_costmap/costmap_updates
+        Value: /robot/local_costmap/lethal_obstacles
         Durability Policy: Transient Local
         Reliability Policy: Reliable
     - Class: rviz_default_plugins/Path
