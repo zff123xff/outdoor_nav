@@ -615,7 +615,7 @@ void ControllerServer::computeAndPublishVelocity(
       pose,
       nav_2d_utils::twist2Dto3D(twist),
       goal_checkers_[current_goal_checker_].get());
-    // A long Theta*/collision cycle can consume the remaining freshness budget.
+    // A long trajectory optimization/collision cycle can consume the remaining freshness budget.
     // Reject the computed command instead of publishing it from an old pose.
     const auto & v = cmd_vel_2d.twist;
     if (!std::isfinite(v.linear.x) || !std::isfinite(v.linear.y) ||

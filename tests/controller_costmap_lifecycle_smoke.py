@@ -31,7 +31,7 @@ def check(node, directory, invalid):
     source = Path(__file__).resolve().parents[1]/'src/robot_launch/config/go2w_nav2.yaml'
     config = yaml.safe_load(source.read_text())
     if invalid:
-        config['local_costmap']['local_costmap']['ros__parameters']['inflation_layer']['inflation_radius'] = 2
+        config['local_costmap']['local_costmap']['ros__parameters']['obstacle_layer']['evidence_clear_frames'] = 0
     params = directory/(namespace+'.yaml')
     params.write_text(yaml.safe_dump(config))
     context = LaunchContext()
@@ -68,13 +68,23 @@ def check(node, directory, invalid):
                 assert values[1].double_value == expected['point_count_window_s']
                 controller_parameters = node.create_client(
                     GetParameters, '/'+namespace+'/controller_server/get_parameters')
-                weights = call(node, controller_parameters, GetParameters.Request(names=[
-                    'FollowPath.w_traversal_cost', 'FollowPath.w_euc_cost',
-                    'FollowTarget.w_traversal_cost', 'FollowTarget.w_euc_cost'])).values
                 configured = config['controller_server']['ros__parameters']
-                assert [v.double_value for v in weights] == [
-                    configured[plugin][key] for plugin in ('FollowPath', 'FollowTarget')
-                    for key in ('w_traversal_cost', 'w_euc_cost')]
+                keys = ['plugin', 'require_goal_heading', 'min_obstacle_dist']
+                actual = call(node, controller_parameters, GetParameters.Request(names=[
+                    f'{plugin}.{key}' for plugin in ('FollowPath', 'FollowTarget')
+                    for key in keys])).values
+                for i, plugin in enumerate(('FollowPath', 'FollowTarget')):
+                    assert actual[3*i].string_value == 'teb_local_planner::TebLocalPlannerROS'
+                    assert actual[3*i+1].bool_value == configured[plugin]['require_goal_heading']
+                    assert actual[3*i+2].double_value == configured[plugin]['min_obstacle_dist']
+                # No converter and no inflation; verify full lifecycle cleanup.
+                cleanup = ChangeState.Request()
+                cleanup.transition.id = Transition.TRANSITION_CLEANUP
+                assert call(node, change, cleanup).success
+                assert call(node, state_client, GetState.Request()).current_state.id == State.PRIMARY_STATE_UNCONFIGURED
+                configure = ChangeState.Request()
+                configure.transition.id = Transition.TRANSITION_CONFIGURE
+                assert call(node, change, configure).success
             assert process.poll() is None
         finally:
             if process.poll() is None:

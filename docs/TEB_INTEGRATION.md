@@ -1,0 +1,42 @@
+# TEB local navigation (Go2-W, Humble)
+
+## Source and architecture
+
+TEB is vendored as ordinary tracked source in `src/navigation2/teb_vendor`:
+- [TU Dortmund Humble TEB](https://github.com/rst-tu-dortmund/teb_local_planner/tree/630a22e88dc9fd45be726a762edbb5b776bef231), commit 630a22e88dc9fd45be726a762edbb5b776bef231, BSD core; teb_msgs retains its Apache-2.0 manifest.
+- [costmap_converter_msgs](https://github.com/rst-tu-dortmund/costmap_converter/tree/9565858432664e9cfe0b3556e1809336c4ab06d4), commit 9565858432664e9cfe0b3556e1809336c4ab06d4, BSD message definitions only. The converter implementation and GPL tracker are not imported.
+- Upstream core optimization edges and g2o solver are retained. The ROS integration uses the live lethal grid rather than DWB or converter plugins, the shared planar TF utility, and full padded-footprint feasibility and command-sweep tests. Upstream demo scripts/configs are not installed; Go2-W has one production YAML.
+
+NavFn and GPS Straight Planner still publish the mission guide. FollowPath and FollowTarget retain their IDs and position/pose goal checkers. TEB optimizes a finite local portion of the guide. No local Theta*, RPP or PathHysteresis is compiled from this repository. Generic Nav2 libraries remain available; the deployed configuration loads only TEB.
+
+## Map policy
+
+Global static trinary occupancy + local rolling temporal ObstacleLayer. No InflationLayer in either Go2-W costmap. Only raw cost 254 enters TEB optimization as a point obstacle (local spatial horizon plus margin); unknown 255 and soft costs are traversable. Retained occupied cells still require measured ray clearance. The 70 x 43 cm physical footprint is the optimizer polygon; the independent grid feasibility and command check uses the padded 80 x 53 cm polygon against occupied cell squares, including interiors and map boundaries. TEB's 0.20 m obstacle distance and 0.35 m soft influence distance are optimization settings, not a hard 20 cm clearance guarantee. Removing inflation means NavFn is a centre-cell guide planner; a too-narrow global route may be rejected locally, and global replanning may be required. No claim of guaranteed clearance for all global paths.
+
+Initial local horizon 8 m, 20 Hz target, three homotopy candidates, four inner / three outer iterations. Initial yaw rate cap 0.4 rad/s, reverse cap 0.1 m/s, no lateral motion. Check actual drive limits, dynamic foot envelope and braking on hardware before increasing limits. Command sweep is sampled and based on configured acceleration, not a certified stop-distance guarantee. The existing controller freshness and velocity permission gate are retained.
+
+## Build
+
+From the existing workspace with the same Humble underlay and hardware dependencies:
+```bash
+source /opt/ros/humble/setup.bash
+rosdep install --from-paths src --ignore-src --rosdistro humble -y
+colcon build --symlink-install --build-base build_teb --install-base install_teb \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release
+source install_teb/setup.bash
+ros2 pkg prefix teb_local_planner
+```
+Use a fresh build/install pair; old overlay RPP packages and stale Nav2 ABI must not be loaded. For deployment adjust any scripts sourcing install/ or install_nx/ to the chosen fresh install, or rebuild those directories from scratch after stopping processes. System dependency ros-humble-libg2o and libsuitesparse-dev must be available for target architecture; do not mix g2o versions. Verify with ldd and actual loaded library paths.
+
+## Visualization and tests
+
+- /robot_N/global_path: actual mission/global guide
+- /robot_N/teb_global_plan: TEB retained reference
+- /robot_N/teb_local_plan: selected optimized path in odom
+- /robot_N/teb_poses, /robot_N/teb_markers, /robot_N/teb_feedback: optional diagnostic messages (feedback off by default)
+- /robot_N/local_costmap/costmap, /robot_N/local_costmap/published_footprint
+- [TEB_CYCLE], [TEB_COMMAND_BLOCKED], [TEB_TF] logs
+
+Run `colcon test --packages-select teb_local_planner nav2_util nav2_costmap_2d`, then `python3 tests/controller_costmap_lifecycle_smoke.py` and `python3 tests/teb_action_stop.py` in an isolated ROS domain with the expected install layout. Check plugin configure/cleanup/reconfigure, transform freshness, unknown-space traversal, a lethal cell completely inside the footprint, rotated corners, out-of-map pose, stationary obstacle and dynamic clearing, narrow passage, final pose yaw, control time (P95 and maximum), and measured stopping distance in simulation before any live robot test.
+
+The pure C++17 lethal geometry helper was independently compiled with -Wall -Wextra -Werror and tested for contact, interior collision, positive clearance, rotation, invalid polygon and all 256 cost values; its git blob hash was checked. Full ROS compilation, lifecycle/trajectory integration tests, and NX performance remain unverified in the current editing environment.

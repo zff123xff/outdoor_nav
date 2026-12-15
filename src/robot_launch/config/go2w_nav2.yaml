@@ -65,54 +65,61 @@ controller_server:
       xy_goal_tolerance: 0.25
       yaw_goal_tolerance: 0.15
       stateful: True
-    FollowPath: &path_controller
-      w_traversal_cost: 6.0  # Theta*: larger values favour lower-cost clearance corridors
-      w_euc_cost: 1.0  # Theta*: larger values favour shorter paths
-      enable_path_hysteresis: true
-      switch_only_on_obstacle: false
-      # Weighted metres; scale changes with w_euc_cost and w_traversal_cost.
-      switch_penalty: 500.0
-      min_switch_interval: 2.0  # steady-clock seconds; invalid retained paths bypass this
-      log_path_switch: true  # throttled final-selection diagnostics
-      log_path_trace: true  # per-cycle projection and control trace
-      prefer_supplied_path: true  # retain collision-free optimized task paths; Theta* repairs blocked paths
-      block_inscribed_cost: false  # allow planning out of cost 253; cost 254 remains blocked
-      local_path_smoothing_iterations: 2  # smooth Theta* repairs locally; 0 disables, max 5
-      local_plan_horizon_m: 8.0  # forward guide arc length; keep 50 m sensing map
-      footprint_replan_budget_ms: 20.0  # one bounded directional Theta* retry; 0 disables
-      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
-      lookahead_dist: 1.5  # avoid excessive curvature/speed suppression from a 0.1 m lookahead
-      max_robot_pose_search_dist: 1.5  # limit nearest-path search to nearby route segments
-      min_lookahead_dist: 1.0
-      max_lookahead_dist: 2.0
-      use_rotate_to_heading: true
-      use_rotate_to_goal_heading: false  # all configured checkers require position only
-      tracking_angular_vel_limit: 0.3  # preserve curvature within the drive's yaw-rate limit
-      inflation_cost_scaling_factor: 5.0  # match local_costmap inflation_layer.cost_scaling_factor
-      use_backup_recovery: true  # do not block navigation solely because the current cell is high-cost
-      backup_recovery_trigger_cost: 254.0  # raw costmap 0..255; not every inflated cell
-      backup_recovery_distance: 0.5       # maximum reverse search distance, m
-      backup_recovery_speed: 0.1          # reverse speed, m/s
-      stateful: true  # Retain heading-mode latch for callers using a pose goal checker.
-      rotate_to_heading_angular_vel: 0.4
-      rotation_accel_gain: 2.0
-      rotation_damping_gain: 2.5
-      rotate_to_heading_min_angle: 0.7853981633974483  # enter above 45 degrees
-      rotate_to_heading_hysteresis: 0.2617993877991494  # exit at/below 30 degrees
-      rotate_to_heading_direction_lock_angle: 0.17453292519943295  # +/-pi band: 10 degrees
-      desired_linear_vel: 1.5
-      max_allowed_time_to_collision_up_to_carrot: 1.5
-      min_linear_vel: 0.1
-      max_linear_vel: 1.5
-      max_angular_vel: 1.2
-      min_angular_vel: 0.0
-      acc_lim_linear: 1.0
-      acc_lim_angular: 0.2
-      regulate_linear_vel: true
-      allow_backward: false
+    FollowPath: &teb_controller
+      plugin: "teb_local_planner::TebLocalPlannerROS"
+      require_goal_heading: false
+      # Time-parameterized local trajectory; the mission path remains in map.
+      teb_autosize: 1.0
+      dt_ref: 0.25
+      dt_hysteresis: 0.08
+      min_samples: 3
+      max_samples: 100
+      max_global_plan_lookahead_dist: 8.0
+      global_plan_prune_distance: 1.0
+      global_plan_viapoint_sep: 0.5
+      feasibility_check_no_poses: -1
+      feasibility_check_lookahead_distance: 3.0
+      control_look_ahead_poses: 1
+      allow_init_with_backwards_motion: false
+      free_goal_vel: false
+      # Physical footprint, not inflated geometry. Hard checks use the
+      # costmap footprint with its measured 0.05 m padding.
+      footprint_model:
+        type: "polygon"
+        vertices: "[[0.35, 0.215], [0.35, -0.215], [-0.35, -0.215], [-0.35, 0.215]]"
+      max_vel_x: 1.5
+      max_vel_x_backwards: 0.1
+      max_vel_y: 0.0
+      max_vel_theta: 0.4  # preserve former RPP rotation limit for first tests
+      acc_lim_x: 1.0
+      acc_lim_theta: 0.2
+      min_turning_radius: 0.0
+      # Only live lethal costmap cells participate in obstacle optimization.
+      include_costmap_obstacles: true
+      include_dynamic_obstacles: false
+      min_obstacle_dist: 0.20
+      inflation_dist: 0.35  # TEB soft distance penalty, NOT costmap inflation
+      weight_obstacle: 100.0
+      weight_inflation: 0.2
+      weight_viapoint: 5.0
+      weight_kinematics_nh: 1000.0
+      weight_kinematics_forward_drive: 100.0
+      weight_optimaltime: 1.0
+      no_inner_iterations: 4
+      no_outer_iterations: 3
+      # NX 25 W / eight cores; initial limits pending measured p95 latency.
+      enable_homotopy_class_planning: true
+      enable_multithreading: true
+      max_number_classes: 3
+      selection_cost_hysteresis: 1.0
+      switching_blocking_period: 0.5
+      roadmap_graph_samples: 15
+      shrink_horizon_backup: true
+      oscillation_recovery: true
+      publish_feedback: false
     FollowTarget:
-      <<: *path_controller
-      use_rotate_to_goal_heading: true
+      <<: *teb_controller
+      require_goal_heading: true
 
 controller_server_rclcpp_node:
   ros__parameters:
@@ -153,15 +160,13 @@ global_costmap:
       track_unknown_space: true
       footprint: "[ [0.35, 0.215], [0.35, -0.215], [-0.35, -0.215], [-0.35, 0.215] ]"
       footprint_padding: 0.05
-      plugins: [static_layer, inflation_layer]
+      # Binary occupancy: retain unknown labels, allow_unknown is a planner policy.
+      trinary_costmap: true
+      plugins: [static_layer]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: map
         map_subscribe_transient_local: true
-      inflation_layer:
-        plugin: "nav2_costmap_2d::InflationLayer"
-        inflation_radius: 0.5
-        cost_scaling_factor: 5.0
       always_send_full_costmap: true
 
 local_costmap:
@@ -183,7 +188,8 @@ local_costmap:
       resolution: 0.1
       footprint: "[ [0.35, 0.215], [0.35, -0.215], [-0.35, -0.215], [-0.35, 0.215] ]"
       footprint_padding: 0.05
-      plugins: ["obstacle_layer", "inflation_layer"]
+      track_unknown_space: false  # unknown is traversable; never erase retained lethal evidence
+      plugins: ["obstacle_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -220,14 +226,9 @@ local_costmap:
           max_obstacle_height: 1.5
           clearing: true
           marking: true
-          inf_is_valid: true
           data_type: "PointCloud2"
           observation_persistence: 0.0  # only the latest scan, no history replay
           expected_update_rate: 0.5  # seconds between successful buffered observations
-      inflation_layer:
-        plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 5.0  # decay soft inflation costs faster
-        inflation_radius: 0.6  # metres; keep a soft clearance field without over-expanding passages
       always_send_full_costmap: true
   local_costmap_client:
     ros__parameters:

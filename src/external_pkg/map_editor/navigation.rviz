@@ -81,27 +81,23 @@ Visualization Manager:
       Line Width: 0.04
       Buffer Length: 1
     - Class: rviz_default_plugins/Path
-      Name: Local planner path (costmap frame)
+      Name: TEB optimized trajectory (odom)
       Enabled: true
       Topic:
-        Value: "/@ROBOT_NS@/local_plan"
+        Value: "/@ROBOT_NS@/teb_local_plan"
         Reliability Policy: Reliable
         Durability Policy: Volatile
       Color: 190; 80; 255
       Line Style: Billboards
       Line Width: 0.035
       Buffer Length: 1
-    - Class: rviz_default_plugins/Path
-      Name: Lookahead collision arc (diagnostic)
+    - Class: rviz_default_plugins/Marker
+      Name: TEB obstacles and topology
       Enabled: false
       Topic:
-        Value: "/@ROBOT_NS@/lookahead_collision_arc"
+        Value: "/@ROBOT_NS@/teb_markers"
         Reliability Policy: Reliable
         Durability Policy: Volatile
-      Color: 255; 60; 60
-      Line Style: Billboards
-      Line Width: 0.025
-      Buffer Length: 1
     - Class: rviz_default_plugins/Polygon
       Name: Robot footprint
       Enabled: true

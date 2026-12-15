@@ -1,0 +1,951 @@
+/*********************************************************************
+ *
+ * Software License Agreement (BSD License)
+ *
+ *  Copyright (c) 2016,
+ *  TU Dortmund - Institute of Control Theory and Systems Engineering.
+ *  All rights reserved.
+ *
+ *  Redistribution and use in source and binary forms, with or without
+ *  modification, are permitted provided that the following conditions
+ *  are met:
+ *
+ *   * Redistributions of source code must retain the above copyright
+ *     notice, this list of conditions and the following disclaimer.
+ *   * Redistributions in binary form must reproduce the above
+ *     copyright notice, this list of conditions and the following
+ *     disclaimer in the documentation and/or other materials provided
+ *     with the distribution.
+ *   * Neither the name of the institute nor the names of its
+ *     contributors may be used to endorse or promote products derived
+ *     from this software without specific prior written permission.
+ *
+ *  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ *  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ *  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+ *  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+ *  COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ *  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+ *  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ *  LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ *  CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ *  LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ *  ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ *  POSSIBILITY OF SUCH DAMAGE.
+ *
+ * Author: Christoph Rösmann
+ *********************************************************************/
+
+#include "teb_local_planner/teb_local_planner_ros.h"
+
+//#include <tf_conversions/tf_eigen.h>
+#include <chrono>
+#include <algorithm>
+#include <cmath>
+#include "nav2_util/planar_frame_utils.hpp"
+
+#include <string>
+
+// pluginlib macros
+#include <pluginlib/class_list_macros.hpp>
+
+#include "g2o/core/sparse_optimizer.h"
+#include "g2o/core/block_solver.h"
+#include "g2o/core/factory.h"
+#include "g2o/core/optimization_algorithm_gauss_newton.h"
+#include "g2o/core/optimization_algorithm_levenberg.h"
+#include "g2o/solvers/csparse/linear_solver_csparse.h"
+
+#include <nav2_core/exceptions.hpp>
+#include <nav2_costmap_2d/footprint.hpp>
+#include <nav_2d_utils/tf_help.hpp>
+
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+#include <tf2_eigen/tf2_eigen.hpp>
+
+using nav2_util::declare_parameter_if_not_declared;
+
+namespace teb_local_planner
+{
+  
+
+TebLocalPlannerROS::TebLocalPlannerROS() 
+    : costmap_ros_(nullptr), tf_(nullptr), cfg_(new TebConfig()), costmap_model_(nullptr),
+                                           custom_via_points_active_(false), no_infeasible_plans_(0),
+                                           last_preferred_rotdir_(RotType::none), initialized_(false)
+{
+}
+
+
+TebLocalPlannerROS::~TebLocalPlannerROS()
+{
+}
+
+void TebLocalPlannerROS::initialize(nav2_util::LifecycleNode::SharedPtr node)
+{
+  // check if the plugin is already initialized
+  if(!initialized_)
+  {	
+    cfg_->declareParameters(node, name_);
+
+    // get parameters of TebConfig via the nodehandle and override the default config
+    cfg_->loadRosParamFromNodeHandle(node, name_);
+    declare_parameter_if_not_declared(node, name_ + ".require_goal_heading", rclcpp::ParameterValue(false));
+    node->get_parameter(name_ + ".require_goal_heading", require_goal_heading_);
+    // This integration has one obstacle source: the live local costmap.
+    if (!cfg_->obstacles.include_costmap_obstacles || cfg_->obstacles.include_dynamic_obstacles) {
+      throw nav2_core::PlannerException("TEB requires lethal costmap obstacles and no external dynamic obstacles");
+    }
+    
+    // reserve some memory for obstacles
+    obstacles_.reserve(500);
+        
+    // create the planner instance
+    if (cfg_->hcp.enable_homotopy_class_planning)
+    {
+      planner_ = PlannerInterfacePtr(new HomotopyClassPlanner(node, *cfg_.get(), &obstacles_, visualization_, &via_points_));
+      RCLCPP_INFO(logger_, "Parallel planning in distinctive topologies enabled.");
+    }
+    else
+    {
+      planner_ = PlannerInterfacePtr(new TebOptimalPlanner(node, *cfg_.get(), &obstacles_, visualization_, &via_points_));
+      RCLCPP_INFO(logger_, "Parallel planning in distinctive topologies disabled.");
+    }
+    
+    // init other variables
+    costmap_ = costmap_ros_->getCostmap(); // locking should be done in MoveBase.
+    
+    costmap_model_ = std::make_shared<LethalFootprintChecker>(costmap_);
+    cfg_->map_frame = costmap_ros_->getGlobalFrameID();
+    RCLCPP_INFO(logger_, "TEB: direct lethal-cell obstacles, unknown cells allowed");
+
+    // Get footprint of the robot and minimum and maximum distance from the center of the robot to its footprint vertices.
+    footprint_spec_ = costmap_ros_->getRobotFootprint();
+    nav2_costmap_2d::calculateMinAndMaxDistances(footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius);
+
+    // Add callback for dynamic parameters
+    dyn_params_handler = node->add_on_set_parameters_callback(
+      std::bind(&TebConfig::dynamicParametersCallback, std::ref(cfg_), std::placeholders::_1));
+
+    // validate optimization footprint and costmap footprint
+    validateFootprints(cfg_->robot_model->getInscribedRadius(), robot_inscribed_radius_, cfg_->obstacles.min_obstacle_dist);
+        
+    // setup callback for custom via-points
+    via_points_sub_ = node->create_subscription<nav_msgs::msg::Path>(
+                "via_points", 
+                rclcpp::SystemDefaultsQoS(),
+                std::bind(&TebLocalPlannerROS::customViaPointsCB, this, std::placeholders::_1));
+    
+    // initialize failure detector
+    //rclcpp::Node::SharedPtr nh_move_base("~");
+    double controller_frequency = 5;
+    node->get_parameter("controller_frequency", controller_frequency);
+    failure_detector_.setBufferLength(std::round(cfg_->recovery.oscillation_filter_duration*controller_frequency));
+    
+    // set initialized flag
+    initialized_ = true;
+
+    // This should be called since to prevent different time sources exception
+    time_last_infeasible_plan_ = clock_->now();
+    time_last_oscillation_ = clock_->now();
+    RCLCPP_DEBUG(logger_, "teb_local_planner plugin initialized.");
+  }
+  else
+  {
+    RCLCPP_INFO(logger_, "teb_local_planner has already been initialized, doing nothing.");
+  }
+}
+
+void TebLocalPlannerROS::configure(
+    const rclcpp_lifecycle::LifecycleNode::WeakPtr & parent,
+    std::string name,
+    std::shared_ptr<tf2_ros::Buffer> tf,
+    std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros) {
+  nh_ = parent;
+
+  auto node = nh_.lock();
+  logger_ = node->get_logger();
+  clock_ = node->get_clock();
+
+  costmap_ros_ = costmap_ros;
+  tf_ = tf;
+  name_ = name;
+
+  initialize(node);
+  visualization_ = std::make_shared<TebVisualization>(node, *cfg_);
+  visualization_->on_configure();
+  planner_->setVisualization(visualization_);
+  
+  return;
+}
+
+void TebLocalPlannerROS::setPlan(const nav_msgs::msg::Path & orig_global_plan)
+{
+  // check if plugin is initialized
+  if(!initialized_)
+  {
+    RCLCPP_ERROR(logger_, "teb_local_planner has not been initialized, please call initialize() before using this planner");
+    return;
+  }
+
+  // store the global plan
+  global_plan_.clear();
+  global_plan_.reserve(orig_global_plan.poses.size());
+  for(const auto &in_pose :orig_global_plan.poses) {
+    geometry_msgs::msg::PoseStamped out_pose;
+    out_pose.pose = in_pose.pose;
+    out_pose.header = orig_global_plan.header;
+    global_plan_.push_back(out_pose);
+  }
+
+  // we do not clear the local planner here, since setPlan is called frequently whenever the global planner updates the plan.
+  // the local planner checks whether it is required to reinitialize the trajectory or not within each velocity computation step.  
+            
+  return;
+}
+
+
+geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(const geometry_msgs::msg::PoseStamped &pose,
+  const geometry_msgs::msg::Twist &velocity, nav2_core::GoalChecker *goal_checker)
+{
+  // check if plugin initialized
+  if(!initialized_)
+  {
+    throw nav2_core::PlannerException(
+      std::string("teb_local_planner has not been initialized, please call initialize() before using this planner")
+    );
+  }
+  geometry_msgs::msg::TwistStamped cmd_vel;
+  
+  cmd_vel.header.stamp = clock_->now();
+  cmd_vel.header.frame_id = costmap_ros_->getBaseFrameID();
+  cmd_vel.twist.linear.x = 0;
+  cmd_vel.twist.linear.y = 0;
+  cmd_vel.twist.angular.z = 0;
+
+  const auto cycle_start = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> cfg_lock(cfg_->configMutex());
+  std::lock_guard<std::mutex> via_lock(via_point_mutex_);
+  if (pose.header.frame_id != cfg_->map_frame || !nav2_util::planar_frame_utils::finitePose(pose) ||
+      !std::isfinite(velocity.linear.x) || !std::isfinite(velocity.linear.y) ||
+      !std::isfinite(velocity.angular.z) || global_plan_.empty() ||
+      !goal_checker || !costmap_ros_->isCurrent() ||
+      !cfg_->obstacles.include_costmap_obstacles || cfg_->obstacles.include_dynamic_obstacles) {
+    throw nav2_core::PlannerException("TEB invalid or stale control snapshot");
+  }
+  cmd_vel.header.stamp = pose.header.stamp;
+
+  // Update for the current goal checker's state
+  geometry_msgs::msg::Pose pose_tolerance;
+  geometry_msgs::msg::Twist vel_tolerance;
+  if (!goal_checker->getTolerances(pose_tolerance, vel_tolerance)) {
+    RCLCPP_WARN(logger_, "Unable to retrieve goal checker's tolerances!");
+  } else {
+    cfg_->goal_tolerance.xy_goal_tolerance = pose_tolerance.position.x;
+  }
+  
+  // Get robot pose
+  robot_pose_ = PoseSE2(pose.pose);
+  geometry_msgs::msg::PoseStamped robot_pose;
+  robot_pose.header = pose.header;
+  robot_pose_.toPoseMsg(robot_pose.pose);
+  robot_pose.pose.position.z = pose.pose.position.z;
+  
+  // Get robot velocity
+  robot_vel_ = velocity;
+  
+  // prune global plan to cut off parts of the past (spatially before the robot)
+  pruneGlobalPlan(robot_pose, global_plan_, cfg_->trajectory.global_plan_prune_distance);
+
+  // Transform global plan to the frame of interest (w.r.t. the local costmap)
+  std::vector<geometry_msgs::msg::PoseStamped> transformed_plan;
+  int goal_idx;
+  geometry_msgs::msg::TransformStamped tf_plan_to_global;
+  if (!transformGlobalPlan(global_plan_, robot_pose, *costmap_, cfg_->map_frame, cfg_->trajectory.max_global_plan_lookahead_dist,
+                           transformed_plan, &goal_idx, &tf_plan_to_global))
+  {
+    throw nav2_core::PlannerException(
+      std::string("Could not transform the global plan to the frame of the controller")
+    );
+  }
+
+  // update via-points container
+  if (!custom_via_points_active_)
+    updateViaPointsContainer(transformed_plan, cfg_->trajectory.global_plan_viapoint_sep);
+
+  // check if we should enter any backup mode and apply settings
+  configureBackupModes(transformed_plan, goal_idx);
+    
+  // Return false if the transformed global plan is empty
+  if (transformed_plan.empty())
+  {
+    throw nav2_core::PlannerException(
+      std::string("Transformed plan is empty. Cannot determine a local plan.")
+    );
+  }
+              
+  // Get current goal point (last point of the transformed plan)
+  const geometry_msgs::msg::PoseStamped &goal_point = transformed_plan.back();
+  robot_goal_.x() = goal_point.pose.position.x;
+  robot_goal_.y() = goal_point.pose.position.y;
+  // Local horizon endpoint yaw follows the guide. Only FollowTarget
+  // at the mission endpoint carries a mandatory final yaw.
+  double goal_yaw = tf2::getYaw(goal_point.pose.orientation);
+  if (goal_idx != static_cast<int>(global_plan_.size()) - 1 || !require_goal_heading_) {
+    goal_yaw = robot_pose_.theta();
+    const auto & end = goal_point.pose.position;
+    for (size_t j = transformed_plan.size() - 1; j > 0; --j) {
+      const auto & prev = transformed_plan[j - 1].pose.position;
+      if (std::hypot(end.x - prev.x, end.y - prev.y) > 1e-5) {
+        goal_yaw = std::atan2(end.y - prev.y, end.x - prev.x);
+        break;
+      }
+    }
+    if (transformed_plan.size() == 1 &&
+        std::hypot(end.x - robot_pose_.x(), end.y - robot_pose_.y()) > 1e-5) {
+      goal_yaw = std::atan2(end.y - robot_pose_.y(), end.x - robot_pose_.x());
+    }
+  }
+  robot_goal_.theta() = goal_yaw;
+  tf2::Quaternion goal_q; goal_q.setRPY(0., 0., goal_yaw);
+  transformed_plan.back().pose.orientation = tf2::toMsg(goal_q);
+
+  // overwrite/update start of the transformed plan with the actual robot position (allows using the plan as initial trajectory)
+  if (transformed_plan.size()==1) // plan only contains the goal
+  {
+    transformed_plan.insert(transformed_plan.begin(), geometry_msgs::msg::PoseStamped()); // insert start (not yet initialized)
+  }
+  //tf::poseTFToMsg(robot_pose, transformed_plan.front().pose); // update start;
+  transformed_plan.front() = robot_pose;
+    
+  // clear currently existing obstacles
+  obstacles_.clear();
+  
+  updateObstacleContainerWithCostmap();
+
+  // Now perform the actual planning
+//   bool success = planner_->plan(robot_pose_, robot_goal_, robot_vel_, cfg_->goal_tolerance.free_goal_vel); // straight line init
+  bool success = planner_->plan(transformed_plan, &robot_vel_, cfg_->goal_tolerance.free_goal_vel);
+  if (!success)
+  {
+    planner_->clearPlanner(); // force reinitialization for next time
+    
+    ++no_infeasible_plans_; // increase number of infeasible solutions in a row
+    time_last_infeasible_plan_ = clock_->now();
+    last_cmd_ = cmd_vel.twist;
+    
+    throw nav2_core::PlannerException(
+      std::string("teb_local_planner was not able to obtain a local plan for the current setting.")
+    );
+  }
+
+  // Check for divergence
+  if (planner_->hasDiverged())
+  {
+    cmd_vel.twist.linear.x = cmd_vel.twist.linear.y = cmd_vel.twist.angular.z = 0;
+
+    // Reset everything to start again with the initialization of new trajectories.
+    planner_->clearPlanner();
+    RCLCPP_WARN_THROTTLE(logger_, *(clock_), 1, "TebLocalPlannerROS: the trajectory has diverged. Resetting planner...");
+
+    ++no_infeasible_plans_; // increase number of infeasible solutions in a row
+    time_last_infeasible_plan_ = clock_->now();
+    last_cmd_ = cmd_vel.twist;
+    throw nav2_core::PlannerException(
+      std::string("TebLocalPlannerROS: velocity command invalid (hasDiverged). Resetting planner...")
+    );
+  }
+         
+  // Check feasibility (but within the first few states only)
+  if(cfg_->robot.is_footprint_dynamic)
+  {
+    // Update footprint of the robot and minimum and maximum distance from the center of the robot to its footprint vertices.
+    std::vector<geometry_msgs::msg::Point> updated_footprint_spec_ = costmap_ros_->getRobotFootprint();
+    if (updated_footprint_spec_ != footprint_spec_) {
+      footprint_spec_ = updated_footprint_spec_;
+      nav2_costmap_2d::calculateMinAndMaxDistances(footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius);
+    }
+  }
+
+  bool feasible;
+  {
+  std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
+  feasible = planner_->isTrajectoryFeasible(costmap_model_.get(), footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius, cfg_->trajectory.feasibility_check_no_poses, cfg_->trajectory.feasibility_check_lookahead_distance);
+  }
+  if (!feasible)
+  {
+    cmd_vel.twist.linear.x = cmd_vel.twist.linear.y = cmd_vel.twist.angular.z = 0;
+   
+    // now we reset everything to start again with the initialization of new trajectories.
+    planner_->clearPlanner();
+
+    ++no_infeasible_plans_; // increase number of infeasible solutions in a row
+    time_last_infeasible_plan_ = clock_->now();
+    last_cmd_ = cmd_vel.twist;
+    
+    throw nav2_core::PlannerException(
+      std::string("TebLocalPlannerROS: trajectory is not feasible. Resetting planner...")
+    );
+  }
+
+  // Get the velocity command for this sampling interval
+  if (!planner_->getVelocityCommand(cmd_vel.twist.linear.x, cmd_vel.twist.linear.y, cmd_vel.twist.angular.z, cfg_->trajectory.control_look_ahead_poses))
+  {
+    planner_->clearPlanner();
+    ++no_infeasible_plans_; // increase number of infeasible solutions in a row
+    time_last_infeasible_plan_ = clock_->now();
+    last_cmd_ = cmd_vel.twist;
+    
+    throw nav2_core::PlannerException(
+      std::string("TebLocalPlannerROS: velocity command invalid. Resetting planner...")
+    );
+  }
+  
+  // Saturate velocity, if the optimization results violates the constraints (could be possible due to soft constraints).
+  saturateVelocity(cmd_vel.twist.linear.x, cmd_vel.twist.linear.y, cmd_vel.twist.angular.z, cfg_->robot.max_vel_x, cfg_->robot.max_vel_y,
+                   cfg_->robot.max_vel_theta, cfg_->robot.max_vel_x_backwards);
+
+  // convert rot-vel to steering angle if desired (carlike robot).
+  // The min_turning_radius is allowed to be slighly smaller since it is a soft-constraint
+  // and opposed to the other constraints not affected by penalty_epsilon. The user might add a safety margin to the parameter itself.
+  if (cfg_->robot.cmd_angle_instead_rotvel)
+  {
+    cmd_vel.twist.angular.z = convertTransRotVelToSteeringAngle(cmd_vel.twist.linear.x, cmd_vel.twist.angular.z, cfg_->robot.wheelbase, 0.95*cfg_->robot.min_turning_radius);
+    if (!std::isfinite(cmd_vel.twist.angular.z))
+    {
+      cmd_vel.twist.linear.x = cmd_vel.twist.linear.y = cmd_vel.twist.angular.z = 0;
+      last_cmd_ = cmd_vel.twist;
+      planner_->clearPlanner();
+
+      ++no_infeasible_plans_; // increase number of infeasible solutions in a row
+      time_last_infeasible_plan_ = clock_->now();
+      
+      throw nav2_core::PlannerException(
+        std::string("TebLocalPlannerROS: Resulting steering angle is not finite. Resetting planner...")
+      );
+    }
+  }
+  
+  // The optimizer uses soft penalties and centre points; the actual command
+  // must also pass a swept padded-footprint check against real occupied cells.
+  // Retain the previous 1.5 s minimum command lookahead and include a braking
+  // time estimate at the configured limits. This is a conservative sampled
+  // constant-command check, not a certified braking model.
+  const auto & v = cmd_vel.twist;
+  if (!std::isfinite(v.linear.x) || !std::isfinite(v.linear.y) ||
+      !std::isfinite(v.angular.z) || !(cfg_->robot.acc_lim_x > 0.) ||
+      !(cfg_->robot.acc_lim_theta > 0.)) {
+    throw nav2_core::PlannerException("TEB invalid velocity or acceleration limits");
+  }
+  const double speed = std::hypot(v.linear.x, v.linear.y);
+  const double horizon = std::max({1.5, speed / cfg_->robot.acc_lim_x + 0.1,
+    std::abs(v.angular.z) / cfg_->robot.acc_lim_theta + 0.1});
+  const double sweep = horizon * (speed + robot_circumscribed_radius * std::abs(v.angular.z));
+  const double samples = std::ceil(sweep / (0.5 * costmap_model_->resolution()));
+  if (!std::isfinite(samples) || samples > 10000.) {
+    throw nav2_core::PlannerException("TEB command sweep exceeds safety budget");
+  }
+  const int n = std::max(1, static_cast<int>(samples));
+  {
+    std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
+    geometry_msgs::msg::Pose2D p;
+    p.x = robot_pose_.x(); p.y = robot_pose_.y(); p.theta = robot_pose_.theta();
+    const double dt = horizon / n;
+    for (int i = 0; i <= n; ++i) {
+      if (!costmap_model_->isFree(p, footprint_spec_)) {
+        planner_->clearPlanner();
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+          "[TEB_COMMAND_BLOCKED] t=%.3f pose=(%.3f,%.3f,%.3f)", i * dt, p.x, p.y, p.theta);
+        throw nav2_core::PlannerException("TEB command footprint collision");
+      }
+      const double next = p.theta + v.angular.z * dt;
+      if (std::abs(v.angular.z) < 1e-9) {
+        p.x += dt * (v.linear.x * std::cos(p.theta) - v.linear.y * std::sin(p.theta));
+        p.y += dt * (v.linear.x * std::sin(p.theta) + v.linear.y * std::cos(p.theta));
+      } else {
+        p.x += (v.linear.x * (std::sin(next) - std::sin(p.theta)) +
+          v.linear.y * (std::cos(next) - std::cos(p.theta))) / v.angular.z;
+        p.y += (v.linear.x * (std::cos(p.theta) - std::cos(next)) +
+          v.linear.y * (std::sin(next) - std::sin(p.theta))) / v.angular.z;
+      }
+      p.theta = next;
+    }
+  }
+
+  // a feasible solution should be found, reset counter
+  no_infeasible_plans_ = 0;
+  
+  // store last command (for recovery analysis etc.)
+  last_cmd_ = cmd_vel.twist;
+  
+  // Now visualize everything    
+  planner_->visualize();
+  visualization_->publishObstacles(obstacles_);
+  visualization_->publishViaPoints(via_points_);
+  visualization_->publishGlobalPlan(global_plan_);
+  
+  RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+    "[TEB_CYCLE] obstacles=%zu guide_poses=%zu elapsed_ms=%.2f vx=%.3f wz=%.3f",
+    obstacles_.size(), transformed_plan.size(),
+    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cycle_start).count(),
+    v.linear.x, v.angular.z);
+  return cmd_vel;
+}
+
+void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
+{  
+  // Add costmap obstacles if desired
+  // The only obstacle source is the live lethal grid.
+  {
+    std::lock_guard<std::recursive_mutex> lock(*costmap_->getMutex());
+
+
+    // Row-major complete lethal-cell scan (including the last row/column).
+    for (unsigned int j=0; j<costmap_->getSizeInCellsY(); ++j)
+    {
+      for (unsigned int i=0; i<costmap_->getSizeInCellsX(); ++i)
+      {
+        if (costmap_->getCost(i,j) == nav2_costmap_2d::LETHAL_OBSTACLE)
+        {
+          Eigen::Vector2d obs;
+          costmap_->mapToWorld(i,j,obs.coeffRef(0), obs.coeffRef(1));
+            
+          // Keep obstacles close to the finite local guide, including near rear obstacles.
+          Eigen::Vector2d obs_dir = obs-robot_pose_.position();
+          if (cfg_->trajectory.max_global_plan_lookahead_dist > 0. &&
+              obs_dir.norm() > cfg_->trajectory.max_global_plan_lookahead_dist + 2.)
+            continue;
+            
+          obstacles_.push_back(ObstaclePtr(new PointObstacle(obs)));
+        }
+      }
+    }
+  }
+}
+
+void TebLocalPlannerROS::updateViaPointsContainer(const std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan, double min_separation)
+{
+  via_points_.clear();
+  
+  if (min_separation<=0)
+    return;
+  
+  std::size_t prev_idx = 0;
+  for (std::size_t i=1; i < transformed_plan.size(); ++i) // skip first one, since we do not need any point before the first min_separation [m]
+  {
+    // check separation to the previous via-point inserted
+    if (distance_points2d( transformed_plan[prev_idx].pose.position, transformed_plan[i].pose.position ) < min_separation)
+      continue;
+        
+    // add via-point
+    via_points_.push_back( Eigen::Vector2d( transformed_plan[i].pose.position.x, transformed_plan[i].pose.position.y ) );
+    prev_idx = i;
+  }
+  
+}
+      
+//Eigen::Vector2d TebLocalPlannerROS::tfPoseToEigenVector2dTransRot(const tf::Pose& tf_vel)
+//{
+//  Eigen::Vector2d vel;
+//  vel.coeffRef(0) = std::sqrt( tf_vel.getOrigin().getX() * tf_vel.getOrigin().getX() + tf_vel.getOrigin().getY() * tf_vel.getOrigin().getY() );
+//  vel.coeffRef(1) = tf::getYaw(tf_vel.getRotation());
+//  return vel;
+//}
+      
+      
+bool TebLocalPlannerROS::pruneGlobalPlan(const geometry_msgs::msg::PoseStamped& global_pose, std::vector<geometry_msgs::msg::PoseStamped>& global_plan, double dist_behind_robot)
+{
+  if (global_plan.empty())
+    return true;
+  
+  try
+  {
+    // transform robot pose into the plan frame (we do not wait here, since pruning not crucial, if missed a few times)
+    //geometry_msgs::msg::TransformStamped global_to_plan_transform = tf_->lookupTransform(global_plan.front().header.frame_id, global_pose.header.frame_id, tf2::timeFromSec(0));
+    geometry_msgs::msg::PoseStamped robot = tf_->transform(
+              global_pose,
+              global_plan.front().header.frame_id);
+
+    //robot.setData( global_to_plan_transform * global_pose );
+    
+    double dist_thresh_sq = dist_behind_robot*dist_behind_robot;
+    
+    // iterate plan until a pose close the robot is found
+    std::vector<geometry_msgs::msg::PoseStamped>::iterator it = global_plan.begin();
+    std::vector<geometry_msgs::msg::PoseStamped>::iterator erase_end = it;
+    while (it != global_plan.end())
+    {
+      double dx = robot.pose.position.x - it->pose.position.x;
+      double dy = robot.pose.position.y - it->pose.position.y;
+      double dist_sq = dx * dx + dy * dy;
+      if (dist_sq < dist_thresh_sq)
+      {
+         erase_end = it;
+         break;
+      }
+      ++it;
+    }
+    if (erase_end == global_plan.end())
+      return false;
+    
+    if (erase_end != global_plan.begin())
+      global_plan.erase(global_plan.begin(), erase_end);
+  }
+  catch (const tf2::TransformException& ex)
+  {
+    RCLCPP_DEBUG(logger_, "Cannot prune path since no transform is available: %s\n", ex.what());
+    return false;
+  }
+  return true;
+}
+      
+
+bool TebLocalPlannerROS::transformGlobalPlan(const std::vector<geometry_msgs::msg::PoseStamped>& global_plan,
+                  const geometry_msgs::msg::PoseStamped& global_pose, const nav2_costmap_2d::Costmap2D& costmap, const std::string& global_frame, double max_plan_length,
+                  std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan, int* current_goal_idx, geometry_msgs::msg::TransformStamped* tf_plan_to_global) const
+{
+  transformed_plan.clear();
+  if (global_plan.empty() || global_pose.header.frame_id != global_frame) {return false;}
+  const auto & plan_frame = global_plan.front().header.frame_id;
+  const rclcpp::Time stamp(global_pose.header.stamp, clock_->get_clock_type());
+  geometry_msgs::msg::TransformStamped tf;
+  try {
+    if (plan_frame == global_frame) {
+      tf.header = global_pose.header;
+      tf.child_frame_id = plan_frame;
+      tf.transform.rotation.w = 1.;
+    } else {
+      tf = tf_->lookupTransform(global_frame, plan_frame, stamp,
+        rclcpp::Duration::from_seconds(0.0));
+    }
+  } catch (const tf2::TransformException & ex) {
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000, "[TEB_TF] %s", ex.what());
+    return false;
+  }
+  nav_msgs::msg::Path input, guide;
+  input.header = global_plan.front().header;
+  input.poses = global_plan;
+  if (!nav2_util::planar_frame_utils::transformPathToPlane(
+      input, tf, global_frame, global_pose.pose.position.z, stamp, guide)) {return false;}
+
+  const double rx = global_pose.pose.position.x, ry = global_pose.pose.position.y;
+  size_t first = 0;
+  double best = std::numeric_limits<double>::infinity();
+  for (size_t i = 0; i < guide.poses.size(); ++i) {
+    const auto & p = guide.poses[i].pose.position;
+    const double d = std::hypot(p.x-rx, p.y-ry);
+    if (best < 0.25 && d > best + 0.1) {break;}
+    if (d < best) {best = d; first = i;}
+  }
+  double length = best;
+  size_t last = first;
+  {
+    std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
+    const double map_radius = 0.5 * std::min(costmap.getSizeInMetersX(), costmap.getSizeInMetersY());
+    if (!std::isfinite(best) || best >= 0.85 * map_radius ||
+        (max_plan_length > 0. && best > max_plan_length)) {return false;}
+    for (size_t i = first; i < guide.poses.size(); ++i) {
+      const auto & p = guide.poses[i].pose.position;
+      if (i > first) {
+        const auto & prev = guide.poses[i-1].pose.position;
+        length += std::hypot(p.x-prev.x, p.y-prev.y);
+      }
+      unsigned int mx, my;
+      if (!costmap.worldToMap(p.x,p.y,mx,my) ||
+          (max_plan_length > 0. && length > max_plan_length && i > first)) {break;}
+      transformed_plan.push_back(guide.poses[i]);
+      last = i;
+    }
+  }
+  if (transformed_plan.empty()) {return false;}
+  if (current_goal_idx) {*current_goal_idx = static_cast<int>(last);}
+  if (tf_plan_to_global) {*tf_plan_to_global = tf;}
+  return true;
+}
+
+double TebLocalPlannerROS::estimateLocalGoalOrientation(const std::vector<geometry_msgs::msg::PoseStamped>& global_plan, const geometry_msgs::msg::PoseStamped& local_goal,
+                    int current_goal_idx, const geometry_msgs::msg::TransformStamped& tf_plan_to_global, int moving_average_length) const
+{
+  int n = (int)global_plan.size();
+  
+  // check if we are near the global goal already
+  if (current_goal_idx > n-moving_average_length-2)
+  {
+    if (current_goal_idx >= n-1) // we've exactly reached the goal
+    {
+      return tf2::getYaw(local_goal.pose.orientation);
+    }
+    else
+    {
+//      tf::Quaternion global_orientation;
+//      tf::quaternionMsgToTF(global_plan.back().pose.orientation, global_orientation);
+//      return  tf2::getYaw(tf_plan_to_global.getRotation() *  global_orientation );
+
+        tf2::Quaternion global_orientation, tf_plan_to_global_orientation;
+        tf2::fromMsg(global_plan.back().pose.orientation, global_orientation);
+        tf2::fromMsg(tf_plan_to_global.transform.rotation, tf_plan_to_global_orientation);
+
+        return tf2::getYaw(tf_plan_to_global_orientation * global_orientation);
+    }     
+  }
+  
+  // reduce number of poses taken into account if the desired number of poses is not available
+  moving_average_length = std::min(moving_average_length, n-current_goal_idx-1 ); // maybe redundant, since we have checked the vicinity of the goal before
+  
+  std::vector<double> candidates;
+  geometry_msgs::msg::PoseStamped tf_pose_k = local_goal;
+  geometry_msgs::msg::PoseStamped tf_pose_kp1;
+  
+  int range_end = current_goal_idx + moving_average_length;
+  for (int i = current_goal_idx; i < range_end; ++i)
+  {
+    // Transform pose of the global plan to the planning frame
+    const geometry_msgs::msg::PoseStamped& pose = global_plan.at(i+1);
+    tf2::doTransform(global_plan.at(i+1), tf_pose_kp1, tf_plan_to_global);
+      
+    // calculate yaw angle  
+    candidates.push_back( std::atan2(tf_pose_kp1.pose.position.y - tf_pose_k.pose.position.y,
+              tf_pose_kp1.pose.position.x - tf_pose_k.pose.position.x ) );
+    
+    if (i<range_end-1) 
+      tf_pose_k = tf_pose_kp1;
+  }
+  return average_angles(candidates);
+}
+      
+      
+void TebLocalPlannerROS::saturateVelocity(double& vx, double& vy, double& omega, double max_vel_x, double max_vel_y, double max_vel_theta, double max_vel_x_backwards) const
+{
+  double ratio_x = 1, ratio_omega = 1, ratio_y = 1;
+  // Limit translational velocity for forward driving
+  if (vx > max_vel_x)
+    ratio_x = max_vel_x / vx;
+  
+  // limit strafing velocity
+  if (vy > max_vel_y || vy < -max_vel_y)
+    ratio_y = std::abs(max_vel_y / vy);
+  
+  // Limit angular velocity
+  if (omega > max_vel_theta || omega < -max_vel_theta)
+    ratio_omega = std::abs(max_vel_theta / omega);
+  
+  // Limit backwards velocity
+  if (max_vel_x_backwards<=0)
+  {
+    RCLCPP_WARN_ONCE(
+                logger_,
+                "TebLocalPlannerROS(): Do not choose max_vel_x_backwards to be <=0. Disable backwards driving by increasing the optimization weight for penalyzing backwards driving.");
+  }
+  else if (vx < -max_vel_x_backwards)
+    ratio_x = - max_vel_x_backwards / vx;
+
+  if (cfg_->robot.use_proportional_saturation)
+  {
+    double ratio = std::min(std::min(ratio_x, ratio_y), ratio_omega);
+    vx *= ratio;
+    vy *= ratio;
+    omega *= ratio;
+  }
+  else
+  {
+    vx *= ratio_x;
+    vy *= ratio_y;
+    omega *= ratio_omega;
+  }
+}
+     
+     
+double TebLocalPlannerROS::convertTransRotVelToSteeringAngle(double v, double omega, double wheelbase, double min_turning_radius) const
+{
+  if (omega==0 || v==0)
+    return 0;
+    
+  double radius = v/omega;
+  
+  if (fabs(radius) < min_turning_radius)
+    radius = double(g2o::sign(radius)) * min_turning_radius; 
+
+  return std::atan(wheelbase / radius);
+}
+     
+
+void TebLocalPlannerROS::validateFootprints(double opt_inscribed_radius, double costmap_inscribed_radius, double min_obst_dist)
+{
+    RCLCPP_WARN_EXPRESSION(
+                logger_, opt_inscribed_radius + min_obst_dist < costmap_inscribed_radius,
+                  "The inscribed radius of the footprint specified for TEB optimization (%f) + min_obstacle_dist (%f) are smaller "
+                  "than the inscribed radius of the robot's footprint in the costmap parameters (%f, including 'footprint_padding'). "
+                  "Infeasible optimziation results might occur frequently!", opt_inscribed_radius, min_obst_dist, costmap_inscribed_radius);
+}
+   
+   
+   
+void TebLocalPlannerROS::configureBackupModes(std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan,  int& goal_idx)
+{
+    rclcpp::Time current_time = clock_->now();
+    
+    // reduced horizon backup mode
+    if (cfg_->recovery.shrink_horizon_backup && 
+        goal_idx < (int)transformed_plan.size()-1 && // we do not reduce if the goal is already selected (because the orientation might change -> can introduce oscillations)
+       (no_infeasible_plans_>0 || (current_time - time_last_infeasible_plan_).seconds() < cfg_->recovery.shrink_horizon_min_duration )) // keep short horizon for at least a few seconds
+    {
+        RCLCPP_INFO_EXPRESSION(
+                    logger_,
+                    no_infeasible_plans_==1,
+                    "Activating reduced horizon backup mode for at least %.2f sec (infeasible trajectory detected).", cfg_->recovery.shrink_horizon_min_duration);
+
+
+        // Shorten horizon if requested
+        // reduce to 50 percent:
+        int horizon_reduction = goal_idx/2;
+        
+        if (no_infeasible_plans_ > 9)
+        {
+            RCLCPP_INFO_EXPRESSION(
+                        logger_,
+                        no_infeasible_plans_==10,
+                        "Infeasible trajectory detected 10 times in a row: further reducing horizon...");
+            horizon_reduction /= 2;
+        }
+        
+        // we have a small overhead here, since we already transformed 50% more of the trajectory.
+        // But that's ok for now, since we do not need to make transformGlobalPlan more complex 
+        // and a reduced horizon should occur just rarely.
+        int new_goal_idx_transformed_plan = int(transformed_plan.size()) - horizon_reduction - 1;
+        goal_idx -= horizon_reduction;
+        if (new_goal_idx_transformed_plan>0 && goal_idx >= 0)
+            transformed_plan.erase(transformed_plan.begin()+new_goal_idx_transformed_plan, transformed_plan.end());
+        else
+            goal_idx += horizon_reduction; // this should not happen, but safety first ;-) 
+    }
+    
+    
+    // detect and resolve oscillations
+    if (cfg_->recovery.oscillation_recovery)
+    {
+        double max_vel_theta;
+        double max_vel_current = last_cmd_.linear.x >= 0 ? cfg_->robot.max_vel_x : cfg_->robot.max_vel_x_backwards;
+        if (cfg_->robot.min_turning_radius!=0 && max_vel_current>0)
+            max_vel_theta = std::max( max_vel_current/std::abs(cfg_->robot.min_turning_radius),  cfg_->robot.max_vel_theta );
+        else
+            max_vel_theta = cfg_->robot.max_vel_theta;
+        
+        failure_detector_.update(last_cmd_, cfg_->robot.max_vel_x, cfg_->robot.max_vel_x_backwards, max_vel_theta,
+                               cfg_->recovery.oscillation_v_eps, cfg_->recovery.oscillation_omega_eps);
+        
+        bool oscillating = failure_detector_.isOscillating();
+        bool recently_oscillated = (clock_->now()-time_last_oscillation_).seconds() < cfg_->recovery.oscillation_recovery_min_duration; // check if we have already detected an oscillation recently
+        
+        if (oscillating)
+        {
+            if (!recently_oscillated)
+            {
+                // save current turning direction
+                if (robot_vel_.angular.z > 0)
+                    last_preferred_rotdir_ = RotType::left;
+                else
+                    last_preferred_rotdir_ = RotType::right;
+                RCLCPP_INFO(logger_, "TebLocalPlannerROS: possible oscillation (of the robot or its local plan) detected. Activating recovery strategy (prefer current turning direction during optimization).");
+            }
+            time_last_oscillation_ = clock_->now();
+            planner_->setPreferredTurningDir(last_preferred_rotdir_);
+        }
+        else if (!recently_oscillated && last_preferred_rotdir_ != RotType::none) // clear recovery behavior
+        {
+            last_preferred_rotdir_ = RotType::none;
+            planner_->setPreferredTurningDir(last_preferred_rotdir_);
+            RCLCPP_INFO(logger_, "TebLocalPlannerROS: oscillation recovery disabled/expired.");
+        }
+    }
+
+}
+     
+
+void TebLocalPlannerROS::setSpeedLimit(
+    const double & speed_limit, const bool & percentage)
+{
+  if (speed_limit == nav2_costmap_2d::NO_SPEED_LIMIT) {
+    // Restore default value
+    cfg_->robot.max_vel_x = cfg_->robot.base_max_vel_x;
+    cfg_->robot.base_max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards;
+    cfg_->robot.base_max_vel_y = cfg_->robot.base_max_vel_y;
+    cfg_->robot.base_max_vel_theta = cfg_->robot.base_max_vel_theta;
+  } else {
+    if (percentage) {
+      // Speed limit is expressed in % from maximum speed of robot
+      cfg_->robot.max_vel_x = cfg_->robot.base_max_vel_x * speed_limit / 100.0;
+      cfg_->robot.base_max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards * speed_limit / 100.0;
+      cfg_->robot.base_max_vel_y = cfg_->robot.base_max_vel_y * speed_limit / 100.0;
+      cfg_->robot.base_max_vel_theta = cfg_->robot.base_max_vel_theta * speed_limit / 100.0;
+    } else {
+      // Speed limit is expressed in absolute value
+      double max_speed_xy = std::max(
+            std::max(cfg_->robot.base_max_vel_x,cfg_->robot.base_max_vel_x_backwards),cfg_->robot.base_max_vel_y);
+      if (speed_limit < max_speed_xy) {
+        // Handling components and angular velocity changes:
+        // Max velocities are being changed in the same proportion
+        // as absolute linear speed changed in order to preserve
+        // robot moving trajectories to be the same after speed change.
+        // G. Doisy: not sure if that's applicable to base_max_vel_x_backwards.
+        const double ratio = speed_limit / max_speed_xy;
+        cfg_->robot.max_vel_x = cfg_->robot.base_max_vel_x * ratio;
+        cfg_->robot.base_max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards * ratio;
+        cfg_->robot.base_max_vel_y = cfg_->robot.base_max_vel_y * ratio;
+        cfg_->robot.base_max_vel_theta = cfg_->robot.base_max_vel_theta * ratio;
+      }
+    }
+  }
+}
+
+void TebLocalPlannerROS::customViaPointsCB(const nav_msgs::msg::Path::ConstSharedPtr via_points_msg)
+{
+  std::lock_guard<std::mutex> cfg_lock(cfg_->configMutex());
+  RCLCPP_INFO_ONCE(logger_, "Via-points received. This message is printed once.");
+  if (cfg_->trajectory.global_plan_viapoint_sep > 0)
+  {
+    RCLCPP_INFO(logger_, "Via-points are already obtained from the global plan (global_plan_viapoint_sep>0)."
+             "Ignoring custom via-points.");
+    custom_via_points_active_ = false;
+    return;
+  }
+
+  std::lock_guard<std::mutex> l(via_point_mutex_);
+  via_points_.clear();
+  for (const geometry_msgs::msg::PoseStamped& pose : via_points_msg->poses)
+  {
+    via_points_.emplace_back(pose.pose.position.x, pose.pose.position.y);
+  }
+  custom_via_points_active_ = !via_points_.empty();
+}
+
+void TebLocalPlannerROS::activate() {
+  visualization_->on_activate();
+
+  return;
+}
+void TebLocalPlannerROS::deactivate() {
+  visualization_->on_deactivate();
+  if (planner_) {planner_->clearPlanner();}
+
+  return;
+}
+void TebLocalPlannerROS::cleanup() {
+  if (visualization_) {visualization_->on_cleanup();}
+  dyn_params_handler.reset();
+  via_points_sub_.reset();
+  planner_.reset();
+  visualization_.reset();
+  costmap_model_.reset();
+  global_plan_.clear();
+  obstacles_.clear();
+  via_points_.clear();
+  custom_via_points_active_ = false;
+  initialized_ = false;
+  
+  return;
+}
+
+} // end namespace teb_local_planner
+
+// register this planner as a nav2_core::Controller plugin
+PLUGINLIB_EXPORT_CLASS(teb_local_planner::TebLocalPlannerROS, nav2_core::Controller)

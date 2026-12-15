@@ -263,7 +263,7 @@ GPS 模式没有 FAST-LIO 时，必须明确原始障碍物点云的去畸变能
 禁止：
 
 - 因为全局地图需要去除动态物体，就过滤掉实时避障中的真实障碍物。
-- 将未观测区域直接判定为自由空间。
+- 将未观测区域直接判定为已有障碍的清除证据。导航策略可允许未知区域通行，但不得据此清空历史占据。
 - 因为旧地图中的障碍物没有被重新观测到，就直接删除它。
 - 将点云降采样或运动去畸变等同于动态物体清除。
 
@@ -332,7 +332,7 @@ PCD 地图的几何坐标定义不得与某个机器人 namespace 强绑定。
 
 二维规划应通过明确的二维投影实现，不允许修改真实三维 TF 姿态。
 
-未经明确要求，不修改全局规划器、RPP 控制器、避障策略及运动控制参数。
+未经明确要求，不修改全局规划器、TEB 控制器、避障策略及运动控制参数。
 
 修改控制器时必须考虑机器人实际运动能力、碰撞风险及失效后的安全行为。
 
@@ -692,12 +692,11 @@ map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互
 - Initial publication limits: odom age 0.30 s, accepted correction observation age 2.0 s; these are engineering limits requiring NX drift and latency validation. Failed matches do not extend correction validity. Controller freshness and timeout parameters stay unchanged. A stale committed relocation may require a fresh successful tracking update before TF resumes.
 
 
-## Costmap inflation and goal validation constraints
+## Binary costmaps and goal validation
 
-- Nav2 InflationLayer must use LayeredCostmap::getInscribedRadius() for the guaranteed-collision core. Never substitute getCircumscribedRadius(): doing so treats diagonal clearance as lethal and can close narrow passages. The circumscribed radius is not the inscribed collision radius.
-- Keep physical footprint geometry separate from footprint_padding. Use a small, measured padding; do not inflate the footprint by arbitrary large margins to tune path preference.
-- Inflation costs outside the inscribed collision core are soft traversal costs. In Nav2 OccupancyGrid costmap publication, values 1..98 represent soft inflation, 99 is inscribed collision, 100 is lethal, and -1 is unknown. Map Editor must not reject unknown or soft inflation cells. A fresh global costmap may reject inscribed/lethal cells or map bounds; stale or missing previews and static/live display grids must not block submission. Nav2's planner/controller remain responsible for reachability, runtime allow_unknown and full-path/full-footprint collision validation.
-
+- Go2-W global costmap loads the static trinary map; local costmap uses temporal ObstacleLayer only. No InflationLayer in either production configuration. Local raw costs are free/occupied; unknown is traversable by planning policy, not an observation proving free space. Keep generic Nav2 layer implementations for ABI/API compatibility; do not instantiate unused layers.
+- Global NavFn remains a centre-cell guide planner with allow_unknown=true; no claim of whole-body global feasibility. TEB validates its padded physical footprint against actual lethal squares, including polygon interiors and map bounds; do not reject unknown or soft costs solely by their numeric value. The 0.20 m TEB obstacle distance is an optimization target, not a certified hard clearance.
+- Keep the physical 0.70 x 0.43 m footprint distinct from 0.05 m padding, and retain Map Editor task-client boundaries.
 
 ## Local costmap temporal-observation constraints
 
@@ -722,8 +721,10 @@ map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互
 
 - Go2-W measured static four-foot envelope is 0.70 x 0.43 m about base_link, with 0.05 m padding in both costmaps. Verify the dynamic foot sweep and 0.60 m LiDAR height before live operation.
 
-## Bounded local planning and sparse clearing
+## TEB local planning
 
-- For Go2-W, the sensing costmap remains 50 x 50 m, but the local guide goal is limited to an 8 m forward arc-length horizon. Never treat a local horizon endpoint as the mission goal. Goal selection uses the configured footprint predicate in both incoming and outgoing guide directions when the retry is enabled.
-- Preserve the fast centre-cost Theta* proposal and the existing full candidate/retained path and command collision checks. If no safe path is selected from a nonempty Theta* proposal, perform one bounded retry (initial 20 ms steady-clock budget) with the selector's directional footprint predicate on neighbour edges and LOS shortcuts, including the actual continuous start. The retry uses raw constrained edges instead of centre-only corner rounding, and is fully revalidated. Discard on failure/timeout; do not write search constraints into the environment costmap or lower lethal/unknown checks. A 2-D Theta* node is not a heading state: the retry does not establish complete turn-sweep feasibility; keep the runtime swept-command collision protection.
-- These horizon, timeout and observation-gap values are engineering initial settings. Require tests for sparse far returns, same-band re-hits, static obstacle protection, blocked near paths, horizon advancement, missed deadlines and actual NX latency. Sparse observations with no valid traversing ray remain occupied. Configuration changes require lifecycle reconfiguration; do not assume dynamic updates apply.
+- TEB is the sole deployed controller; use the pinned TU Dortmund Humble implementation (630a22e88dc9fd45be726a762edbb5b776bef231). Do not restore RPP, local Theta* or PathHysteresis. Retain NavFn, straight planner and future global route providers.
+- Only occupied cost 254 cells enter TEB as point obstacles. No converter runtime plugin, external obstacle velocity prediction or costmap inflation. Unknown cells are traversable, outside-map cells are not. Do not discard real obstacle evidence when unseen.
+- Preserve FollowPath (position goal) and FollowTarget (pose goal), control-cycle TF timestamp and planar projection, freshness, stop gate, current/trajectory/command footprint checks. TEB optimizes the finite local guide (8 m), never treats its endpoint as mission completion. No additional TF publishers.
+- NX baseline 25 W, 8 cores; initial 20 Hz target, 3 homotopy candidates and 4x3 solver iterations require benchmark. Validate p95 end-to-end latency, full trajectory feasibility, obstacle retention, local goal advancement, unknown traversal and stale-data stop before hardware navigation.
+- TEB topics: global_path (upstream mission guide), teb_global_plan (TEB's retained guide), teb_local_plan, teb_poses, teb_markers, teb_feedback. Preserve historical audit docs as historical only.
