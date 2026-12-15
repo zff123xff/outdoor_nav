@@ -93,6 +93,27 @@ void TebLocalPlannerROS::initialize(nav2_util::LifecycleNode::SharedPtr node)
     cfg_->loadRosParamFromNodeHandle(node, name_);
     declare_parameter_if_not_declared(node, name_ + ".require_goal_heading", rclcpp::ParameterValue(false));
     node->get_parameter(name_ + ".require_goal_heading", require_goal_heading_);
+    declare_parameter_if_not_declared(node, name_ + ".heading_alignment_enabled", rclcpp::ParameterValue(false));
+    declare_parameter_if_not_declared(node, name_ + ".heading_alignment_enter_angle", rclcpp::ParameterValue(heading_alignment::pi / 2.));
+    declare_parameter_if_not_declared(node, name_ + ".heading_alignment_exit_angle", rclcpp::ParameterValue(heading_alignment::pi / 9.));
+    declare_parameter_if_not_declared(node, name_ + ".heading_alignment_lookahead", rclcpp::ParameterValue(0.6));
+    node->get_parameter(name_ + ".heading_alignment_enabled", heading_alignment_enabled_);
+    node->get_parameter(name_ + ".heading_alignment_enter_angle", heading_alignment_enter_angle_);
+    node->get_parameter(name_ + ".heading_alignment_exit_angle", heading_alignment_exit_angle_);
+    node->get_parameter(name_ + ".heading_alignment_lookahead", heading_alignment_lookahead_);
+    if (heading_alignment_enabled_ &&
+        (!(heading_alignment_exit_angle_ > 0.) ||
+         !(heading_alignment_enter_angle_ > heading_alignment_exit_angle_) ||
+         !(heading_alignment_enter_angle_ < heading_alignment::pi) ||
+         !std::isfinite(heading_alignment_lookahead_) || !(heading_alignment_lookahead_ > 0.) ||
+         cfg_->robot.min_turning_radius != 0. || cfg_->robot.cmd_angle_instead_rotvel ||
+         cfg_->robot.max_vel_y != 0.)) {
+      throw nav2_core::PlannerException("Invalid TEB heading alignment configuration");
+    }
+    resetHeadingAlignment();
+    RCLCPP_INFO(logger_, "TEB heading alignment enabled=%d enter=%.3f exit=%.3f lookahead=%.2f",
+      heading_alignment_enabled_, heading_alignment_enter_angle_,
+      heading_alignment_exit_angle_, heading_alignment_lookahead_);
     // This integration has one obstacle source: the live local costmap.
     if (!cfg_->obstacles.include_costmap_obstacles || cfg_->obstacles.include_dynamic_obstacles) {
       throw nav2_core::PlannerException("TEB requires lethal costmap obstacles and no external dynamic obstacles");
@@ -189,6 +210,23 @@ void TebLocalPlannerROS::setPlan(const nav_msgs::msg::Path & orig_global_plan)
     return;
   }
 
+  // Ordinary replans keep an active turn direction. A materially different
+  // mission endpoint resets it; guide changes are also handled by State.
+  bool new_endpoint = global_plan_.empty() || orig_global_plan.poses.empty();
+  if (!new_endpoint) {
+    const auto & old_goal = global_plan_.back();
+    const auto & new_goal = orig_global_plan.poses.back();
+    new_endpoint = old_goal.header.frame_id != orig_global_plan.header.frame_id ||
+      std::hypot(old_goal.pose.position.x - new_goal.pose.position.x,
+        old_goal.pose.position.y - new_goal.pose.position.y) > 0.10 ||
+      (require_goal_heading_ && std::abs(heading_alignment::wrap(
+        tf2::getYaw(old_goal.pose.orientation) - tf2::getYaw(new_goal.pose.orientation))) > 0.20);
+  }
+  if (new_endpoint) {
+    if (heading_alignment_.active()) {planner_->clearPlanner();}
+    resetHeadingAlignment();
+  }
+
   // store the global plan
   global_plan_.clear();
   global_plan_.reserve(orig_global_plan.poses.size());
@@ -281,6 +319,94 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     throw nav2_core::PlannerException(
       std::string("Could not transform the global plan to the frame of the controller")
     );
+  }
+
+  // Heading alignment precedes recovery shortening and TEB optimization.
+  // The goal checker still owns final mission position/yaw; near the final
+  // position leave endpoint handling to the normal controller.
+  if (heading_alignment_enabled_) {
+    if (cfg_->robot.min_turning_radius != 0. || cfg_->robot.cmd_angle_instead_rotvel ||
+        cfg_->robot.max_vel_y != 0.) {
+      resetHeadingAlignment();
+      throw nav2_core::PlannerException("TEB heading alignment requires in-place rotation");
+    }
+    const bool was_active = heading_alignment_.active();
+    double guide_heading = 0., turn = 0.;
+    const bool near_goal = !transformed_plan.empty() &&
+      goal_idx == static_cast<int>(global_plan_.size()) - 1 &&
+      std::hypot(transformed_plan.back().pose.position.x - robot_pose_.x(),
+        transformed_plan.back().pose.position.y - robot_pose_.y()) <=
+        cfg_->goal_tolerance.xy_goal_tolerance;
+    if (!near_goal && heading_alignment::pathHeading(transformed_plan.size(),
+        [&](size_t i) {return transformed_plan[i].pose.position;},
+        robot_pose_.x(), robot_pose_.y(), heading_alignment_lookahead_, guide_heading)) {
+      turn = heading_alignment_.update(guide_heading, robot_pose_.theta(),
+        heading_alignment_enter_angle_, heading_alignment_exit_angle_);
+    } else {
+      heading_alignment_.reset();
+    }
+
+    if (heading_alignment_.active()) {
+      const bool entering = !was_active;
+      if (entering || alignment_last_wz_ * turn < 0.) {
+        planner_->clearPlanner();
+        failure_detector_.clear();
+        last_preferred_rotdir_ = RotType::none;
+        planner_->setPreferredTurningDir(RotType::none);
+        no_infeasible_plans_ = 0;
+        horizon_recovery_active_ = false;
+        alignment_last_wz_ = 0.;
+        alignment_last_tick_ = cycle_start;
+        RCLCPP_INFO(logger_, "[TEB_HEADING_ALIGN] enter turn_deg=%.1f", turn * 180. / heading_alignment::pi);
+      }
+      refreshFootprint();
+      // First stop measured translation; no simultaneous drive/turn command.
+      const bool stopping_translation = std::hypot(velocity.linear.x, velocity.linear.y) > 0.05;
+      // Do not accelerate into a reversal while measured yaw rate opposes it.
+      const bool stopping_rotation = velocity.angular.z * turn < 0. &&
+        std::abs(velocity.angular.z) > 0.05;
+      const double elapsed = std::chrono::duration<double>(
+        cycle_start - alignment_last_tick_).count();
+      const double dt = entering ? 0.05 : std::clamp(elapsed, 0., 0.05);
+      alignment_last_tick_ = cycle_start;
+      if (!stopping_translation && !stopping_rotation) {
+        cmd_vel.twist.angular.z = heading_alignment::angularCommand(turn, alignment_last_wz_,
+          cfg_->robot.max_vel_theta, cfg_->robot.acc_lim_theta, dt);
+      }
+      const double wz = cmd_vel.twist.angular.z;
+      // Validate the entire remaining selected turn as well as the ordinary
+      // braking/lookahead sweep. If blocked, throw and let ControllerServer
+      // issue zero velocity. Never send an unchecked alignment command.
+      try {
+        checkCommandSweep(cmd_vel.twist, std::abs(wz) > 0. ? std::abs(turn / wz) : 0.);
+      } catch (...) {
+        alignment_last_wz_ = 0.;
+        last_cmd_ = geometry_msgs::msg::Twist{};
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+          "[TEB_HEADING_ALIGN_BLOCKED] turn_deg=%.1f wz=%.3f",
+          turn * 180. / heading_alignment::pi, wz);
+        throw;
+      }
+      alignment_last_wz_ = wz;
+      last_cmd_ = cmd_vel.twist;
+      RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+        "[TEB_HEADING_ALIGN] active turn_deg=%.1f vx=0.000 wz=%.3f "
+        "waiting_translation=%d waiting_rotation=%d",
+        turn * 180. / heading_alignment::pi, wz, stopping_translation, stopping_rotation);
+      return cmd_vel; // display guard clears old optimized paths
+    }
+    if (was_active) {
+      resetHeadingAlignment();
+      planner_->clearPlanner();
+      failure_detector_.clear();
+      no_infeasible_plans_ = 0;
+      horizon_recovery_active_ = false;
+      refreshFootprint();
+      checkCommandSweep(cmd_vel.twist);
+      last_cmd_ = cmd_vel.twist;
+      RCLCPP_INFO(logger_, "[TEB_HEADING_ALIGN] exit; restart TEB with current heading");
+      return cmd_vel; // one zero-command cycle before fresh TEB optimization
+    }
   }
 
   // Shorten the guide first, then rebuild its via points.
@@ -378,15 +504,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   }
          
   // Check feasibility (but within the first few states only)
-  if(cfg_->robot.is_footprint_dynamic)
-  {
-    // Update footprint of the robot and minimum and maximum distance from the center of the robot to its footprint vertices.
-    std::vector<geometry_msgs::msg::Point> updated_footprint_spec_ = costmap_ros_->getRobotFootprint();
-    if (updated_footprint_spec_ != footprint_spec_) {
-      footprint_spec_ = updated_footprint_spec_;
-      nav2_costmap_2d::calculateMinAndMaxDistances(footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius);
-    }
-  }
+  refreshFootprint();
 
   bool feasible;
   {
@@ -447,19 +565,65 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     }
   }
   
-  // The optimizer uses soft penalties and centre points; the actual command
+  checkCommandSweep(cmd_vel.twist);
+  const auto & v = cmd_vel.twist;
+
+  // a feasible solution should be found, reset counter
+  no_infeasible_plans_ = 0;
+  
+  // store last command (for recovery analysis etc.)
+  last_cmd_ = cmd_vel.twist;
+  
+  // Now visualize everything    
+  planner_->visualize();
+  display.accepted = true;
+  visualization_->publishObstacles(obstacles_);
+  visualization_->publishViaPoints(via_points_);
+  visualization_->publishGlobalPlan(global_plan_);
+  
+  RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+    "[TEB_CYCLE] obstacles=%zu guide_poses=%zu elapsed_ms=%.2f vx=%.3f wz=%.3f",
+    obstacles_.size(), transformed_plan.size(),
+    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cycle_start).count(),
+    v.linear.x, v.angular.z);
+  return cmd_vel;
+}
+
+void TebLocalPlannerROS::resetHeadingAlignment()
+{
+  heading_alignment_.reset();
+  alignment_last_wz_ = 0.;
+  alignment_last_tick_ = {};
+}
+
+void TebLocalPlannerROS::refreshFootprint()
+{
+  if(cfg_->robot.is_footprint_dynamic)
+  {
+    // Update footprint of the robot and minimum and maximum distance from the center of the robot to its footprint vertices.
+    std::vector<geometry_msgs::msg::Point> updated_footprint_spec_ = costmap_ros_->getRobotFootprint();
+    if (updated_footprint_spec_ != footprint_spec_) {
+      footprint_spec_ = updated_footprint_spec_;
+      nav2_costmap_2d::calculateMinAndMaxDistances(footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius);
+    }
+  }
+}
+
+void TebLocalPlannerROS::checkCommandSweep(
+    const geometry_msgs::msg::Twist & v, double minimum_horizon)
+{
+  // The optimizer uses soft penalties; the actual command
   // must also pass a swept padded-footprint check against real occupied cells.
   // Retain the previous 1.5 s minimum command lookahead and include a braking
   // time estimate at the configured limits. This is a conservative sampled
   // constant-command check, not a certified braking model.
-  const auto & v = cmd_vel.twist;
   if (!std::isfinite(v.linear.x) || !std::isfinite(v.linear.y) ||
       !std::isfinite(v.angular.z) || !(cfg_->robot.acc_lim_x > 0.) ||
       !(cfg_->robot.acc_lim_theta > 0.)) {
     throw nav2_core::PlannerException("TEB invalid velocity or acceleration limits");
   }
   const double speed = std::hypot(v.linear.x, v.linear.y);
-  const double horizon = std::max({1.5, speed / cfg_->robot.acc_lim_x + 0.1,
+  const double horizon = std::max({1.5, minimum_horizon, speed / cfg_->robot.acc_lim_x + 0.1,
     std::abs(v.angular.z) / cfg_->robot.acc_lim_theta + 0.1});
   const double sweep = horizon * (speed + robot_circumscribed_radius * std::abs(v.angular.z));
   const double samples = std::ceil(sweep / (0.5 * costmap_model_->resolution()));
@@ -493,25 +657,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     }
   }
 
-  // a feasible solution should be found, reset counter
-  no_infeasible_plans_ = 0;
-  
-  // store last command (for recovery analysis etc.)
-  last_cmd_ = cmd_vel.twist;
-  
-  // Now visualize everything    
-  planner_->visualize();
-  display.accepted = true;
-  visualization_->publishObstacles(obstacles_);
-  visualization_->publishViaPoints(via_points_);
-  visualization_->publishGlobalPlan(global_plan_);
-  
-  RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
-    "[TEB_CYCLE] obstacles=%zu guide_poses=%zu elapsed_ms=%.2f vx=%.3f wz=%.3f",
-    obstacles_.size(), transformed_plan.size(),
-    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cycle_start).count(),
-    v.linear.x, v.angular.z);
-  return cmd_vel;
 }
 
 void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
@@ -943,12 +1088,14 @@ void TebLocalPlannerROS::activate() {
   return;
 }
 void TebLocalPlannerROS::deactivate() {
+  resetHeadingAlignment();
   visualization_->on_deactivate();
   if (planner_) {planner_->clearPlanner();}
 
   return;
 }
 void TebLocalPlannerROS::cleanup() {
+  resetHeadingAlignment();
   if (visualization_) {visualization_->on_cleanup();}
   dyn_params_handler.reset();
   via_points_sub_.reset();

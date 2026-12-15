@@ -66,6 +66,8 @@
 
 // costmap
 #include "teb_local_planner/lethal_footprint_checker.h"
+#include "teb_local_planner/heading_alignment.h"
+#include <chrono>
 #include <costmap_converter_msgs/msg/obstacle_array_msg.hpp>
 #include "nav2_costmap_2d/costmap_filters/filter_values.hpp"
 
@@ -349,6 +351,9 @@ protected:
   
   
   void configureBackupModes(std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan,  int& goal_idx);
+  void checkCommandSweep(const geometry_msgs::msg::Twist & v, double minimum_horizon = 0.);
+  void refreshFootprint();
+  void resetHeadingAlignment();
   
   /**
    * @brief Limits the maximum linear speed of the robot.
@@ -403,6 +408,13 @@ private:
     
   // flags
   bool require_goal_heading_{false};
+  bool heading_alignment_enabled_{false};
+  double heading_alignment_enter_angle_{heading_alignment::pi / 2.};
+  double heading_alignment_exit_angle_{heading_alignment::pi / 9.};
+  double heading_alignment_lookahead_{0.6};
+  heading_alignment::State heading_alignment_;
+  double alignment_last_wz_{0.};
+  std::chrono::steady_clock::time_point alignment_last_tick_{};
   bool initialized_; //!< Keeps track about the correct initialization of this class
   std::string name_; //!< Name of plugin ID
 

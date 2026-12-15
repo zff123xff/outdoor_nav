@@ -68,6 +68,11 @@ controller_server:
     FollowPath: &teb_controller
       plugin: "teb_local_planner::TebLocalPlannerROS"
       require_goal_heading: false
+      # Turn in place before TEB when the local guide points behind the robot.
+      heading_alignment_enabled: true
+      heading_alignment_enter_angle: 1.5707963267948966
+      heading_alignment_exit_angle: 0.3490658503988659
+      heading_alignment_lookahead: 0.6
       # Time-parameterized local trajectory; the mission path remains in map.
       teb_autosize: 1.0
       dt_ref: 0.25

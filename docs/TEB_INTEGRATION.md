@@ -44,3 +44,31 @@ Run `colcon test --packages-select teb_local_planner nav2_util nav2_costmap_2d`,
 The pure C++17 lethal geometry helper was independently compiled with -Wall -Wextra -Werror and tested for contact, interior collision, positive clearance, rotation, invalid polygon and all 256 cost values; its git blob hash was checked. Full ROS compilation, lifecycle/trajectory integration tests, and NX performance remain unverified in the current editing environment.
 
 The convex polygon residual now uses signed separation from actual lethal squares (negative minimum separating translation when overlapping), rather than unsigned centre-to-edge distance. The optimizer uses the physical polygon; hard checks retain the padded polygon. Relative obstacle side association is translation invariant. Recovery shrinks the local pose count and rebuilds via points without changing the server mission goal. Full ROS build and NX runtime latency must be revalidated after this change.
+
+## Rearward-guide heading alignment
+
+Go2-W enables a TEB pre-optimization heading state. It samples the retained
+local guide 0.6 m along its arc, enters when the heading error exceeds 90
+degrees and exits at 20 degrees or less. While active, linear command is
+zero; rotation direction is latched across the pi branch cut, with reset
+on a materially changed goal/guide. Wait for measured translation (and
+opposing rotation) to subside before turning. Angular commands respect the
+configured angular cap, proportional/braking envelope and command ramp.
+The existing sampled padded-footprint sweep is reused and extended over
+the selected remaining turn; no forced turn through obstacles, no automatic
+opposite-side or curved-turn fallback. A blocked turn raises a controller
+exception, so the existing zero-command and patience behavior applies.
+The controller's final freshness and permission gates still apply. A
+zero-command handoff clears the previous band before normal TEB resumes.
+Near the actual final position the regular goal checker retains endpoint
+yaw ownership. Candidate/local paths are cleared during alignment because
+no TEB band is optimized in that cycle.
+
+Parameters (configure-time): heading_alignment_enabled,
+heading_alignment_enter_angle, heading_alignment_exit_angle,
+heading_alignment_lookahead. FollowTarget inherits the Go2-W settings.
+Logs: [TEB_HEADING_ALIGN] and [TEB_HEADING_ALIGN_BLOCKED].
+Verify rearward targets, replans around +/-pi, rotation blocked by a
+nearby lethal cell, handoff, stop behavior, and actual angular acceleration
+on hardware/simulation. The sampled sweep and command ramp are not
+certified continuous collision or actuator braking guarantees.
