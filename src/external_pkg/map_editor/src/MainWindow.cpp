@@ -2121,7 +2121,7 @@ QString MainWindow::remoteRosCommand(const QStringList &args) const
     const QString domain = remoteDomainEdit_->text().trimmed().isEmpty() ? QString() :
         QStringLiteral("export ROS_DOMAIN_ID=%1 && ").arg(shellQuote(remoteDomainEdit_->text().trimmed()));
     return QStringLiteral("cd %1 && %2 %3 source /opt/ros/humble/setup.bash && "
-                          "source install/local_setup.bash && exec ros2 %4")
+                          "source install_teb/setup.bash && exec ros2 %4")
         .arg(project, domain, remoteDdsEnvironment(), quoted.join(QLatin1Char(' ')));
 }
 
@@ -2360,7 +2360,7 @@ void MainWindow::connectRemote()
     const QString project = shellQuote(remoteProjectEdit_->text().trimmed());
     const QString check = QStringLiteral("cd %1 && test -f install/local_setup.bash && "
         "source /opt/ros/humble/setup.bash && "
-        "source install/local_setup.bash && python3 -c 'import rclpy' && printf READY")
+        "source install_teb/setup.bash && python3 -c 'import rclpy' && printf READY")
         .arg(project);
     QProcess verify;
     verify.start(QStringLiteral("ssh"), sshArguments(check));
@@ -2409,7 +2409,7 @@ void MainWindow::connectRemote()
     const QString domain = remoteDomainEdit_->text().trimmed().isEmpty() ? QString() :
         QStringLiteral("export ROS_DOMAIN_ID=%1 && ").arg(shellQuote(remoteDomainEdit_->text().trimmed()));
     const QString stream = QStringLiteral("cd %1 && %2 %3 source /opt/ros/humble/setup.bash && "
-        "source install/local_setup.bash && exec python3 -u - --namespace %4")
+        "source install_teb/setup.bash && exec python3 -u - --namespace %4")
         .arg(project, domain, remoteDdsEnvironment(), shellQuote(namespaceEdit_->text().trimmed()));
     startInProcessGroup(remoteTelemetry_, QStringLiteral("ssh"), sshArguments(stream));
     QFile script(QStringLiteral(":/remote_telemetry.py"));
