@@ -75,7 +75,8 @@ public:
     bool always_send_full_costmap,
     const std::shared_ptr<tf2_ros::Buffer> & tf_buffer,
     std::string visualization_ground_reference_frame,
-    double visualization_ground_offset_z);
+    double visualization_ground_offset_z,
+    bool publish_lethal_obstacles = false);
 
   /**
    * @brief  Destructor
@@ -95,6 +96,7 @@ public:
     costmap_pub_->on_activate();
     costmap_update_pub_->on_activate();
     costmap_raw_pub_->on_activate();
+    if (lethal_obstacles_pub_) {lethal_obstacles_pub_->on_activate();}
   }
 
   /**
@@ -105,6 +107,7 @@ public:
     costmap_pub_->on_deactivate();
     costmap_update_pub_->on_deactivate();
     costmap_raw_pub_->on_deactivate();
+    if (lethal_obstacles_pub_) {lethal_obstacles_pub_->on_deactivate();}
   }
 
   /**
@@ -139,6 +142,7 @@ private:
   /** @brief Prepare grid_ message for publication. */
   void prepareGrid();
   void prepareCostmap();
+  void prepareLethalGrid();
   double visualizationGroundZ();
 
   /** @brief Publish the latest full costmap to the new subscriber. */
@@ -165,6 +169,7 @@ private:
   double saved_origin_y_;
   bool active_;
   bool always_send_full_costmap_;
+  bool publish_lethal_obstacles_{false};
 
   // Publisher for translated costmap values as msg::OccupancyGrid used in visualization
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr costmap_pub_;
@@ -173,6 +178,9 @@ private:
 
   // Publisher for raw costmap values as msg::Costmap from layered costmap
   rclcpp_lifecycle::LifecyclePublisher<nav2_msgs::msg::Costmap>::SharedPtr costmap_raw_pub_;
+  // Binary OccupancyGrid containing only lethal master-grid cells.
+  rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr
+    lethal_obstacles_pub_;
 
   // Service for getting the costmaps
   rclcpp::Service<nav2_msgs::srv::GetCostmap>::SharedPtr costmap_service_;
@@ -181,6 +189,7 @@ private:
   unsigned int grid_width, grid_height;
   std::unique_ptr<nav_msgs::msg::OccupancyGrid> grid_;
   std::unique_ptr<nav2_msgs::msg::Costmap> costmap_raw_;
+  std::unique_ptr<nav_msgs::msg::OccupancyGrid> lethal_grid_;
   // Translate from 0-255 values in costmap to -1 to 100 values in message.
   static char * cost_translation_table_;
 };

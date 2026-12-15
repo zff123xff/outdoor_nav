@@ -34,7 +34,8 @@ Use a fresh build/install pair; old overlay RPP packages and stale Nav2 ABI must
 - /robot_N/teb_global_plan: TEB retained reference
 - /robot_N/teb_local_plan: selected optimized path in odom
 - /robot_N/teb_poses, /robot_N/teb_markers, /robot_N/teb_feedback: optional diagnostic messages (feedback off by default)
-- /robot_N/local_costmap/costmap, /robot_N/local_costmap/published_footprint
+- /robot_N/local_costmap/lethal_obstacles: binary OccupancyGrid (254 -> 100, soft/inscribed -> 0, unknown -> -1), enabled by publish_lethal_obstacles: true; use this in RViz to display only lethal cells.
+- /robot_N/local_costmap/costmap: full master costmap; /robot_N/local_costmap/costmap_raw: raw nav2_msgs/Costmap for diagnostics; /robot_N/local_costmap/published_footprint.
 - [TEB_CYCLE], [TEB_COMMAND_BLOCKED], [TEB_TF] logs
 
 Run `colcon test --packages-select teb_local_planner nav2_util nav2_costmap_2d`, then `python3 tests/controller_costmap_lifecycle_smoke.py` and `python3 tests/teb_action_stop.py` in an isolated ROS domain with the expected install layout. Check plugin configure/cleanup/reconfigure, transform freshness, unknown-space traversal, a lethal cell completely inside the footprint, rotated corners, out-of-map pose, stationary obstacle and dynamic clearing, narrow passage, final pose yaw, control time (P95 and maximum), and measured stopping distance in simulation before any live robot test.
