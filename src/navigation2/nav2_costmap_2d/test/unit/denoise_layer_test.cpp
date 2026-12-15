@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <string>
 #include <vector>
 #include <tuple>
@@ -66,7 +67,7 @@ public:
   {
     denoise_.current_ = true;
     denoise_.reset();
-    return denoise_.current_;
+    return denoise_.current_.load();
   }
 
   static void initialize(nav2_costmap_2d::DenoiseLayer & d)
@@ -74,7 +75,7 @@ public:
     d.onInitialize();
   }
 
-  static bool & touchCurrent(nav2_costmap_2d::DenoiseLayer & d)
+  static std::atomic<bool> & touchCurrent(nav2_costmap_2d::DenoiseLayer & d)
   {
     return d.current_;
   }
@@ -90,7 +91,7 @@ public:
   static std::tuple<bool, ConnectivityType, size_t> getParameters(
     const nav2_costmap_2d::DenoiseLayer & d)
   {
-    return std::make_tuple(d.enabled_, d.group_connectivity_type_, d.minimal_group_size_);
+    return std::make_tuple(d.enabled_.load(), d.group_connectivity_type_, d.minimal_group_size_);
   }
 
 protected:
