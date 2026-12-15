@@ -69,3 +69,6 @@ target_include_directories(temporal_evidence_test PRIVATE ../../include)
 
 ament_add_gtest(lethal_grid_conversion_test lethal_grid_conversion_test.cpp)
 target_include_directories(lethal_grid_conversion_test PRIVATE ../../include)
+
+ament_add_gtest(observation_freshness_test observation_freshness_test.cpp)
+target_include_directories(observation_freshness_test PRIVATE ../../include)

@@ -226,6 +226,13 @@ public:
     pointCloud2Callback(std::make_shared<sensor_msgs::msg::PointCloud2>(cloud),
       observation_buffers_.front());
   }
+  bool current_before_merge{false};
+  void updateBounds(double x, double y, double yaw, double * min_x,
+    double * min_y, double * max_x, double * max_y) override
+  {
+    ObstacleLayer::updateBounds(x, y, yaw, min_x, min_y, max_x, max_y);
+    current_before_merge = isCurrent();
+  }
   size_t lastCropped()
   {
     auto & buffer = observation_buffers_.front();
@@ -269,6 +276,7 @@ TEST_F(ObstacleDensityTest, TemporalModeIntegration)
   auto evidence = std::make_shared<TemporalObstacleLayer>();
   evidence->initialize(&rolling, "evidence", tf_buffer.get(), temporal_node, nullptr);
   rolling.addPlugin(evidence);
+  EXPECT_FALSE(rolling.isCurrent());
   auto advance = [&](double t) {
       auto clock = temporal_node->get_clock()->get_clock_handle();
       EXPECT_EQ(rcl_enable_ros_time_override(clock), RCL_RET_OK);
@@ -298,8 +306,12 @@ TEST_F(ObstacleDensityTest, TemporalModeIntegration)
   // This point would fail the height threshold (.75), but must still be
   // counted by the earlier crop. A second crop hit is above that threshold.
   feed(99.6, 5, .12f, .02f, .7f);
+  EXPECT_FALSE(evidence->current_before_merge);
+  EXPECT_TRUE(rolling.isCurrent());
   EXPECT_EQ(evidence->lastCropped(), 5u);
   feed(99.7, 5, .12f, .02f, .8f);
+  EXPECT_TRUE(evidence->current_before_merge);
+  EXPECT_TRUE(rolling.isCurrent());
   EXPECT_EQ(evidence->lastCropped(), 5u);
   unsigned int cx, cy;
   ASSERT_TRUE(rolling.getCostmap()->worldToMap(.12, .02, cx, cy));
@@ -326,7 +338,18 @@ TEST_F(ObstacleDensityTest, TemporalModeIntegration)
   EXPECT_EQ(at_obstacle(), 254u);
   feed(100.7, 1, 2.05f, .1f, 1.75f, .3);
   EXPECT_EQ(at_obstacle(), 0u);
+  EXPECT_TRUE(rolling.isCurrent());
+  // Expire by original scan time even without another map update.
+  advance(101.1);
+  EXPECT_TRUE(rolling.isCurrent());
+  rolling.updateMap(.3, 0., 0.);  // duplicate must not extend the timestamp
   advance(101.3);
+  EXPECT_FALSE(rolling.isCurrent());
   rolling.updateMap(.3, 0., 0.);
+  EXPECT_FALSE(rolling.isCurrent());
+  feed(101.4, 1, .05f, 1.05f, .9f, .3);
+  EXPECT_FALSE(evidence->current_before_merge);
+  EXPECT_TRUE(rolling.isCurrent());
+  evidence->reset();
   EXPECT_FALSE(rolling.isCurrent());
 }

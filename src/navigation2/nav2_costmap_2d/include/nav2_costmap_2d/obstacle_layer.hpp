@@ -266,6 +266,8 @@ protected:
   // Opt-in single-source rolling PointCloud2 evidence mode. State is protected
   // by the layer mutex; keys move with the actual grid-aligned origin.
   bool temporal_evidence_enabled_{false}, evidence_ready_{false};
+  // Protected by the layer mutex; publish validity only after master merge.
+  bool pending_evidence_current_{false};
   double evidence_hit_window_s_{0.5}, evidence_max_scan_age_s_{0.5};
   double evidence_clear_height_tolerance_{0.1}, evidence_clear_max_gap_s_{1.0};
   int evidence_clear_frames_{3};

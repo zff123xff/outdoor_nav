@@ -39,7 +39,7 @@ DenoiseLayer::onInitialize()
   if (!node) {
     throw std::runtime_error("DenoiseLayer::onInitialize: Failed to lock node");
   }
-  node->get_parameter(name_ + "." + "enabled", enabled_);
+  enabled_ = node->get_parameter(name_ + "." + "enabled").as_bool();
 
   auto getInt = [&](const std::string & parameter_name) {
       int param{};

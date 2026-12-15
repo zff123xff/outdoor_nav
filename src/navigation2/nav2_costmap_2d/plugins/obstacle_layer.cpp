@@ -111,7 +111,7 @@ void ObstacleLayer::onInitialize()
     throw std::runtime_error{"Failed to lock node"};
   }
 
-  node->get_parameter(name_ + "." + "enabled", enabled_);
+  enabled_ = node->get_parameter(name_ + "." + "enabled").as_bool();
   node->get_parameter(name_ + "." + "footprint_clearing_enabled", footprint_clearing_enabled_);
   node->get_parameter(name_ + "." + "min_obstacle_height", min_obstacle_height_);
   node->get_parameter(name_ + "." + "max_obstacle_height", max_obstacle_height_);
@@ -383,6 +383,7 @@ void ObstacleLayer::onInitialize()
     throw std::invalid_argument("temporal evidence requires exactly one observation source");
   }
   if (temporal_evidence_enabled_) {
+    observation_freshness_.configure(static_cast<int64_t>(evidence_max_scan_age_s_ * 1e9));
     current_ = false;
   }
 }
@@ -439,10 +440,12 @@ ObstacleLayer::dynamicParametersCallback(
       }
     } else if (param_type == ParameterType::PARAMETER_BOOL) {
       if (param_name == name_ + "." + "enabled" && enabled_ != parameter.as_bool()) {
-        enabled_ = parameter.as_bool();
-        if (enabled_) {
+        if (parameter.as_bool()) {
           current_ = false;
+          pending_evidence_current_ = false;
+          observation_freshness_.invalidate();
         }
+        enabled_ = parameter.as_bool();
       } else if (param_name == name_ + "." + "footprint_clearing_enabled") {
         footprint_clearing_enabled_ = parameter.as_bool();
       } else if (param_name == name_ + "." + "clear_before_update") {
@@ -634,7 +637,9 @@ void ObstacleLayer::matchSize()
   if (temporal_evidence_enabled_) {
     evidence_cells_.clear();
     evidence_ready_ = false;
+    pending_evidence_current_ = false;
     current_ = false;
+    observation_freshness_.invalidate();
   }
 }
 
@@ -662,13 +667,21 @@ void ObstacleLayer::clearArea(int start_x, int start_y, int end_x, int end_y, bo
     if (inside != invert) {it = evidence_cells_.erase(it);} else {++it;}
   }
   evidence_ready_ = false;
+  pending_evidence_current_ = false;
   current_ = false;
+  observation_freshness_.invalidate();
 }
 
 void ObstacleLayer::updateTemporalEvidence(
   double * min_x, double * min_y, double * max_x, double * max_y)
 {
   const auto started = std::chrono::steady_clock::now();
+  pending_evidence_current_ = false;
+  // Keep the previous committed scan until its original timestamp expires.
+  const auto invalidate = [this]() {
+      current_ = false;
+      observation_freshness_.invalidate();
+    };
   // One snapshot of the newest buffered scan, shared by marking and clearing.
   // A costmap tick without a new sensor timestamp never counts another hit/miss.
   std::vector<Observation> observations;
@@ -681,8 +694,8 @@ void ObstacleLayer::updateTemporalEvidence(
   buffer->unlock();
   const int64_t now = clock_->now().nanoseconds();
   const auto ns = [](double seconds) {return static_cast<int64_t>(seconds * 1e9);};
-  current_ = false;
   if (!buffer_current || observations.empty()) {
+    invalidate();
     RCLCPP_WARN_THROTTLE(logger_, *clock_, 2000,
       "[TEMPORAL_OBSTACLE_NOT_CURRENT] reason=observation_missing_or_buffer_stale");
     return;
@@ -698,6 +711,7 @@ void ObstacleLayer::updateTemporalEvidence(
     !std::isfinite(obs.origin_.x) || !std::isfinite(obs.origin_.y) ||
     !std::isfinite(obs.origin_.z))
   {
+    invalidate();
     RCLCPP_WARN_THROTTLE(logger_, *clock_, 2000,
       "[TEMPORAL_OBSTACLE_NOT_CURRENT] reason=invalid_or_stale_scan age_s=%.3f stamp_ns=%lld last_ns=%lld",
       static_cast<double>((static_cast<long double>(now) - key) * 1e-9L),
@@ -705,11 +719,15 @@ void ObstacleLayer::updateTemporalEvidence(
     return;
   }
   if (key == last_evidence_stamp_) {
-    current_ = evidence_ready_;
+    pending_evidence_current_ = evidence_ready_;
+    if (!evidence_ready_) {invalidate();}
     return;
   }
   unsigned int sx, sy;
-  if (!worldToMap(obs.origin_.x, obs.origin_.y, sx, sy)) {return;}
+  if (!worldToMap(obs.origin_.x, obs.origin_.y, sx, sy)) {
+    invalidate();
+    return;
+  }
 
   // A physical self mask is optional and requires measured vertical bounds.
   // XY footprint alone is NOT sufficient: a high obstacle over the robot
@@ -732,13 +750,14 @@ void ObstacleLayer::updateTemporalEvidence(
         !std::isfinite(padding) || padding < 0.0 || physical.size() < 3 ||
         !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
         !std::isfinite(rotation.length2()) || rotation.length2() < 1e-12)
-      {return;}
+      {invalidate(); return;}
       padFootprint(physical, -padding);
       body = std::move(physical);
       rotation.normalize();
       odom_to_body = rotation.inverse();
       body_origin = tf2::Vector3(p.x, p.y, p.z);
     } catch (const tf2::TransformException &) {
+      invalidate();
       RCLCPP_WARN_THROTTLE(logger_, *clock_, 2000,
         "[TEMPORAL_OBSTACLE_NOT_CURRENT] reason=self_mask_tf_unavailable");
       return;
@@ -884,7 +903,7 @@ void ObstacleLayer::updateTemporalEvidence(
   }
   last_evidence_stamp_ = key;
   evidence_ready_ = true;
-  current_ = true;
+  pending_evidence_current_ = true;
   RCLCPP_DEBUG_THROTTLE(logger_, *clock_, 1000,
     "[TEMPORAL_OBSTACLE_UPDATE] stamp_ns=%lld rays=%zu self_cropped=%zu hit_cells=%zu tracked_cells=%zu occupied_bands=%zu cleared=%zu elapsed_ms=%.2f",
     static_cast<long long>(key), rays.size(), cropped, hits.size(), evidence_cells_.size(), occupied_bands, cleared,
@@ -1075,7 +1094,19 @@ ObstacleLayer::updateCosts(
       updateWithMax(master_grid, min_i, min_j, max_i, max_j);
       break;
     default:  // Nothing
+      if (temporal_evidence_enabled_) {
+        pending_evidence_current_ = false;
+        current_ = false;
+        observation_freshness_.invalidate();
+      }
       break;
+  }
+  // The master mutex is held by LayeredCostmap. Only advertise a scan
+  // after its obstacle changes have been merged into the master grid.
+  if (temporal_evidence_enabled_ && pending_evidence_current_ && evidence_ready_) {
+    observation_freshness_.commit(last_evidence_stamp_);
+    current_ = observation_freshness_.validAt(clock_->now().nanoseconds());
+    pending_evidence_current_ = false;
   }
 }
 
@@ -1276,6 +1307,8 @@ ObstacleLayer::reset()
   if (temporal_evidence_enabled_) {
     evidence_cells_.clear();
     evidence_ready_ = false;
+    pending_evidence_current_ = false;
+    observation_freshness_.invalidate();
     addExtraBounds(origin_x_, origin_y_, origin_x_ + getSizeInMetersX(),
       origin_y_ + getSizeInMetersY());
   }

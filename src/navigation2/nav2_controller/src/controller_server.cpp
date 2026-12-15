@@ -607,9 +607,31 @@ void ControllerServer::computeAndPublishVelocity(
     if (!std::isfinite(feedback->distance_to_goal)) {
       throw nav2_core::PlannerException("Invalid feedback distance");
     }
-    if (!isPoseFresh(pose) || !costmap_ros_->isCurrent()) {
-      throw nav2_core::PlannerException("Control snapshot expired before controller computation");
-    }
+    const auto computation_start = std::chrono::steady_clock::now();
+    const auto pose_stamp = rclcpp::Time(pose.header.stamp, get_clock()->get_clock_type());
+    const double pose_age_before_ms = (now() - pose_stamp).seconds() * 1000.0;
+    const auto check_snapshot = [&](const char * stage) {
+        const bool map_current = costmap_ros_->isCurrent();
+        const bool pose_fresh = isPoseFresh(pose);
+        if (!pose_fresh || !map_current) {
+          const double age_ms = (now() - pose_stamp).seconds() * 1000.0;
+          const double elapsed_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - computation_start).count();
+          const char * reason = !pose_fresh ?
+            (map_current ? "pose_stale" : "pose_stale_and_costmap_not_current") :
+            "costmap_not_current";
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+            "[CONTROL_SNAPSHOT_EXPIRED] stage=%s reason=%s controller=%s "
+            "pose_age_before_ms=%.1f pose_age_now_ms=%.1f max_pose_age_ms=%.1f "
+            "elapsed_ms=%.1f costmap_current=%d pose_fresh=%d",
+            stage, reason, current_controller_.c_str(), pose_age_before_ms, age_ms,
+            get_parameter("max_pose_age").as_double() * 1000.0,
+            elapsed_ms, map_current, pose_fresh);
+          throw nav2_core::PlannerException(
+            std::string("Control snapshot expired ") + stage + ": " + reason);
+        }
+      };
+    check_snapshot("before controller computation");
     cmd_vel_2d =
       controllers_[current_controller_]->computeVelocityCommands(
       pose,
@@ -624,9 +646,7 @@ void ControllerServer::computeAndPublishVelocity(
     {
       throw nav2_core::PlannerException("Controller produced non-finite velocity");
     }
-    if (!isPoseFresh(pose) || !costmap_ros_->isCurrent()) {
-      throw nav2_core::PlannerException("Control snapshot expired before velocity publication");
-    }
+    check_snapshot("before velocity publication");
     if (action_server_->is_cancel_requested() || !action_server_->is_server_active() ||
       !rclcpp::ok())
     {
