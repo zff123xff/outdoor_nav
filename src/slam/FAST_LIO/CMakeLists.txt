@@ -102,15 +102,23 @@ target_include_directories(fastlio_mapping PRIVATE ${PYTHON_INCLUDE_DIRS})
 
 list(APPEND EOL_LIST "foxy" "galactic" "eloquent" "dashing" "crystal")
 
-if($ENV{ROS_DISTRO} IN_LIST EOL_LIST)
-  # Custommsg to support foxy & galactic
-  rosidl_target_interfaces(fastlio_mapping
-    ${PROJECT_NAME} "rosidl_typesupport_cpp")
-else()
-  rosidl_get_typesupport_target(cpp_typesupport_target
-    ${PROJECT_NAME} "rosidl_typesupport_cpp")
-  target_link_libraries(fastlio_mapping ${cpp_typesupport_target})
-endif()
+# All consumers of Pose6D must depend on the generated C++ interfaces,
+# not just add the generated include directory. Otherwise clean parallel
+# builds can compile a test before pose6_d.hpp exists.
+function(fast_lio_use_generated_interfaces target)
+  add_dependencies(${target} ${PROJECT_NAME}__rosidl_generator_cpp)
+  if("$ENV{ROS_DISTRO}" IN_LIST EOL_LIST)
+    # Compatibility with older ROS 2 distributions.
+    rosidl_target_interfaces(${target}
+      ${PROJECT_NAME} "rosidl_typesupport_cpp")
+  else()
+    rosidl_get_typesupport_target(cpp_typesupport_target
+      ${PROJECT_NAME} "rosidl_typesupport_cpp")
+    target_link_libraries(${target} ${cpp_typesupport_target})
+  endif()
+endfunction()
+
+fast_lio_use_generated_interfaces(fastlio_mapping)
 
 ament_target_dependencies(fastlio_mapping ${dependencies})
 
@@ -145,33 +153,35 @@ if(BUILD_TESTING)
   add_test(NAME imu_trajectory_history COMMAND imu_trajectory_history_test)
   add_executable(mid360_timing_test test/mid360_timing.cpp src/preprocess.cpp)
   target_include_directories(mid360_timing_test PRIVATE src include
-    ${CMAKE_CURRENT_BINARY_DIR}/rosidl_generator_cpp ${PCL_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIR})
+    ${PCL_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIR})
   target_link_libraries(mid360_timing_test ${PCL_LIBRARIES})
+  fast_lio_use_generated_interfaces(mid360_timing_test)
   ament_target_dependencies(mid360_timing_test ${dependencies})
   add_test(NAME mid360_timing COMMAND mid360_timing_test)
   add_executable(recovery_watchdog_test test/recovery_watchdog.cpp)
   target_include_directories(recovery_watchdog_test PRIVATE include)
   add_test(NAME recovery_watchdog COMMAND recovery_watchdog_test)
   add_executable(recovery_data_test test/recovery_data.cpp)
-  target_include_directories(recovery_data_test PRIVATE include
-    ${CMAKE_CURRENT_BINARY_DIR}/rosidl_generator_cpp)
+  target_include_directories(recovery_data_test PRIVATE include)
   ament_target_dependencies(recovery_data_test ${dependencies})
   add_test(NAME recovery_data COMMAND recovery_data_test)
   add_executable(recovery_estimator_test test/recovery_estimator.cpp
     include/ikd-Tree/ikd_Tree.cpp)
   target_include_directories(recovery_estimator_test PRIVATE src include
-    ${CMAKE_CURRENT_BINARY_DIR}/rosidl_generator_cpp ${PCL_INCLUDE_DIRS}
+    ${PCL_INCLUDE_DIRS}
     ${EIGEN3_INCLUDE_DIR})
   target_link_libraries(recovery_estimator_test ${PCL_LIBRARIES} Eigen3::Eigen)
+  fast_lio_use_generated_interfaces(recovery_estimator_test)
   ament_target_dependencies(recovery_estimator_test ${dependencies})
   add_test(NAME recovery_estimator COMMAND recovery_estimator_test)
   add_executable(local_map_matcher_test test/local_map_matcher.cpp
     include/ikd-Tree/ikd_Tree.cpp)
   target_include_directories(local_map_matcher_test PRIVATE include
-    ${CMAKE_CURRENT_BINARY_DIR}/rosidl_generator_cpp ${PCL_INCLUDE_DIRS}
+    ${PCL_INCLUDE_DIRS}
     ${EIGEN3_INCLUDE_DIR})
   target_link_libraries(local_map_matcher_test ${PCL_LIBRARIES} Eigen3::Eigen)
   target_compile_options(local_map_matcher_test PRIVATE -O0 -g -UNDEBUG)
+  fast_lio_use_generated_interfaces(local_map_matcher_test)
   ament_target_dependencies(local_map_matcher_test ${dependencies})
   add_test(NAME local_map_matcher COMMAND local_map_matcher_test)
 endif()
