@@ -108,7 +108,7 @@ controller_server:
       no_inner_iterations: 4
       no_outer_iterations: 3
       # NX 25 W / eight cores; initial limits pending measured p95 latency.
-      enable_homotopy_class_planning: true
+      enable_homotopy_class_planning: false  # dense-cell topology search exceeded real-time budget
       enable_multithreading: true
       max_number_classes: 3
       selection_cost_hysteresis: 1.0

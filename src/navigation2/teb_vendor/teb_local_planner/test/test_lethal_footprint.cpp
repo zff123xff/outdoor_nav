@@ -17,11 +17,16 @@ TEST(LethalFootprint, FullPolygonUnknownAndBounds)
   map.setCost(mx,my,253);
   EXPECT_TRUE(checker.isFree(pose,fp));
   map.setCost(mx,my,254);
-  EXPECT_FALSE(checker.isFree(pose,fp)); // lethal cell strictly inside polygon
+  LethalFootprintChecker::Failure hit;
+  EXPECT_FALSE(checker.isFree(pose,fp,&hit)); // lethal cell strictly inside polygon
+  EXPECT_STREQ(hit.reason, "lethal_cell");
+  EXPECT_EQ(hit.cell_x, static_cast<int>(mx));
+  EXPECT_EQ(hit.cell_y, static_cast<int>(my));
   map.setCost(mx,my,0);
   ASSERT_TRUE(map.worldToMap(0.,.5,mx,my));
   map.setCost(mx,my,254);
   EXPECT_TRUE(checker.isFree(pose,fp)); // positive physical clearance
   pose.x=2.4;
-  EXPECT_FALSE(checker.isFree(pose,fp)); // map boundary
+  EXPECT_FALSE(checker.isFree(pose,fp,&hit)); // map boundary
+  EXPECT_STREQ(hit.reason, "outside_map");
 }

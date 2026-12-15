@@ -16,12 +16,21 @@ class LethalFootprintChecker
 public:
   explicit LethalFootprintChecker(nav2_costmap_2d::Costmap2D * map) : map_(map) {}
   double resolution() const {return map_->getResolution();}
+  struct Failure {
+    const char * reason{"none"};
+    int cell_x{-1}, cell_y{-1};
+    double world_x{0.}, world_y{0.};
+  };
 
   bool isFree(const geometry_msgs::msg::Pose2D & pose,
-    const std::vector<geometry_msgs::msg::Point> & footprint) const
+    const std::vector<geometry_msgs::msg::Point> & footprint, Failure * failure = nullptr) const
   {
+    if (failure) {*failure = Failure{};}
     if (!map_ || !std::isfinite(pose.x) || !std::isfinite(pose.y) ||
-      !std::isfinite(pose.theta)) {return false;}
+      !std::isfinite(pose.theta)) {
+      if (failure) {failure->reason = "invalid_pose_or_map";}
+      return false;
+    }
     std::vector<lethal_geometry::Point> polygon;
     polygon.reserve(footprint.size());
     const double c = std::cos(pose.theta), s = std::sin(pose.theta);
@@ -34,11 +43,17 @@ public:
       xmin = std::min(xmin, x); ymin = std::min(ymin, y);
       xmax = std::max(xmax, x); ymax = std::max(ymax, y);
     }
-    if (!lethal_geometry::convex(polygon)) {return false;}
+    if (!lethal_geometry::convex(polygon)) {
+      if (failure) {failure->reason = "invalid_footprint";}
+      return false;
+    }
     std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*map_->getMutex());
     unsigned int minx, miny, maxx, maxy;
     if (!map_->worldToMap(xmin, ymin, minx, miny) ||
-      !map_->worldToMap(xmax, ymax, maxx, maxy)) {return false;}
+      !map_->worldToMap(xmax, ymax, maxx, maxy)) {
+      if (failure) {failure->reason = "outside_map";}
+      return false;
+    }
     // Include a neighbouring cell at exact grid-boundary contact.
     if (minx > 0) {--minx;}
     if (miny > 0) {--miny;}
@@ -48,7 +63,14 @@ public:
         if (!lethal_geometry::lethal(map_->getCost(x, y))) {continue;}
         double wx, wy;
         map_->mapToWorld(x, y, wx, wy);
-        if (lethal_geometry::intersectsCell(polygon, wx, wy, half)) {return false;}
+        if (lethal_geometry::intersectsCell(polygon, wx, wy, half)) {
+          if (failure) {
+            failure->reason = "lethal_cell";
+            failure->cell_x = static_cast<int>(x); failure->cell_y = static_cast<int>(y);
+            failure->world_x = wx; failure->world_y = wy;
+          }
+          return false;
+        }
       }
     }
     return true;

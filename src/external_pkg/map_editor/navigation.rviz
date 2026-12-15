@@ -77,6 +77,17 @@ Visualization Manager:
       Line Width: 0.04
       Buffer Length: 1
     - Class: rviz_default_plugins/Path
+      Name: TEB candidate trajectory (may collide)
+      Enabled: true
+      Topic:
+        Value: "/@ROBOT_NS@/teb_candidate_plan"
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Color: 255; 210; 30
+      Line Style: Billboards
+      Line Width: 0.035
+      Buffer Length: 1
+    - Class: rviz_default_plugins/Path
       Name: TEB optimized trajectory (odom)
       Enabled: true
       Topic:

@@ -11,9 +11,9 @@ NavFn and GPS Straight Planner still publish the mission guide. FollowPath and F
 
 ## Map policy
 
-Global static trinary occupancy + local rolling temporal ObstacleLayer. No InflationLayer in either Go2-W costmap. Only raw cost 254 enters TEB optimization as a point obstacle (local spatial horizon plus margin); unknown 255 and soft costs are traversable. Retained occupied cells still require measured ray clearance. The 70 x 43 cm physical footprint is the optimizer polygon; the independent grid feasibility and command check uses the padded 80 x 53 cm polygon against occupied cell squares, including interiors and map boundaries. TEB's 0.20 m obstacle distance and 0.35 m soft influence distance are optimization settings, not a hard 20 cm clearance guarantee. Removing inflation means NavFn is a centre-cell guide planner; a too-narrow global route may be rejected locally, and global replanning may be required. No claim of guaranteed clearance for all global paths.
+Global static trinary occupancy + local rolling temporal ObstacleLayer. No InflationLayer in either Go2-W costmap. Only raw cost 254 enters TEB optimization as a square-cell obstacle for the convex polygon optimizer (local spatial horizon plus margin); unknown 255 and soft costs are traversable. Retained occupied cells still require measured ray clearance. The 70 x 43 cm physical footprint is the optimizer polygon; the independent grid feasibility and command check uses the padded 80 x 53 cm polygon against occupied cell squares, including interiors and map boundaries. TEB's 0.20 m obstacle distance and 0.35 m soft influence distance are optimization settings, not a hard 20 cm clearance guarantee. Removing inflation means NavFn is a centre-cell guide planner; a too-narrow global route may be rejected locally, and global replanning may be required. No claim of guaranteed clearance for all global paths.
 
-Initial local horizon 8 m, 20 Hz target, three homotopy candidates, four inner / three outer iterations. Initial yaw rate cap 0.4 rad/s, reverse cap 0.1 m/s, no lateral motion. Check actual drive limits, dynamic foot envelope and braking on hardware before increasing limits. Command sweep is sampled and based on configured acceleration, not a certified stop-distance guarantee. The existing controller freshness and velocity permission gate are retained.
+Initial local horizon 8 m, 20 Hz target, single trajectory, four inner / three outer iterations. Homotopy remains disabled pending bounded topology search. Initial yaw rate cap 0.4 rad/s, reverse cap 0.1 m/s, no lateral motion. Check actual drive limits, dynamic foot envelope and braking on hardware before increasing limits. Command sweep is sampled and based on configured acceleration, not a certified stop-distance guarantee. The existing controller freshness and velocity permission gate are retained.
 
 ## Build
 
@@ -32,12 +32,15 @@ Use a fresh build/install pair; old overlay RPP packages and stale Nav2 ABI must
 
 - /robot_N/global_path: actual mission/global guide
 - /robot_N/teb_global_plan: TEB retained reference
-- /robot_N/teb_local_plan: selected optimized path in odom
+- /robot_N/teb_candidate_plan: latest finite optimized candidate, including rejected trajectories (yellow)
+- /robot_N/teb_local_plan: path passing TEB's local checks in odom (purple); cleared on TEB failure. ControllerServer still independently gates command freshness and publication.
 - /robot_N/teb_poses, /robot_N/teb_markers, /robot_N/teb_feedback: optional diagnostic messages (feedback off by default)
 - /robot_N/local_costmap/lethal_obstacles: binary OccupancyGrid (254 -> 100, soft/inscribed -> 0, unknown -> -1), enabled by publish_lethal_obstacles: true; use this in RViz to display only lethal cells.
 - /robot_N/local_costmap/costmap: full master costmap; /robot_N/local_costmap/costmap_raw: raw nav2_msgs/Costmap for diagnostics; /robot_N/local_costmap/published_footprint.
-- [TEB_CYCLE], [TEB_COMMAND_BLOCKED], [TEB_TF] logs
+- [TEB_CYCLE], [TEB_TRAJECTORY_BLOCKED], [TEB_HORIZON_SHRINK], [TEB_COMMAND_BLOCKED], [TEB_TF] logs
 
 Run `colcon test --packages-select teb_local_planner nav2_util nav2_costmap_2d`, then `python3 tests/controller_costmap_lifecycle_smoke.py` and `python3 tests/teb_action_stop.py` in an isolated ROS domain with the expected install layout. Check plugin configure/cleanup/reconfigure, transform freshness, unknown-space traversal, a lethal cell completely inside the footprint, rotated corners, out-of-map pose, stationary obstacle and dynamic clearing, narrow passage, final pose yaw, control time (P95 and maximum), and measured stopping distance in simulation before any live robot test.
 
 The pure C++17 lethal geometry helper was independently compiled with -Wall -Wextra -Werror and tested for contact, interior collision, positive clearance, rotation, invalid polygon and all 256 cost values; its git blob hash was checked. Full ROS compilation, lifecycle/trajectory integration tests, and NX performance remain unverified in the current editing environment.
+
+The convex polygon residual now uses signed separation from actual lethal squares (negative minimum separating translation when overlapping), rather than unsigned centre-to-edge distance. The optimizer uses the physical polygon; hard checks retain the padded polygon. Relative obstacle side association is translation invariant. Recovery shrinks the local pose count and rebuilds via points without changing the server mission goal. Full ROS build and NX runtime latency must be revalidated after this change.

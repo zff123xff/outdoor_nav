@@ -472,6 +472,7 @@ def generate_launch_description():
                     _wl('/plan$'),
                     _wl('/teb_global_plan$'),
                     _wl('/teb_local_plan$'),
+                    _wl('/teb_candidate_plan$'),
                     _wl('/teb_poses$'),
                     _wl('/teb_markers$'),
                     _wl('/teb_feedback$'),

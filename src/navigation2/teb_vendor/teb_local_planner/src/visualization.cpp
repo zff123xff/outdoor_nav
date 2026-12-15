@@ -79,6 +79,51 @@ void TebVisualization::publishLocalPlan(const std::vector<geometry_msgs::msg::Po
   publishPlan(local_plan, local_plan_pub_.get());
 }
 
+bool TebVisualization::publishCandidatePlan(const TimedElasticBand& teb) const
+{
+  if (!candidate_plan_pub_ || !candidate_plan_pub_->is_activated() || teb.sizePoses() < 2) {
+    return false;
+  }
+  nav_msgs::msg::Path path;
+  path.header.frame_id = cfg_->map_frame;
+  path.header.stamp = nh_->now();
+  for (int i = 0; i < teb.sizePoses(); ++i) {
+    const auto & p = teb.Pose(i);
+    if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.theta())) {
+      return false;
+    }
+    geometry_msgs::msg::PoseStamped pose;
+    pose.header = path.header;
+    p.toPoseMsg(pose.pose);
+    path.poses.push_back(pose);
+  }
+  candidate_plan_pub_->publish(path);
+  return true;
+}
+
+void TebVisualization::clearCandidatePlan() const
+{
+  if (!candidate_plan_pub_ || !candidate_plan_pub_->is_activated()) {return;}
+  nav_msgs::msg::Path path;
+  path.header.frame_id = cfg_->map_frame;
+  path.header.stamp = nh_->now();
+  candidate_plan_pub_->publish(path);
+}
+
+void TebVisualization::clearLocalPlan() const
+{
+  if (!local_plan_pub_ || !local_plan_pub_->is_activated()) {return;}
+  nav_msgs::msg::Path path;
+  path.header.frame_id = cfg_->map_frame;
+  path.header.stamp = nh_->now();
+  local_plan_pub_->publish(path);
+  if (teb_poses_pub_ && teb_poses_pub_->is_activated()) {
+    geometry_msgs::msg::PoseArray poses;
+    poses.header = path.header;
+    teb_poses_pub_->publish(poses);
+  }
+}
+
 void TebVisualization::publishLocalPlanAndPoses(const TimedElasticBand& teb) const
 {
   if ( printErrorWhenNotInitialized() )
@@ -518,6 +563,7 @@ nav2_util::CallbackReturn TebVisualization::on_configure()
   // register topics
   global_plan_pub_ = nh_->create_publisher<nav_msgs::msg::Path>("teb_global_plan", 1);;
   local_plan_pub_ = nh_->create_publisher<nav_msgs::msg::Path>("teb_local_plan",1);
+  candidate_plan_pub_ = nh_->create_publisher<nav_msgs::msg::Path>("teb_candidate_plan",1);
   teb_poses_pub_ = nh_->create_publisher<geometry_msgs::msg::PoseArray>("teb_poses", 1);
   teb_marker_pub_ = nh_->create_publisher<visualization_msgs::msg::Marker>("teb_markers", 1);
   feedback_pub_ = nh_->create_publisher<teb_msgs::msg::FeedbackMsg>("teb_feedback", 1);
@@ -531,6 +577,7 @@ TebVisualization::on_activate()
 {
   global_plan_pub_->on_activate();
   local_plan_pub_->on_activate();
+  candidate_plan_pub_->on_activate();
   teb_poses_pub_->on_activate();
   teb_marker_pub_->on_activate();
   feedback_pub_->on_activate();
@@ -541,6 +588,9 @@ nav2_util::CallbackReturn
 TebVisualization::on_deactivate()
 {
   global_plan_pub_->on_deactivate();
+  clearCandidatePlan();
+  clearLocalPlan();
+  candidate_plan_pub_->on_deactivate();
   local_plan_pub_->on_deactivate();
   teb_poses_pub_->on_deactivate();
   teb_marker_pub_->on_deactivate();
@@ -553,6 +603,7 @@ TebVisualization::on_cleanup()
 {
   global_plan_pub_.reset();
   local_plan_pub_.reset();
+  candidate_plan_pub_.reset();
   teb_poses_pub_.reset();
   teb_marker_pub_.reset();
   feedback_pub_.reset();

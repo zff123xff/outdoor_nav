@@ -512,7 +512,7 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
             continue;
           
           // determine side (left or right) and assign obstacle if closer than the previous one
-          if (cross2d(pose_orient, obst->getCentroid()) > 0) // left
+          if (cross2d(pose_orient, obst->getCentroid() - teb_.Pose(i).position()) > 0) // left
           {
               if (dist < left_min_dist)
               {
@@ -1252,6 +1252,11 @@ void TebOptimalPlanner::getFullTrajectory(std::vector<teb_msgs::msg::TrajectoryP
 bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_model, const std::vector<geometry_msgs::msg::Point>& footprint_spec,
                                              double inscribed_radius, double circumscribed_radius, int look_ahead_idx, double feasibility_check_lookahead_distance)
 {
+  if (teb().sizePoses() < 2) {
+    RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+      "[TEB_TRAJECTORY_BLOCKED] reason=empty_or_short_trajectory poses=%d", teb().sizePoses());
+    return false;
+  }
   if (look_ahead_idx < 0 || look_ahead_idx >= teb().sizePoses())
     look_ahead_idx = teb().sizePoses() - 1;
 
@@ -1266,10 +1271,21 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
   }
 
   geometry_msgs::msg::Pose2D pose2d;
+  const auto free_sample = [&](const geometry_msgs::msg::Pose2D & p, int i, double fraction) {
+      LethalFootprintChecker::Failure hit;
+      if (costmap_model->isFree(p, footprint_spec, &hit)) {return true;}
+      RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+        "[TEB_TRAJECTORY_BLOCKED] reason=%s index=%d fraction=%.3f pose=(%.3f,%.3f,%.3f) "
+        "cell=(%d,%d) cell_world=(%.3f,%.3f) distance_from_start=%.3f poses=%d",
+        hit.reason, i, fraction, p.x, p.y, p.theta, hit.cell_x, hit.cell_y,
+        hit.world_x, hit.world_y, std::hypot(p.x-teb().Pose(0).x(), p.y-teb().Pose(0).y()),
+        teb().sizePoses());
+      return false;
+    };
   for (int i=0; i <= look_ahead_idx; ++i)
   {
     teb().Pose(i).toPoseMsg(pose2d);
-    if (!isPoseValid(pose2d, costmap_model, footprint_spec)){
+    if (!free_sample(pose2d, i, 0.)){
       if (visualization_)
       {
         visualization_->publishInfeasibleRobotPose(teb().Pose(i), *cfg_->robot_model);
@@ -1287,6 +1303,8 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
       const double sweep = delta_dist.norm() + circumscribed_radius * std::abs(delta_rot);
       const double step_size = costmap_model->resolution() * 0.5;
       if (!std::isfinite(sweep) || !(step_size > 0.) || sweep / step_size > 100000.) {
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+          "[TEB_TRAJECTORY_BLOCKED] reason=invalid_sweep index=%d sweep=%.3f", i, sweep);
         return false;
       }
       if (sweep > step_size)
@@ -1300,7 +1318,7 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
                                                            delta_rot / (n_additional_samples + 1.0));
           intermediate_pose.toPoseMsg(pose2d);
 
-          if (!isPoseValid(pose2d, costmap_model, footprint_spec)){
+          if (!free_sample(pose2d, i, (step+1.0)/(n_additional_samples+1.0))){
             if (visualization_)
             {
               visualization_->publishInfeasibleRobotPose(intermediate_pose, *cfg_->robot_model);

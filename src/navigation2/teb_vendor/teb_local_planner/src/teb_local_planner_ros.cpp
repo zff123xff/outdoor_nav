@@ -37,6 +37,7 @@
  *********************************************************************/
 
 #include "teb_local_planner/teb_local_planner_ros.h"
+#include "teb_local_planner/grid_cell_obstacle.h"
 
 //#include <tf_conversions/tf_eigen.h>
 #include <chrono>
@@ -224,6 +225,19 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   cmd_vel.twist.angular.z = 0;
 
   const auto cycle_start = std::chrono::steady_clock::now();
+  // Clear stale accepted paths on any failed attempt. Preserve the current
+  // rejected candidate for inspection; never advertise it as executable.
+  struct PlanDisplayGuard {
+    TebVisualizationPtr visual;
+    bool candidate{false};
+    bool accepted{false};
+    ~PlanDisplayGuard() noexcept {
+      try {
+        if (!candidate) {visual->clearCandidatePlan();}
+        if (!accepted) {visual->clearLocalPlan();}
+      } catch (...) {} // diagnostic publication cannot mask control failure
+    }
+  } display{visualization_};
   std::lock_guard<std::mutex> cfg_lock(cfg_->configMutex());
   std::lock_guard<std::mutex> via_lock(via_point_mutex_);
   if (pose.header.frame_id != cfg_->map_frame || !nav2_util::planar_frame_utils::finitePose(pose) ||
@@ -269,12 +283,10 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     );
   }
 
-  // update via-points container
+  // Shorten the guide first, then rebuild its via points.
+  configureBackupModes(transformed_plan, goal_idx);
   if (!custom_via_points_active_)
     updateViaPointsContainer(transformed_plan, cfg_->trajectory.global_plan_viapoint_sep);
-
-  // check if we should enter any backup mode and apply settings
-  configureBackupModes(transformed_plan, goal_idx);
     
   // Return false if the transformed global plan is empty
   if (transformed_plan.empty())
@@ -326,6 +338,15 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   // Now perform the actual planning
 //   bool success = planner_->plan(robot_pose_, robot_goal_, robot_vel_, cfg_->goal_tolerance.free_goal_vel); // straight line init
   bool success = planner_->plan(transformed_plan, &robot_vel_, cfg_->goal_tolerance.free_goal_vel);
+  if (success) {
+    if (auto single = std::dynamic_pointer_cast<TebOptimalPlanner>(planner_)) {
+      display.candidate = visualization_->publishCandidatePlan(single->teb());
+    } else if (auto multi = std::dynamic_pointer_cast<HomotopyClassPlanner>(planner_)) {
+      if (auto best = multi->bestTeb()) {
+        display.candidate = visualization_->publishCandidatePlan(best->teb());
+      }
+    }
+  }
   if (!success)
   {
     planner_->clearPlanner(); // force reinitialization for next time
@@ -480,6 +501,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   
   // Now visualize everything    
   planner_->visualize();
+  display.accepted = true;
   visualization_->publishObstacles(obstacles_);
   visualization_->publishViaPoints(via_points_);
   visualization_->publishGlobalPlan(global_plan_);
@@ -516,7 +538,7 @@ void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
               obs_dir.norm() > cfg_->trajectory.max_global_plan_lookahead_dist + 2.)
             continue;
             
-          obstacles_.push_back(ObstaclePtr(new PointObstacle(obs)));
+          obstacles_.push_back(ObstaclePtr(new GridCellObstacle(obs, 0.5 * costmap_->getResolution())));
         }
       }
     }
@@ -784,42 +806,39 @@ void TebLocalPlannerROS::configureBackupModes(std::vector<geometry_msgs::msg::Po
 {
     rclcpp::Time current_time = clock_->now();
     
-    // reduced horizon backup mode
-    if (cfg_->recovery.shrink_horizon_backup && 
-        goal_idx < (int)transformed_plan.size()-1 && // we do not reduce if the goal is already selected (because the orientation might change -> can introduce oscillations)
-       (no_infeasible_plans_>0 || (current_time - time_last_infeasible_plan_).seconds() < cfg_->recovery.shrink_horizon_min_duration )) // keep short horizon for at least a few seconds
+    // The returned goal_idx is an index into the retained global_plan_,
+    // not into transformed_plan. Reduce the LOCAL pose count and subtract
+    // exactly the number removed from the global index. This can temporarily
+    // shorten even a guide containing the mission goal; the server's actual
+    // mission goal and goal checker are unchanged.
+    if (cfg_->recovery.shrink_horizon_backup &&
+        transformed_plan.size() > 2 &&
+        (no_infeasible_plans_ > 0 ||
+         (current_time - time_last_infeasible_plan_).seconds() <
+           cfg_->recovery.shrink_horizon_min_duration))
     {
-        RCLCPP_INFO_EXPRESSION(
-                    logger_,
-                    no_infeasible_plans_==1,
-                    "Activating reduced horizon backup mode for at least %.2f sec (infeasible trajectory detected).", cfg_->recovery.shrink_horizon_min_duration);
-
-
-        // Shorten horizon if requested
-        // reduce to 50 percent:
-        int horizon_reduction = goal_idx/2;
-        
-        if (no_infeasible_plans_ > 9)
-        {
-            RCLCPP_INFO_EXPRESSION(
-                        logger_,
-                        no_infeasible_plans_==10,
-                        "Infeasible trajectory detected 10 times in a row: further reducing horizon...");
-            horizon_reduction /= 2;
+        // Do not shrink on initial startup merely because the timer is new.
+        if (no_infeasible_plans_ > 0 || horizon_recovery_active_) {
+          horizon_recovery_active_ = true;
+          const size_t n = transformed_plan.size();
+          const size_t keep = std::max<size_t>(2, no_infeasible_plans_ > 9 ? (n+3)/4 : (n+1)/2);
+          const int removed = static_cast<int>(n - keep);
+          if (removed > 0 && goal_idx >= removed) {
+            transformed_plan.resize(keep);
+            goal_idx -= removed;
+            RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+              "[TEB_HORIZON_SHRINK] poses=%zu->%zu goal_idx=%d failures=%d",
+              n, keep, goal_idx, no_infeasible_plans_);
+          }
         }
-        
-        // we have a small overhead here, since we already transformed 50% more of the trajectory.
-        // But that's ok for now, since we do not need to make transformGlobalPlan more complex 
-        // and a reduced horizon should occur just rarely.
-        int new_goal_idx_transformed_plan = int(transformed_plan.size()) - horizon_reduction - 1;
-        goal_idx -= horizon_reduction;
-        if (new_goal_idx_transformed_plan>0 && goal_idx >= 0)
-            transformed_plan.erase(transformed_plan.begin()+new_goal_idx_transformed_plan, transformed_plan.end());
-        else
-            goal_idx += horizon_reduction; // this should not happen, but safety first ;-) 
     }
-    
-    
+
+    if (no_infeasible_plans_ == 0 &&
+        (current_time - time_last_infeasible_plan_).seconds() >=
+          cfg_->recovery.shrink_horizon_min_duration) {
+      horizon_recovery_active_ = false;
+    }
+
     // detect and resolve oscillations
     if (cfg_->recovery.oscillation_recovery)
     {
