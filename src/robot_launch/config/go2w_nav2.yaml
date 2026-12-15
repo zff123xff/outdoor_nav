@@ -5,7 +5,7 @@ lifecycle_startup_watchdog:
 # 唯一物理外参配置。xyz/rpy 表示 parent 坐标系下 child 原点位姿，旋转为 Rz*Ry*Rx。
 lidar_mount:
   ros__parameters:
-    xyz: [0.18, 0.0, 0.70]
+    xyz: [0.18, 0.0, 0.60]
     rpy: [0.0, 0.4188790, 0.0]
 
 # T_livox_imu for the static TF livox_frame -> imu_link. These are the
@@ -78,6 +78,8 @@ controller_server:
       prefer_supplied_path: true  # retain collision-free optimized task paths; Theta* repairs blocked paths
       block_inscribed_cost: false  # allow planning out of cost 253; cost 254 remains blocked
       local_path_smoothing_iterations: 2  # smooth Theta* repairs locally; 0 disables, max 5
+      local_plan_horizon_m: 8.0  # forward guide arc length; keep 50 m sensing map
+      footprint_replan_budget_ms: 20.0  # one bounded directional Theta* retry; 0 disables
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
       lookahead_dist: 1.5  # avoid excessive curvature/speed suppression from a 0.1 m lookahead
       max_robot_pose_search_dist: 1.5  # limit nearest-path search to nearby route segments
@@ -149,7 +151,7 @@ global_costmap:
       robot_base_frame: base_link
       resolution: 0.1
       track_unknown_space: true
-      footprint: "[ [0.40, 0.27], [0.40, -0.27], [-0.40, -0.27], [-0.40, 0.27] ]"
+      footprint: "[ [0.35, 0.215], [0.35, -0.215], [-0.35, -0.215], [-0.35, 0.215] ]"
       footprint_padding: 0.05
       plugins: [static_layer, inflation_layer]
       static_layer:
@@ -179,7 +181,7 @@ local_costmap:
       width: 50
       height: 50
       resolution: 0.1
-      footprint: "[ [0.40, 0.27], [0.40, -0.27], [-0.40, -0.27], [-0.40, 0.27] ]"
+      footprint: "[ [0.35, 0.215], [0.35, -0.215], [-0.35, -0.215], [-0.35, 0.215] ]"
       footprint_padding: 0.05
       plugins: ["obstacle_layer", "inflation_layer"]
       obstacle_layer:
@@ -191,8 +193,8 @@ local_costmap:
         temporal_evidence_enabled: true
         evidence_hit_window_s: 0.5
         evidence_clear_frames: 3
-        evidence_clear_max_gap_s: 1.0
-        evidence_clear_height_tolerance: 0.10  # metres in odom, match observed 10 cm height bands
+        evidence_clear_max_gap_s: 1.0  # base gap; 1/2/4/6x by sensor range
+        evidence_clear_height_tolerance: 0.05  # half-width of each actual 10 cm odom-Z voxel
         evidence_max_scan_age_s: 0.5  # stale scan makes costmap not current
         evidence_self_filter_enabled: false  # enable only after measuring physical body Z bounds
         evidence_self_min_z: 0.0  # base_link metres; uncalibrated

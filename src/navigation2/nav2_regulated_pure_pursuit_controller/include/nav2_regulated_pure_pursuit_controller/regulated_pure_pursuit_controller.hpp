@@ -130,6 +130,8 @@ protected:
   bool force_theta_replan_{false};
   bool block_inscribed_cost_{true};
   int local_path_smoothing_iterations_{2};
+  double local_plan_horizon_m_{0.0};  // zero preserves the costmap-sized horizon
+  double footprint_replan_budget_ms_{0.0};  // zero disables constrained retry
   /**
    * @brief Transforms global plan into same frame as pose and clips poses ineligible for lookaheadPoint
    * Points ineligible to be selected as a lookahead point if they are any of the following:

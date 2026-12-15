@@ -88,6 +88,7 @@ public:
     path_hysteresis_.switch_only_on_obstacle = obstacle_only;
   }
   void enableTrace() {log_path_trace_ = true;}
+  void setHorizon(double metres) {local_plan_horizon_m_ = metres;}
 
   void configureHeading(bool stateful = true)
   {
@@ -674,4 +675,59 @@ TEST(LocalPlanRegression, CollisionFeedbackSurvivesSameGoalPlan)
   global.poses.back().pose.position.x -= 1.;
   controller.setPlan(global);
   EXPECT_FALSE(controller.thetaReplanRequested());
+}
+
+TEST(LocalPlanRegression, FiniteGuideHorizonDoesNotRequireFarObstacleClearance)
+{
+  nav2_costmap_2d::Costmap2D map(200, 100, .1, 0., 0., 0);
+  LocalPlanController controller(&map);
+  controller.setHorizon(5.0);
+  nav_msgs::msg::Path guide;
+  guide.header.frame_id = "map";
+  for (int i = 0; i <= 100; ++i) {
+    geometry_msgs::msg::PoseStamped p;
+    p.header = guide.header;
+    p.pose.position.x = 2.05 + i * .1;
+    p.pose.position.y = 5.05;
+    p.pose.orientation.w = 1.;
+    guide.poses.push_back(p);
+  }
+  map.setCost(110, 50, 254);
+  controller.setPlan(guide);
+  const auto path = controller.getLocalPlan(guide.poses.front());
+  ASSERT_FALSE(path.poses.empty());
+  EXPECT_GT(path.poses.back().pose.position.x, 6.9);
+  EXPECT_LE(path.poses.back().pose.position.x, 7.05 + 1e-9);
+}
+
+TEST(LocalPlanRegression, DirectionalThetaRetryHonorsEdgePredicateAndDeadline)
+{
+  nav2_costmap_2d::Costmap2D map(40, 40, .1, 0., 0., 0);
+  theta_star::ThetaStar planner;
+  planner.costmap_ = &map;
+  geometry_msgs::msg::PoseStamped a, b;
+  a.header.frame_id = b.header.frame_id = "map";
+  a.pose.position.x = .55; a.pose.position.y = 2.05;
+  b.pose.position.x = 3.45; b.pose.position.y = 2.05;
+  planner.setStartAndGoal(a, b);
+  // A virtual constraint for the test only; never write it into the map.
+  planner.pose_safety_ = [](double x, double y, double) {
+      return !(x > 1.5 && x < 2.5 && std::abs(y - 2.05) < .25);
+    };
+  std::vector<coordsW> path;
+  ASSERT_TRUE(planner.generatePath(path));
+  ASSERT_GT(path.size(), 2u);
+  for (size_t i = 1; i < path.size(); ++i) {
+    const auto & p = path[i-1]; const auto & q = path[i];
+    const int n = std::max(1, static_cast<int>(std::ceil(
+      std::hypot(q.x-p.x, q.y-p.y)/.05)));
+    for (int j = 0; j <= n; ++j) {
+      const double f = static_cast<double>(j)/n;
+      EXPECT_TRUE(planner.pose_safety_(p.x+f*(q.x-p.x), p.y+f*(q.y-p.y), 0.));
+    }
+  }
+  EXPECT_EQ(map.getCost(20, 20), 0);
+  planner.search_deadline_ = std::chrono::steady_clock::now();
+  EXPECT_FALSE(planner.generatePath(path));
+  EXPECT_TRUE(path.empty());
 }

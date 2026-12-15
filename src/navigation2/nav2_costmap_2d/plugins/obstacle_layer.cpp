@@ -814,7 +814,7 @@ void ObstacleLayer::updateTemporalEvidence(
     }
     ++it;
   }
-  // Any valid hit in this frame vetoes clearing, even below marking threshold.
+  // A valid hit vetoes clearing in the corresponding occupied Z band.
   for (const auto & entry : hits) {
     auto & c = evidence_cells_[entry.first];
     c.hit(key, entry.second.count, entry.second.bins, min_points_per_cell_, hit_window);
@@ -830,7 +830,9 @@ void ObstacleLayer::updateTemporalEvidence(
     std::vector<temporal_evidence::Cell *> lookup(
       static_cast<size_t>(size_x_) * size_y_, nullptr);
     for (auto & entry : evidence_cells_) {
-      if (entry.second.last_hit != key) {lookup[entry.first] = &entry.second;}
+      if (entry.second.occupied || entry.second.last_hit != key) {
+        lookup[entry.first] = &entry.second;
+      }
     }
     const double ox = obs.origin_.x, oy = obs.origin_.y, oz = obs.origin_.z;
     const double right = std::nextafter(origin_x_ + size_x_ * resolution_, origin_x_);
@@ -849,25 +851,26 @@ void ObstacleLayer::updateTemporalEvidence(
       if (uy > 0.0) {end = std::min(end, (top - oy) / uy);}
       else if (uy < 0.0) {end = std::min(end, (origin_y_ - oy) / uy);}
       if (end <= obs.raytrace_min_range_) {continue;}
-      unsigned int ex, ey;
-      if (!worldToMap(ox + ux * end, oy + uy * end, ex, ey)) {continue;}
-      raytraceLine([&](unsigned int index) {
-          if (index >= lookup.size()) {return;}
+      temporal_evidence::traceXY(ox - origin_x_, oy - origin_y_, ux, uy, end,
+        resolution_, size_x_, size_y_,
+        [&](unsigned int index, double entry, double exit) {
           auto * c = lookup[index];
           if (!c || c->allFreeThisFrame()) {return;}
-          double wx, wy;
-          mapToWorld(index % size_x_, index / size_x_, wx, wy);
-          const double along = (wx - ox) * ux + (wy - oy) * uy;
-          if (along < obs.raytrace_min_range_ || along > end) {return;}
-          const double z_at_cell = oz + dz * along / length;
-          c->freeRay(z_at_cell, evidence_clear_height_tolerance_);
-        }, sx, sy, ex, ey);
+          entry = std::max(entry, obs.raytrace_min_range_);
+          if (exit - entry <= 1e-9) {return;}
+          c->freeSegment(oz + dz * entry / length, oz + dz * exit / length,
+            evidence_clear_height_tolerance_);
+        });
     }
   }
   size_t cleared = 0, occupied_bands = 0;
   for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
     auto & c = it->second;
-    if (c.applyFree(key, evidence_clear_frames_, ns(evidence_clear_max_gap_s_))) {
+    double wx, wy;
+    mapToWorld(it->first % size_x_, it->first / size_x_, wx, wy);
+    const double range = std::hypot(wx - obs.origin_.x, wy - obs.origin_.y);
+    const auto gap = ns(temporal_evidence::clearGap(range, evidence_clear_max_gap_s_));
+    if (c.applyFree(key, evidence_clear_frames_, gap)) {
       if (c.occupied) {
         costmap_[it->first] = FREE_SPACE;
         touch_cell(it->first);

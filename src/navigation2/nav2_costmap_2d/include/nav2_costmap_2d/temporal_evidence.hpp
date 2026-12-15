@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -62,6 +63,7 @@ struct HeightEvidence
   int misses{0};
   int64_t last_miss{0};
   bool free_this_frame{false};
+  int64_t last_hit{0};
 };
 
 struct Cell
@@ -105,14 +107,16 @@ struct Cell
   {
     if (stamp <= last_hit || count <= 0 || bins.empty()) {return;}
     last_hit = stamp;
-    // Any hit in the XY column vetoes clearing that frame and resets
-    // outstanding miss streaks, even when below the marking threshold.
+    // A real hit protects its own height band, even below the marking
+    // threshold. Other bands can still collect independent free evidence.
     if (occupied) {
       for (const auto bin : bins) {addBand(bin);}
       for (auto & b : bands) {
+        if (std::find(bins.begin(), bins.end(), b.bin) == bins.end()) {continue;}
         b.misses = 0;
         b.last_miss = 0;
         b.free_this_frame = false;
+        b.last_hit = stamp;
       }
       return;
     }
@@ -123,30 +127,41 @@ struct Cell
     for (const auto & sample : pending) {total += sample.count;}
     if (total >= threshold) {
       occupied = true;
+      // Do not clear any newly confirmed band in its promotion frame.
+      for (auto & b : bands) {b.last_hit = stamp;}
       pending.clear();
     }
   }
 
-  // Compare each actual occupied band against the ray height in this XY
-  // cell. Bands receive independent evidence across fresh scans; a single
-  // ground or overhead ray cannot erase the rest of a tall obstacle.
-  void freeRay(double z, double tolerance)
+  // Use the actual ray Z interval inside this XY cell. Never widen a ray
+  // beyond its occupied 10 cm voxel, even with a larger legacy tolerance.
+  void freeSegment(double z0, double z1, double tolerance)
   {
+    const double lo = std::min(z0, z1), hi = std::max(z0, z1);
+    const double trim = std::max(0.0, height_band_m / 2.0 - tolerance);
     for (auto & b : bands) {
-      const double center = (static_cast<double>(b.bin) + 0.5) * height_band_m;
-      if (std::abs(z - center) <= tolerance) {b.free_this_frame = true;}
+      const double lower = static_cast<double>(b.bin) * height_band_m + trim;
+      const double upper = (static_cast<double>(b.bin) + 1.0) * height_band_m - trim;
+      if ((hi - lo <= 1e-9 && lo >= lower && lo < upper) ||
+        (std::min(hi, upper) - std::max(lo, lower) > 1e-9))
+      {b.free_this_frame = true;}
     }
   }
 
+  void freeRay(double z, double tolerance) {freeSegment(z, z, tolerance);}
+
   bool applyFree(int64_t stamp, int frames, int64_t max_gap)
   {
-    if (last_hit == stamp || bands.empty()) {return false;}
+    if (bands.empty()) {return false;}
     if (!occupied) {
-      return allFreeThisFrame();  // contradictory evidence invalidates pending hits
+      return last_hit != stamp && allFreeThisFrame();
     }
     for (auto it = bands.begin(); it != bands.end();) {
       auto & b = *it;
-      if (!b.free_this_frame || stamp <= b.last_miss) {++it; continue;}
+      if (b.last_hit == stamp || !b.free_this_frame || stamp <= b.last_miss) {
+        ++it;
+        continue;
+      }
       if (b.last_miss == 0 || stamp - b.last_miss > max_gap) {b.misses = 0;}
       b.last_miss = stamp;
       if (++b.misses >= frames) {it = bands.erase(it);} else {++it;}
@@ -155,6 +170,48 @@ struct Cell
     return bands.empty();
   }
 };
+
+// The gap is between distinct observed free frames, not an occupancy TTL.
+// A distant voxel subtends a smaller solid angle; allow sparse evidence to
+// accumulate without treating absence of observation as a miss.
+inline double clearGap(double range, double base_gap)
+{
+  return base_gap * (range <= 5.0 ? 1.0 : range <= 10.0 ? 2.0 :
+         range <= 20.0 ? 4.0 : 6.0);
+}
+
+// Exact XY DDA with entry/exit distance. The visitor intersects the Z
+// interval with retained height bands, equivalent to sparse 3-D traversal.
+// Coordinates are metres relative to the map origin; direction is unit XY.
+template<typename Visitor>
+void traceXY(
+  double x, double y, double ux, double uy, double end, double res,
+  int width, int height, Visitor visit)
+{
+  if (!(res > 0.0) || !(end > 0.0)) {return;}
+  int ix = static_cast<int>(std::floor(x / res));
+  int iy = static_cast<int>(std::floor(y / res));
+  const int sx = (ux > 0.0) - (ux < 0.0);
+  const int sy = (uy > 0.0) - (uy < 0.0);
+  const double inf = std::numeric_limits<double>::infinity();
+  const double dx = sx ? res / std::abs(ux) : inf;
+  const double dy = sy ? res / std::abs(uy) : inf;
+  double tx = sx ? ((ix + (sx > 0)) * res - x) / ux : inf;
+  double ty = sy ? ((iy + (sy > 0)) * res - y) / uy : inf;
+  double entry = 0.0;
+  while (ix >= 0 && iy >= 0 && ix < width && iy < height && entry < end) {
+    const double exit = std::min({tx, ty, end});
+    if (exit - entry > 1e-9) {
+      visit(static_cast<unsigned int>(iy * width + ix), entry, exit);
+    }
+    if (exit >= end) {break;}
+    const bool cross_x = tx <= ty;
+    const bool cross_y = ty <= tx;
+    if (cross_x) {ix += sx; tx += dx;}
+    if (cross_y) {iy += sy; ty += dy;}
+    entry = exit;
+  }
+}
 
 using Cells = std::unordered_map<unsigned int, Cell>;
 

@@ -160,6 +160,18 @@ void RegulatedPurePursuitController::configure(
     throw std::invalid_argument("local_path_smoothing_iterations must be between 0 and 5");
   }
   declare_parameter_if_not_declared(
+    node, plugin_name_ + ".local_plan_horizon_m", rclcpp::ParameterValue(0.0));
+  declare_parameter_if_not_declared(
+    node, plugin_name_ + ".footprint_replan_budget_ms", rclcpp::ParameterValue(0.0));
+  node->get_parameter(plugin_name_ + ".local_plan_horizon_m", local_plan_horizon_m_);
+  node->get_parameter(plugin_name_ + ".footprint_replan_budget_ms", footprint_replan_budget_ms_);
+  if (!std::isfinite(local_plan_horizon_m_) || local_plan_horizon_m_ < 0.0 ||
+    !std::isfinite(footprint_replan_budget_ms_) || footprint_replan_budget_ms_ < 0.0 ||
+    footprint_replan_budget_ms_ > 50.0)
+  {
+    throw std::invalid_argument("Invalid local horizon or footprint retry budget (0..50 ms)");
+  }
+  declare_parameter_if_not_declared(
     node, plugin_name_ + ".enable_path_hysteresis", rclcpp::ParameterValue(true));
   declare_parameter_if_not_declared(
     node, plugin_name_ + ".switch_penalty", rclcpp::ParameterValue(planner_->w_euc_cost_ * .5));
@@ -1526,6 +1538,7 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
       }
       return true;
     };
+  double guide_distance = 0.0;
   auto it = remaining_plan.poses.begin();
   for (; it != remaining_plan.poses.end(); ++it)
   {
@@ -1536,6 +1549,8 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
     }
     const auto next = std::next(it);
     const auto & previous = it == remaining_plan.poses.begin() ? robot_pose : *std::prev(it);
+    guide_distance += planarDistance(previous, *it);
+    if (local_plan_horizon_m_ > 0.0 && guide_distance > local_plan_horizon_m_) {break;}
     const double incoming = std::atan2(
       it->pose.position.y - previous.pose.position.y,
       it->pose.position.x - previous.pose.position.x);
@@ -1548,7 +1563,10 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
       break;
     }
 
-    if (costmap_->getCost(cx, cy) < blocked_cost)
+    if (costmap_->getCost(cx, cy) < blocked_cost &&
+      (footprint_replan_budget_ms_ <= 0.0 ||
+      (isRetainedPathPoseSafe(it->pose.position.x, it->pose.position.y, incoming) &&
+      isRetainedPathPoseSafe(it->pose.position.x, it->pose.position.y, outgoing))))
     {
       goal = *it;
       found_goal = true;
@@ -1634,6 +1652,46 @@ nav_msgs::msg::Path RegulatedPurePursuitController::getLocalPlan(
     setPlanMetadata(local_plan_, planning_global_plan.header.frame_id,
       robot_pose.header.stamp, &goal.pose.orientation);
     local_plan_ = selectLocalPath(local_plan_, robot_pose);
+    if (local_plan_.poses.empty() && footprint_replan_budget_ms_ > 0.0) {
+      // The centre-only proposal failed full-footprint validation. Retry
+      // once using exactly the selector's directional pose predicate on
+      // neighbour edges and LOS shortcuts. Scope the constraint to this search.
+      RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+        "[RPP_REPLAN] reason=theta_candidate_rejected next_source=theta_star_footprint");
+      const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double, std::milli>(footprint_replan_budget_ms_));
+      planner_->search_deadline_ = deadline;
+      planner_->pose_safety_ = [this](double x, double y, double heading) {
+          return isRetainedPathPoseSafe(x, y, heading);
+        };
+      struct RestoreSearch
+      {
+        theta_star::ThetaStar & planner;
+        ~RestoreSearch()
+        {
+          planner.pose_safety_ = {};
+          planner.search_deadline_ = std::chrono::steady_clock::time_point::max();
+        }
+      } restore{*planner_};
+      candidate_source_ = "theta_star_footprint";
+      // Use the constrained raw edges; unconstrained corner rounding can
+      // otherwise reintroduce the rejected geometry. Full selection still
+      // checks every continuous segment and its terminal orientation.
+      std::vector<coordsW> raw;
+      if (planner_->generatePath(raw) && std::chrono::steady_clock::now() < deadline) {
+        local_plan_ = linearInterpolation(raw, costmap_->getResolution());
+        setPlanMetadata(local_plan_, planning_global_plan.header.frame_id,
+          robot_pose.header.stamp, &goal.pose.orientation);
+        local_plan_ = selectLocalPath(local_plan_, robot_pose);
+      }
+      if (local_plan_.poses.empty() || std::chrono::steady_clock::now() >= deadline) {
+        local_plan_.poses.clear();
+        path_hysteresis_.reset();
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+          "[RPP_REPLAN] reason=footprint_retry_failed_or_budget_exhausted");
+      }
+    }
   }
   if (!local_plan_.poses.empty() &&
     (!have_last_planning_goal_ || path_hysteresis_.decision().switched ||

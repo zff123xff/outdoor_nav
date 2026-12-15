@@ -56,7 +56,7 @@ bool ThetaStar::generatePath(std::vector<coordsW> & raw_path)
   raw_path.clear();
   clearQueue();
   nodes_opened = 0;
-  if (isUnsafeToPlan()) {
+  if (isUnsafeToPlan() || budgetExpired()) {
     return false;
   }
   resetContainers();
@@ -73,6 +73,7 @@ bool ThetaStar::generatePath(std::vector<coordsW> & raw_path)
   // Pop exactly once per iteration. An empty queue after popping the goal
   // does not mean that the search failed.
   while (!queue_.empty()) {
+    if (budgetExpired()) {clearQueue(); return false;}
     const auto entry = queue_.top();
     queue_.pop();
     tree_node * curr_data = entry.node;
@@ -81,6 +82,7 @@ bool ThetaStar::generatePath(std::vector<coordsW> & raw_path)
     }
     nodes_opened++;
     resetParent(curr_data);
+    if (budgetExpired()) {clearQueue(); return false;}
     if (isGoal(*curr_data)) {
       backtrace(raw_path, curr_data);
       clearQueue();
@@ -104,7 +106,9 @@ void ThetaStar::resetParent(tree_node * curr_data)
   const tree_node * curr_par = curr_data->parent_id;
   const tree_node * maybe_par = curr_par->parent_id;
 
-  if (losCheck(curr_data->x, curr_data->y, maybe_par->x, maybe_par->y, los_cost)) {
+  if (edgeSafe(maybe_par->x, maybe_par->y, curr_data->x, curr_data->y) &&
+    losCheck(curr_data->x, curr_data->y, maybe_par->x, maybe_par->y, los_cost))
+  {
     g_cost = maybe_par->g +
       getEuclideanCost(curr_data->x, curr_data->y, maybe_par->x, maybe_par->y) + los_cost;
 
@@ -123,6 +127,7 @@ void ThetaStar::setNeighbors(const tree_node * curr_data)
   double g_cost, h_cost, cal_cost;
 
   for (int i = 0; i < std::min(how_many_corners_, 8); i++) {
+    if (budgetExpired()) {return;}
     mx = curr_data->x + moves[i].x;
     my = curr_data->y + moves[i].y;
 
@@ -140,6 +145,7 @@ void ThetaStar::setNeighbors(const tree_node * curr_data)
       continue;
     }
 
+    if (!edgeSafe(curr_data->x, curr_data->y, mx, my)) {continue;}
     g_cost = curr_data->g + getEuclideanCost(curr_data->x, curr_data->y, mx, my) +
       getTraversalCost(mx, my);
 
@@ -168,6 +174,34 @@ void ThetaStar::setNeighbors(const tree_node * curr_data)
       queue_.push({m_id, cal_cost});
     }
   }
+}
+
+bool ThetaStar::edgeSafe(int ax, int ay, int bx, int by) const
+{
+  if (!pose_safety_) {return true;}
+  if (budgetExpired()) {return false;}
+  if (ax == bx && ay == by) {return true;}
+  coordsW a{}, b{};
+  costmap_->mapToWorld(ax, ay, a.x, a.y);
+  costmap_->mapToWorld(bx, by, b.x, b.y);
+  if (ax == src_.x && ay == src_.y) {a = start_world_;}
+  const double dx = b.x - a.x, dy = b.y - a.y;
+  const double heading = std::atan2(dy, dx);
+  const int samples = std::max(1, static_cast<int>(std::ceil(
+    std::hypot(dx, dy) / (costmap_->getResolution() * .5))));
+  unsigned int px = 0, py = 0;
+  for (int i = 0; i <= samples; ++i) {
+    if (budgetExpired()) {return false;}
+    const double t = static_cast<double>(i) / samples;
+    const double x = a.x + t * dx, y = a.y + t * dy;
+    unsigned int mx, my;
+    if (!costmap_->worldToMap(x, y, mx, my) || !isSafe(mx, my) ||
+      (i && mx != px && my != py && (!isSafe(px, my) || !isSafe(mx, py))) ||
+      !pose_safety_(x, y, heading))
+    {return false;}
+    px = mx; py = my;
+  }
+  return true;
 }
 
 void ThetaStar::backtrace(std::vector<coordsW> & raw_points, const tree_node * curr_n) const
@@ -206,6 +240,7 @@ bool ThetaStar::losCheck(
   int previous_x = x0;
   int previous_y = y0;
   for (int i = 0; i <= samples; ++i) {
+    if (budgetExpired()) {return false;}
     const double t = static_cast<double>(i) / samples;
     const int x = static_cast<int>(std::floor(x0 + t * (x1 - x0) + 0.5));
     const int y = static_cast<int>(std::floor(y0 + t * (y1 - y0) + 0.5));

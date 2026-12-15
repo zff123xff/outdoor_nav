@@ -89,6 +89,55 @@ TEST(TemporalEvidence, NewHitResetsClearingAndRollingShiftPreservesWorldCell)
   EXPECT_FALSE(fresh(2*s, s, s/2));
 }
 
+TEST(TemporalEvidence, SparseFarEvidenceAndIndependentHitVeto)
+{
+  Cell c;
+  c.hit(s, 5, {8, 11}, 5, s/2);
+  for (int i = 1; i <= 3; ++i) {
+    const auto now = s + i * 3 * s;
+    c.resetFrame();
+    c.hit(now, 1, {11}, 5, s/2);
+    c.freeSegment(.82, .89, .1);
+    c.freeSegment(1.12, 1.18, .1);
+    EXPECT_FALSE(c.applyFree(now, 3, static_cast<int64_t>(clearGap(15, 1)*s)));
+  }
+  ASSERT_EQ(c.bands.size(), 1u);
+  EXPECT_EQ(c.bands.front().bin, 11);
+  EXPECT_EQ(c.bands.front().misses, 0);
+  EXPECT_EQ(clearGap(3, 1), 1);
+  EXPECT_EQ(clearGap(8, 1), 2);
+  EXPECT_EQ(clearGap(25, 1), 6);
+}
+
+TEST(TemporalEvidence, ExactRayIntervalAndNoAdjacentHeightClearing)
+{
+  Cell c;
+  c.hit(s, 5, {8, 9}, 5, s/2);
+  c.resetFrame();
+  c.freeRay(.85, .1);
+  EXPECT_FALSE(c.applyFree(2*s, 1, s));
+  ASSERT_EQ(c.bands.size(), 1u);
+  EXPECT_EQ(c.bands.front().bin, 9);
+  c.resetFrame();
+  c.freeSegment(.87, .93, .1);
+  EXPECT_TRUE(c.applyFree(3*s, 1, s));
+
+  std::vector<unsigned int> indices;
+  std::vector<double> entries, exits;
+  traceXY(.05, .05, 1., 0., .23, .1, 5, 5,
+    [&](unsigned int i, double a, double b) {
+      indices.push_back(i); entries.push_back(a); exits.push_back(b);
+    });
+  EXPECT_EQ(indices, (std::vector<unsigned int>{0, 1, 2}));
+  EXPECT_NEAR(entries[1], .05, 1e-12);
+  EXPECT_NEAR(exits.back(), .23, 1e-12);
+  indices.clear();
+  const double d = std::sqrt(.5);
+  traceXY(.05, .05, d, d, .25, .1, 5, 5,
+    [&](unsigned int i, double, double) {indices.push_back(i);});
+  EXPECT_EQ(indices, (std::vector<unsigned int>{0, 6, 12}));
+}
+
 TEST(TemporalEvidence, RearCropIsBoundedInAllThreeAxes)
 {
   CropBox box;

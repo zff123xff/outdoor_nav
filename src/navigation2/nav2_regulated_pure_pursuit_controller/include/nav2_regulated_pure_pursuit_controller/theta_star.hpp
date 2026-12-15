@@ -19,6 +19,7 @@
 #include <cfloat>
 #include <limits>
 #include <chrono>
+#include <functional>
 #include <vector>
 #include <queue>
 #include <algorithm>
@@ -129,6 +130,10 @@ public:
   int nodes_opened = 0;
   bool valid_start_goal_{false};
   coordsW start_world_{};
+  // Set only for the bounded, footprint-aware retry; never modify the costmap.
+  std::function<bool(double, double, double)> pose_safety_;
+  std::chrono::steady_clock::time_point search_deadline_{
+    std::chrono::steady_clock::time_point::max()};
 
 protected:
   /// for the coordinates (x,y), it stores at node_position_[size_x_ * y + x],
@@ -169,6 +174,9 @@ protected:
    * @param data of the current node
    */
   void resetParent(tree_node * curr_data);
+  bool edgeSafe(int ax, int ay, int bx, int by) const;
+  bool budgetExpired() const
+  {return std::chrono::steady_clock::now() >= search_deadline_;}
 
   /**
    * @brief this function expands the current node

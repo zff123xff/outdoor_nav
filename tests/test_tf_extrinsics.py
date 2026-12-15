@@ -46,7 +46,7 @@ def test_fast_lio_gets_inverse_of_livox_to_imu_se3(tmp_path):
 def test_existing_livox_imu_installation_translation_is_retained():
     path = ROOT / 'src/robot_launch/config/go2w_nav2.yaml'
     mounts = tf_extrinsics.read_mounts(str(path), 'robot_1')
-    assert mounts['lidar_xyz'] == pytest.approx([0.18, 0.0, 0.70])
+    assert mounts['lidar_xyz'] == pytest.approx([0.18, 0.0, 0.60])
     assert mounts['lidar_rpy'] == pytest.approx([0.0, 0.4188790, 0.0])
     assert mounts['fastlio_extrinsic_T'] == pytest.approx([-0.011, -0.02329, 0.04412])
 
