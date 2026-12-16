@@ -36,7 +36,7 @@ camera_mount:
 controller_server:
   ros__parameters:
     odom_topic: odom  # RELATIVE: resolves to /{robot_namespace}/odom (RELIABLE, bridged from /mavros/odom by mavros_odom_relay)
-    controller_frequency: 20.0
+    controller_frequency: 10.0
     min_x_velocity_threshold: 0.05
     min_y_velocity_threshold: 0.05
     min_theta_velocity_threshold: 0.001
