@@ -127,6 +127,8 @@ public:
    * @brief Reset this costmap
    */
   virtual void reset();
+  bool currentObstacleSnapshotEnabled() const noexcept override
+  {return temporal_evidence_enabled_;}
   bool copyCurrentObstacleSnapshot(CurrentObstacleSnapshot &out) override;
   void matchSize() override;
   void updateOrigin(double new_origin_x, double new_origin_y) override;

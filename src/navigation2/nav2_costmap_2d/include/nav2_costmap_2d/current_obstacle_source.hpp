@@ -18,6 +18,7 @@ class CurrentObstacleSource
 {
 public:
   virtual ~CurrentObstacleSource() = default;
+  virtual bool currentObstacleSnapshotEnabled() const noexcept = 0;
   virtual bool copyCurrentObstacleSnapshot(CurrentObstacleSnapshot &out) = 0;
 };
 }  // namespace nav2_costmap_2d

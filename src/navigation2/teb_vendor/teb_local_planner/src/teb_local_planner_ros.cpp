@@ -801,7 +801,7 @@ void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
           cfg_->trajectory.max_global_plan_lookahead_dist + 2.) return;
       centers.emplace_back(x,y);
     };
-    if (source) {
+    if (source && source->currentObstacleSnapshotEnabled()) {
       nav2_costmap_2d::CurrentObstacleSnapshot snapshot;
       if (!source->copyCurrentObstacleSnapshot(snapshot)) {
         throw nav2_core::PlannerException("TEB current obstacle snapshot unavailable");
