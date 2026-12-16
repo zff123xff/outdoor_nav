@@ -38,6 +38,7 @@
 
 #include "teb_local_planner/teb_local_planner_ros.h"
 #include "teb_local_planner/grid_cell_obstacle.h"
+#include "nav2_costmap_2d/current_obstacle_source.hpp"
 #include "teb_local_planner/path_progress.h"
 
 //#include <tf_conversions/tf_eigen.h>
@@ -777,40 +778,66 @@ void TebLocalPlannerROS::checkCommandSweep(
 }
 
 void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
-{  
-  // Add costmap obstacles if desired
-  // The only obstacle source is the live lethal grid.
+{
   const auto start = std::chrono::steady_clock::now();
-  double lock_ms = 0.;
+  double lock_ms = 0., half = 0.;
+  std::vector<std::pair<double,double>> centers;
+  std::size_t hit_cells=0;
+  int64_t stamp_ns=0;
+  bool current_only=false;
   {
-    std::lock_guard<std::recursive_mutex> lock(*costmap_->getMutex());
+    std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
     lock_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-
-
-    // Row-major complete lethal-cell scan (including the last row/column).
-    for (unsigned int j=0; j<costmap_->getSizeInCellsY(); ++j)
-    {
-      for (unsigned int i=0; i<costmap_->getSizeInCellsX(); ++i)
-      {
-        if (costmap_->getCost(i,j) == nav2_costmap_2d::LETHAL_OBSTACLE)
-        {
-          Eigen::Vector2d obs;
-          costmap_->mapToWorld(i,j,obs.coeffRef(0), obs.coeffRef(1));
-            
-          // Keep obstacles close to the finite local guide, including near rear obstacles.
-          Eigen::Vector2d obs_dir = obs-robot_pose_.position();
-          if (cfg_->trajectory.max_global_plan_lookahead_dist > 0. &&
-              obs_dir.norm() > cfg_->trajectory.max_global_plan_lookahead_dist + 2.)
-            continue;
-            
-          obstacles_.push_back(ObstaclePtr(new GridCellObstacle(obs, 0.5 * costmap_->getResolution())));
+    half = 0.5 * costmap_->getResolution();
+    auto * layered = costmap_ros_->getLayeredCostmap();
+    auto & plugins = *layered->getPlugins();
+    // Production rolling map has exactly one temporal obstacle layer.
+    // Other maps with mixed/legacy layers keep their existing behavior.
+    auto * source = plugins.size()==1 && layered->getFilters()->empty() ?
+      dynamic_cast<nav2_costmap_2d::CurrentObstacleSource *>(plugins.front().get()) : nullptr;
+    const auto add = [&](double x, double y) {
+      if (cfg_->trajectory.max_global_plan_lookahead_dist > 0. &&
+          std::hypot(x-robot_pose_.x(), y-robot_pose_.y()) >
+          cfg_->trajectory.max_global_plan_lookahead_dist + 2.) return;
+      centers.emplace_back(x,y);
+    };
+    if (source) {
+      nav2_costmap_2d::CurrentObstacleSnapshot snapshot;
+      if (!source->copyCurrentObstacleSnapshot(snapshot)) {
+        throw nav2_core::PlannerException("TEB current obstacle snapshot unavailable");
+      }
+      current_only = true;
+      stamp_ns = snapshot.stamp_ns;
+      hit_cells = snapshot.cells.size();
+      centers.reserve(hit_cells);
+      for (const auto &cell : snapshot.cells) {
+        unsigned int mx,my;
+        if (!costmap_->worldToMap(cell.x,cell.y,mx,my) ||
+            costmap_->getCost(mx,my)!=nav2_costmap_2d::LETHAL_OBSTACLE) continue;
+        double x,y;
+        costmap_->mapToWorld(mx,my,x,y);
+        add(x,y);
+      }
+    } else {
+      for (unsigned int j=0;j<costmap_->getSizeInCellsY();++j) {
+        for (unsigned int i=0;i<costmap_->getSizeInCellsX();++i) {
+          if (costmap_->getCost(i,j)!=nav2_costmap_2d::LETHAL_OBSTACLE) continue;
+          ++hit_cells;
+          double x,y;
+          costmap_->mapToWorld(i,j,x,y);
+          add(x,y);
         }
       }
     }
   }
+  // Allocate optimizer obstacles outside the master grid mutex.
+  obstacles_.reserve(centers.size());
+  for (const auto &p:centers)
+    obstacles_.push_back(ObstaclePtr(new GridCellObstacle(Eigen::Vector2d(p.first,p.second),half)));
   RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
-    "[TEB_COSTMAP_PERF] lock_ms=%.2f total_ms=%.2f obstacles=%zu", lock_ms,
-    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(), obstacles_.size());
+    "[TEB_COSTMAP_PERF] current_only=%d scan_stamp_ns=%lld hit_cells=%zu obstacles=%zu lock_ms=%.2f total_ms=%.2f",
+    current_only, static_cast<long long>(stamp_ns), hit_cells, obstacles_.size(), lock_ms,
+    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 
 void TebLocalPlannerROS::updateViaPointsContainer(const std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan, double min_separation)

@@ -58,6 +58,7 @@
 #include "nav2_costmap_2d/observation_buffer.hpp"
 #include "nav2_costmap_2d/footprint.hpp"
 #include "nav2_costmap_2d/temporal_evidence.hpp"
+#include "nav2_costmap_2d/current_obstacle_source.hpp"
 
 namespace nav2_costmap_2d
 {
@@ -66,7 +67,7 @@ namespace nav2_costmap_2d
  * @class ObstacleLayer
  * @brief Takes in laser and pointcloud data to populate into 2D costmap
  */
-class ObstacleLayer : public CostmapLayer
+class ObstacleLayer : public CostmapLayer, public CurrentObstacleSource
 {
 public:
   /**
@@ -126,6 +127,7 @@ public:
    * @brief Reset this costmap
    */
   virtual void reset();
+  bool copyCurrentObstacleSnapshot(CurrentObstacleSnapshot &out) override;
   void matchSize() override;
   void updateOrigin(double new_origin_x, double new_origin_y) override;
   void clearArea(int start_x, int start_y, int end_x, int end_y, bool invert) override;
@@ -279,6 +281,7 @@ protected:
   std::string self_crop_frame_;
   temporal_evidence::CropBox self_crop_box_;
   temporal_evidence::Cells evidence_cells_;
+  CurrentObstacleSnapshot current_obstacle_snapshot_;
   void updateTemporalEvidence(double * min_x, double * min_y, double * max_x, double * max_y);
   bool have_marking_bounds_{false};
   double marking_min_x_{0.0}, marking_min_y_{0.0};

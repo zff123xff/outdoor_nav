@@ -630,12 +630,29 @@ ObstacleLayer::pointCloud2Callback(
   buffer->unlock();
 }
 
+bool ObstacleLayer::copyCurrentObstacleSnapshot(CurrentObstacleSnapshot &out)
+{
+  // Caller may hold the master grid mutex: same master -> layer order
+  // used by LayeredCostmap::updateMap. No estimator or buffer locks here.
+  std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
+  if (!temporal_evidence_enabled_ || !enabled_ || !evidence_ready_ ||
+    pending_evidence_current_ || !isCurrent() ||
+    current_obstacle_snapshot_.stamp_ns != last_evidence_stamp_ ||
+    current_obstacle_snapshot_.stamp_ns <= 0)
+  {
+    return false;
+  }
+  out = current_obstacle_snapshot_;
+  return true;
+}
+
 void ObstacleLayer::matchSize()
 {
   std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
   CostmapLayer::matchSize();
   if (temporal_evidence_enabled_) {
     evidence_cells_.clear();
+    current_obstacle_snapshot_ = CurrentObstacleSnapshot{};
     evidence_ready_ = false;
     pending_evidence_current_ = false;
     current_ = false;
@@ -666,6 +683,7 @@ void ObstacleLayer::clearArea(int start_x, int start_y, int end_x, int end_y, bo
     const bool inside = x > start_x && x < end_x && y > start_y && y < end_y;
     if (inside != invert) {it = evidence_cells_.erase(it);} else {++it;}
   }
+  current_obstacle_snapshot_ = CurrentObstacleSnapshot{};
   evidence_ready_ = false;
   pending_evidence_current_ = false;
   current_ = false;
@@ -901,6 +919,24 @@ void ObstacleLayer::updateTemporalEvidence(
       ++it;
     }
   }
+  // Export only cells hit by THIS acquisition, never iterate retained
+  // history to populate the optimizer. Keep confirmed lethal evidence and
+  // existing clearing semantics in the master grid unchanged.
+  CurrentObstacleSnapshot snapshot;
+  snapshot.stamp_ns = key;
+  snapshot.cells.reserve(hits.size());
+  std::vector<unsigned int> current_indices;
+  current_indices.reserve(hits.size());
+  for (const auto &entry : hits) {
+    if (costmap_[entry.first] == LETHAL_OBSTACLE) current_indices.push_back(entry.first);
+  }
+  std::sort(current_indices.begin(), current_indices.end());
+  for (auto idx : current_indices) {
+    double wx, wy;
+    mapToWorld(idx % size_x_, idx / size_x_, wx, wy);
+    snapshot.cells.push_back({wx, wy});
+  }
+  current_obstacle_snapshot_ = std::move(snapshot);
   last_evidence_stamp_ = key;
   evidence_ready_ = true;
   pending_evidence_current_ = true;
@@ -1306,6 +1342,7 @@ ObstacleLayer::reset()
   std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
   if (temporal_evidence_enabled_) {
     evidence_cells_.clear();
+    current_obstacle_snapshot_ = CurrentObstacleSnapshot{};
     evidence_ready_ = false;
     pending_evidence_current_ = false;
     observation_freshness_.invalidate();
