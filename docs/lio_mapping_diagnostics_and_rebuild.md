@@ -12,8 +12,8 @@
 
 ### `build_static_map`
 
-- 后端按云消息时间配对 Odometry 与 `cloud_registered_body`，并将云转成 IMU 帧后做 `voxel_size` 下采样，再存入关键帧。[backend_node.cpp](../src/external_pkg/slam/LIO/lio_backend/src/backend_node.cpp)
-- FAST-LIO 对点去畸变后，把整帧点表达在扫描结束时刻的 `imu_link`，消息时间也是 `lidar_end_time`；发布的 `PointXYZI` 没有逐点 firing time。[laserMapping.cpp](../src/external_pkg/slam/LIO/FAST_LIO/src/laserMapping.cpp)
+- 后端按云消息时间配对 Odometry 与 `cloud_registered_body`，并将云转成 IMU 帧后做 `voxel_size` 下采样，再存入关键帧。[backend_node.cpp](../src/slam/lio_backend/src/backend_node.cpp)
+- FAST-LIO 对点去畸变后，把整帧点表达在扫描结束时刻的 `imu_link`，消息时间也是 `lidar_end_time`；发布的 `PointXYZI` 没有逐点 firing time。[laserMapping.cpp](../src/slam/FAST_LIO/src/laserMapping.cpp)
 - `build_static_map` 对每个关键帧只计算一个雷达原点：优化位姿乘以现有静态 TF `imu_link <- livox_frame` 的平移。所有点都从这个扫描结束时刻原点射向端点。
 - 端点是后端 `VoxelGrid` 生成的体素质心，不保证是原始激光回波。质心与某个原始点的最大几何差可接近 `sqrt(3) * leaf_size`；默认 leaf 为 0.3m 时约 0.52m，而清除射线的终点余量为 1.5 个体素、约 0.45m。因此边界场景中质心偏移可能改变射线经过的候选体素或让射线越过真实回波附近的保护区。
 

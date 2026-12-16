@@ -74,7 +74,7 @@ void RangeSensorLayer::onInitialize()
   }
 
   declareParameter("enabled", rclcpp::ParameterValue(true));
-  node->get_parameter(name_ + "." + "enabled", enabled_);
+  enabled_ = node->get_parameter(name_ + "." + "enabled").as_bool();
   declareParameter("phi", rclcpp::ParameterValue(1.2));
   node->get_parameter(name_ + "." + "phi", phi_v_);
   declareParameter("inflate_cone", rclcpp::ParameterValue(1.0));

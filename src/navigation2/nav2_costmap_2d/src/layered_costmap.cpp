@@ -258,18 +258,19 @@ void LayeredCostmap::updateMap(double robot_x, double robot_y, double robot_yaw)
 
 bool LayeredCostmap::isCurrent()
 {
-  current_ = true;
+  // Per-call aggregation avoids concurrent writes by controller/planner readers.
+  bool current = true;
   for (vector<std::shared_ptr<Layer>>::iterator plugin = plugins_.begin();
     plugin != plugins_.end(); ++plugin)
   {
-    current_ = current_ && ((*plugin)->isCurrent() || !(*plugin)->isEnabled());
+    current = current && ((*plugin)->isCurrent() || !(*plugin)->isEnabled());
   }
   for (vector<std::shared_ptr<Layer>>::iterator filter = filters_.begin();
     filter != filters_.end(); ++filter)
   {
-    current_ = current_ && ((*filter)->isCurrent() || !(*filter)->isEnabled());
+    current = current && ((*filter)->isCurrent() || !(*filter)->isEnabled());
   }
-  return current_;
+  return current;
 }
 
 void LayeredCostmap::setFootprint(const std::vector<geometry_msgs::msg::Point> & footprint_spec)

@@ -250,3 +250,23 @@ TEST(collision_footprint, make_footprint_from_string_not_pairs) {
     "[[1, 2.2], [.3, -4e4], [-.3, -4e4], [-1, 2.2, 5.6]]", footprint);
   EXPECT_EQ(result, false);
 }
+
+TEST(collision_footprint, interior_obstacle_and_unknown_priority)
+{
+  auto map = std::make_shared<nav2_costmap_2d::Costmap2D>(100, 100, 0.1, 0., 0., 0);
+  nav2_costmap_2d::Footprint footprint(4);
+  footprint[0].x = -0.6; footprint[0].y = -0.6;
+  footprint[1].x = 0.6; footprint[1].y = -0.6;
+  footprint[2].x = 0.6; footprint[2].y = 0.6;
+  footprint[3].x = -0.6; footprint[3].y = 0.6;
+  nav2_costmap_2d::FootprintCollisionChecker<std::shared_ptr<nav2_costmap_2d::Costmap2D>>
+  checker(map);
+  map->setCost(48, 48, 255);
+  EXPECT_EQ(checker.footprintCostAtPose(5.05, 5.05, 0.0, footprint), 255.);
+  map->setCost(52, 52, 254);  // Neither boundary nor center.
+  EXPECT_EQ(checker.footprintCostAtPose(5.05, 5.05, 0.0, footprint), 254.);
+  EXPECT_EQ(checker.footprintCostAtPose(5.05, 5.05, 0.5, footprint), 254.);
+  map->setCost(52, 52, 0);
+  map->setCost(48, 48, 0);
+  EXPECT_EQ(checker.footprintCostAtPose(5.05, 5.05, 0.0, footprint), 0.);
+}

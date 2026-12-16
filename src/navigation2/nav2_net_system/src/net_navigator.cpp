@@ -74,6 +74,7 @@ NetNavigator::NetNavigator(const rclcpp::NodeOptions & options)
   declare_parameter("follow_slice_horizon_m", 30.0);
   declare_parameter("executing_freq_hz", 1.0);
   declare_parameter("planning_timeout_s", 10.0);
+  declare_parameter("max_replan_attempts", 2);
 }
 
 nav2_util::CallbackReturn
@@ -91,6 +92,13 @@ NetNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
   get_parameter("follow_slice_horizon_m", follow_slice_horizon_m_);
   get_parameter("executing_freq_hz", executing_freq_hz_);
   get_parameter("planning_timeout_s", planning_timeout_s_);
+  get_parameter("max_replan_attempts", max_replan_attempts_);
+  if (max_replan_attempts_ < 0 || !std::isfinite(follow_slice_horizon_m_) ||
+    follow_slice_horizon_m_ <= 0.0 || !std::isfinite(executing_freq_hz_) || executing_freq_hz_ <= 0.0)
+  {
+    RCLCPP_ERROR(get_logger(), "Invalid route execution parameters");
+    return nav2_util::CallbackReturn::FAILURE;
+  }
   declare_parameter<bool>("require_localization_ready", false);
   get_parameter("require_localization_ready", require_localization_ready_);
   localization_ready_ = !require_localization_ready_;
@@ -167,7 +175,9 @@ NetNavigator::on_deactivate(const rclcpp_lifecycle::State & /*state*/)
     timer_->cancel();
   }
 
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   cancelAllActive();
+  setState(NavigatorState::IDLE);
   destroyBond();
   publishLog("info", "Deactivated");
   return nav2_util::CallbackReturn::SUCCESS;
@@ -190,9 +200,7 @@ NetNavigator::on_cleanup(const rclcpp_lifecycle::State & /*state*/)
   active_follow_handle_.reset();
   active_compute_handle_.reset();
   active_nav_to_pose_handle_.reset();
-  mission_route_.poses.clear();
-  remaining_path_.poses.clear();
-  goal_snapshot_ = geometry_msgs::msg::PoseStamped();
+  clearRoute();
   last_follow_send_time_ = std::chrono::steady_clock::time_point{};
 
   setState(NavigatorState::IDLE);
@@ -229,6 +237,10 @@ NetNavigator::navToPoseGoalCallback(
   const rclcpp_action::GoalUUID & /*uuid*/,
   std::shared_ptr<const NavigateToPose::Goal> goal)
 {
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+  if (get_current_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
+    return rclcpp_action::GoalResponse::REJECT;
+  }
   const auto & p = goal->pose.pose.position;
   publishLog("info", fmt::format("NavigateToPose goal (x={:.2f} y={:.2f})", p.x, p.y));
   if (require_localization_ready_ && !localization_ready_) {
@@ -241,13 +253,12 @@ NetNavigator::navToPoseGoalCallback(
 rclcpp_action::CancelResponse
 NetNavigator::navToPoseCancelCallback(std::shared_ptr<GoalHandleNavigateToPose> goal_handle)
 {
-  publishLog("info", "NavigateToPose canceled");
-  (void)goal_handle;
-
   std::lock_guard<std::recursive_mutex> lock(state_mutex_);
-  cancelAllActive();
-  setState(NavigatorState::IDLE);
-
+  if (goal_handle != active_nav_to_pose_handle_) {
+    return rclcpp_action::CancelResponse::REJECT;
+  }
+  // rclcpp_action enters CANCELING only after this callback returns ACCEPT.
+  // The next state-machine tick cancels the child actions and completes it.
   return rclcpp_action::CancelResponse::ACCEPT;
 }
 
@@ -317,7 +328,7 @@ void NetNavigator::answerNavigateToPoseResult(
   if (code == rclcpp_action::ResultCode::SUCCEEDED) {
     goal_handle->succeed(result_msg);
   } else if (code == rclcpp_action::ResultCode::CANCELED) {
-    if (goal_handle->is_executing()) {
+    if (goal_handle->is_canceling()) {
       try {
         goal_handle->canceled(result_msg);
       } catch (const rclcpp::exceptions::RCLError &) {
@@ -346,6 +357,7 @@ void NetNavigator::onCancelNavigation(std_msgs::msg::Empty::SharedPtr /*msg*/)
 
 void NetNavigator::onLocalizationStatus(std_msgs::msg::String::ConstSharedPtr message)
 {
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   if (message->data == "localization_committed" || message->data == "localized") {
     localization_ready_ = true;
     publishLog("info", "NAVIGATION_READY localization committed");
@@ -357,7 +369,6 @@ void NetNavigator::onLocalizationStatus(std_msgs::msg::String::ConstSharedPtr me
       message->data != "waiting_map") {
     return;
   }
-  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   localization_ready_ = false;
   cancelAllActive();
   setState(NavigatorState::IDLE);
@@ -408,6 +419,12 @@ void NetNavigator::onPlanTick()
     return;
   }
 
+  std::lock_guard<std::recursive_mutex> state_lock(state_mutex_);
+  if (active_nav_to_pose_handle_ && active_nav_to_pose_handle_->is_canceling()) {
+    cancelAllActive();
+    setState(NavigatorState::IDLE);
+    return;
+  }
   switch (state_) {
     case NavigatorState::IDLE:
       handleIdle();
@@ -443,6 +460,7 @@ void NetNavigator::handleIdle()
 
 void NetNavigator::handlePlanning(const geometry_msgs::msg::PoseStamped & goal)
 {
+  if (std::chrono::steady_clock::now() < next_replan_time_) {return;}
   // 检查是否有未完成的规划请求
   if (compute_request_sent_) {
     // 检查超时
@@ -450,8 +468,11 @@ void NetNavigator::handlePlanning(const geometry_msgs::msg::PoseStamped & goal)
     if (std::chrono::duration<double>(elapsed).count() > planning_timeout_s_) {
       publishLog("warn", fmt::format("planning_timeout ({:.1f}s > {:.1f}s)",
         std::chrono::duration<double>(elapsed).count(), planning_timeout_s_));
+      ++generation_;
+      if (active_compute_handle_) {compute_client_->async_cancel_goal(active_compute_handle_);}
+      active_compute_handle_.reset();
       compute_request_sent_ = false;
-      setState(NavigatorState::IDLE);
+      finishNavigation(rclcpp_action::ResultCode::ABORTED);
     }
     return;
   }
@@ -466,8 +487,7 @@ void NetNavigator::handlePlanning(const geometry_msgs::msg::PoseStamped & goal)
     return;
   }
 
-  // 保存目标快照，用于后续判断目标是否在规划期间发生变化
-  goal_snapshot_ = goal;
+  const auto generation = generation_;
 
   // 发送规划请求
   ComputePathToPose::Goal cp_goal;
@@ -478,58 +498,54 @@ void NetNavigator::handlePlanning(const geometry_msgs::msg::PoseStamped & goal)
 
   rclcpp_action::Client<ComputePathToPose>::SendGoalOptions opts;
   opts.goal_response_callback =
-    [this](GoalHandleComputePath::SharedPtr handle) {
+    [this, generation](GoalHandleComputePath::SharedPtr handle) {
       std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+      if (generation != generation_ || state_ != NavigatorState::PLANNING) {
+        if (handle && compute_client_) {compute_client_->async_cancel_goal(handle);}
+        return;
+      }
       if (!handle) {
         publishLog("warn", "ComputePathToPose rejected");
         compute_request_sent_ = false;
-        setState(NavigatorState::IDLE);
+        finishNavigation(rclcpp_action::ResultCode::ABORTED);
         return;
       }
       active_compute_handle_ = handle;
     };
 
   opts.result_callback =
-    [this](const GoalHandleComputePath::WrappedResult & wrapped) {
+    [this, generation](const GoalHandleComputePath::WrappedResult & wrapped) {
       std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+      if (generation != generation_ || state_ != NavigatorState::PLANNING) {return;}
       active_compute_handle_.reset();
       compute_request_sent_ = false;
-
-      // 检查 goal 是否在规划期间发生变化（与进入 PLANNING 时的快照比较）
-      if (!sameGoalXY(goal_snapshot_, latest_goal_, goal_match_tolerance_)) {
-        publishLog("debug", "Goal changed during planning, discard");
-        return;
-      }
-
       if (wrapped.code != rclcpp_action::ResultCode::SUCCEEDED || !wrapped.result) {
         publishLog("warn", fmt::format("ComputePathToPose failed ({})", actionResultCodeStr(wrapped.code)));
-        setState(NavigatorState::IDLE);
-        if (active_nav_to_pose_handle_) {
-          NavigateToPose::Result result;
-          answerNavigateToPoseResult(active_nav_to_pose_handle_,
-            wrapped.code, result);
-          active_nav_to_pose_handle_.reset();
-        }
+        finishNavigation(rclcpp_action::ResultCode::ABORTED);
         return;
       }
-
       const auto & path = wrapped.result->path;
-      if (path.poses.empty()) {
-        publishLog("warn", "ComputePathToPose returned empty path");
-        setState(NavigatorState::IDLE);
-        if (active_nav_to_pose_handle_) {
-          NavigateToPose::Result result;
-          answerNavigateToPoseResult(active_nav_to_pose_handle_,
-            rclcpp_action::ResultCode::ABORTED, result);
-          active_nav_to_pose_handle_.reset();
-        }
+      if (path.poses.empty() || path.header.frame_id != global_frame_ ||
+        std::any_of(path.poses.begin(), path.poses.end(), [&path](const auto & pose) {
+          return (!pose.header.frame_id.empty() && pose.header.frame_id != path.header.frame_id) ||
+            !std::isfinite(pose.pose.position.x) || !std::isfinite(pose.pose.position.y);
+        }))
+      {
+        publishLog("warn", "ComputePathToPose returned invalid path");
+        finishNavigation(rclcpp_action::ResultCode::ABORTED);
         return;
       }
 
-      // 只保存路径、切换状态。下一帧 handleExecuting 会负责切片和发送 FollowPath
       mission_route_ = path;
-      remaining_path_ = path;  // 初始化剩余路径
-      nav_to_pose_start_time_ = std::chrono::steady_clock::now();
+      std::vector<RoutePoint> points;
+      points.reserve(path.poses.size());
+      for (const auto & pose : path.poses) {
+        points.push_back({pose.pose.position.x, pose.pose.position.y});
+      }
+      route_progress_.reset(std::move(points));
+      // Publish exactly the planner's returned geometry, not a robot-to-route chord.
+      global_path_pub_->publish(mission_route_);
+      last_follow_send_time_ = {};
       setState(NavigatorState::EXECUTING);
     };
 
@@ -561,71 +577,38 @@ void NetNavigator::handleExecuting()
 
   float distance_remaining = 0.0f;
   if (exec_status_ == nav2_common::ExecStatus::OK) {
-    double projection_dist = 0.0;
-    double robot_arc = 0.0;
-    size_t seg_idx = 0;
-    projectRobotOnPath(remaining_path_, robot.pose.position.x,
-                       robot.pose.position.y, projection_dist, robot_arc, seg_idx);
-
-    nav_msgs::msg::Path tmp_path;
-    tmp_path.poses.clear();
-    tmp_path.header = remaining_path_.header;
-    for (size_t i = seg_idx + 1; i < remaining_path_.poses.size(); ++i) {
-      tmp_path.poses.push_back(remaining_path_.poses[i]);
+    if (mission_route_.poses.empty()) {
+      finishNavigation(rclcpp_action::ResultCode::ABORTED);
+      return;
     }
-    remaining_path_ = tmp_path;
-
-    nav_msgs::msg::Path remaining_path_r = remaining_path_;
-    remaining_path_r.poses.insert(remaining_path_r.poses.begin(), robot);
-    if (global_path_pub_) {
-      nav_msgs::msg::Path viz = remaining_path_r;
-      viz.header.stamp = now();
-      global_path_pub_->publish(viz);
-    }
-
-    double total_remaining = 0;
-    for (size_t i = 0; i + 1 < remaining_path_r.poses.size(); ++i) {
-      const auto & a = remaining_path_r.poses[i].pose.position;
-      const auto & b = remaining_path_r.poses[i + 1].pose.position;
-      total_remaining += std::hypot(b.x - a.x, b.y - a.y);
-    }
-    distance_remaining = static_cast<float>(total_remaining);
+    route_progress_.observe(robot.pose.position.x, robot.pose.position.y);
+    // Estimated projection is feedback only. Only a successful slice may
+    // advance the next slice start, including after a localization correction.
+    const double start_arc = route_progress_.confirmed();
+    const double total = route_progress_.total();
+    const auto & goal = mission_route_.poses.back().pose.position;
+    const double goal_distance = std::hypot(robot.pose.position.x - goal.x, robot.pose.position.y - goal.y);
+    distance_remaining = static_cast<float>(std::max(total - route_progress_.progress(), goal_distance));
 
     if (active_nav_to_pose_handle_) {
       publishNavigateToPoseFeedback(active_nav_to_pose_handle_, distance_remaining);
     }
 
-    if (distance_remaining < goal_xy_tolerance_) {
-      if (!active_follow_handle_) {
-        const auto & last = remaining_path_.poses.empty()
-          ? robot.pose.position : remaining_path_.poses.back().pose.position;
-        publishLog("info", fmt::format("Goal reached (x={:.2f} y={:.2f} dist={:.3f} m)",
-          last.x, last.y, distance_remaining));
-        if (active_nav_to_pose_handle_) {
-          NavigateToPose::Result result;
-          answerNavigateToPoseResult(active_nav_to_pose_handle_,
-            rclcpp_action::ResultCode::SUCCEEDED, result);
-          active_nav_to_pose_handle_.reset();
+    // Keep a slice active until the controller returns a result. Repeated timer
+    // preemption resets the controller's path progress and hysteresis.
+    if (!active_follow_handle_ && !follow_pending_) {
+      if (!follow_client_->action_server_is_ready()) {
+        publishLog("warn", "FollowPath not ready, skipping slice");
+        exec_status_ = nav2_common::ExecStatus::NET_FOLLOW_NOT_READY;
+      } else {
+        const double end_arc = std::min(total, start_arc + follow_slice_horizon_m_);
+        auto sliced = sliceRouteAhead(start_arc, end_arc);
+        if (sliced.poses.empty()) {
+          requestReplan("empty route slice");
+          return;
         }
-        setState(NavigatorState::IDLE);
-      }
-    }
-    else if (!follow_client_->action_server_is_ready()) {
-      publishLog("warn", "FollowPath not ready, skipping slice");
-      exec_status_ = nav2_common::ExecStatus::NET_FOLLOW_NOT_READY;
-    }
-    else {
-      auto sliced = sliceRouteAhead(
-        remaining_path_, robot.pose.position.x, robot.pose.position.y, follow_slice_horizon_m_);
-
-      if (sliced.poses.size() < 2) {
-        publishLog("warn", "Route slice too short, replan");
-        setState(NavigatorState::PLANNING);
-        exec_status_ = nav2_common::ExecStatus::NET_SLICE_TOO_SHORT;
-      }
-      else {
         sliced.header.stamp = now();
-        sendFollowPath(sliced);
+        sendFollowPath(sliced, end_arc, end_arc >= total - 1e-9);
       }
     }
   }
@@ -640,11 +623,11 @@ void NetNavigator::handleExecuting()
       tf2::Matrix3x3(tf2::Quaternion(ro.x, ro.y, ro.z, ro.w)).getRPY(rr, rpi, ryaw);
     }
     double tx = 0, ty = 0, tz = 0, tr = 0, tpi = 0, tyaw = 0;
-    if (!remaining_path_.poses.empty()) {
-      tx = remaining_path_.poses.back().pose.position.x;
-      ty = remaining_path_.poses.back().pose.position.y;
-      tz = remaining_path_.poses.back().pose.position.z;
-      const auto & go = remaining_path_.poses.back().pose.orientation;
+    if (!mission_route_.poses.empty()) {
+      tx = mission_route_.poses.back().pose.position.x;
+      ty = mission_route_.poses.back().pose.position.y;
+      tz = mission_route_.poses.back().pose.position.z;
+      const auto & go = mission_route_.poses.back().pose.orientation;
       tf2::Matrix3x3(tf2::Quaternion(go.x, go.y, go.z, go.w)).getRPY(tr, tpi, tyaw);
     }
     auto m = std_msgs::msg::String();
@@ -698,6 +681,12 @@ bool NetNavigator::transformGoalToGlobalFrame(
 
 void NetNavigator::cancelAllActive()
 {
+  ++generation_;
+  compute_request_sent_ = false;
+  follow_pending_ = false;
+  replan_attempts_ = 0;
+  next_replan_time_ = {};
+  clearRoute();
   if (active_compute_handle_ && compute_client_) {
     compute_client_->async_cancel_goal(active_compute_handle_);
     active_compute_handle_.reset();
@@ -710,47 +699,99 @@ void NetNavigator::cancelAllActive()
 
   if (active_nav_to_pose_handle_) {
     auto result_msg = std::make_shared<NavigateToPose::Result>();
-    try {
+    if (active_nav_to_pose_handle_->is_canceling()) {
       active_nav_to_pose_handle_->canceled(result_msg);
-    } catch (const rclcpp::exceptions::RCLError &) {
-      // Goal not in cancelable state, let framework handle it
+    } else if (active_nav_to_pose_handle_->is_active()) {
+      active_nav_to_pose_handle_->abort(result_msg);
     }
     active_nav_to_pose_handle_.reset();
   }
 }
 
-void NetNavigator::sendFollowPath(const nav_msgs::msg::Path & path)
+void NetNavigator::clearRoute()
+{
+  mission_route_ = nav_msgs::msg::Path{};
+  route_progress_.reset({});
+  if (global_path_pub_) {
+    nav_msgs::msg::Path empty;
+    empty.header.frame_id = global_frame_;
+    empty.header.stamp = now();
+    global_path_pub_->publish(empty);
+  }
+}
+
+void NetNavigator::finishNavigation(rclcpp_action::ResultCode code)
+{
+  clearRoute();
+  if (active_nav_to_pose_handle_) {
+    answerNavigateToPoseResult(active_nav_to_pose_handle_, code, NavigateToPose::Result{});
+    active_nav_to_pose_handle_.reset();
+  }
+  setState(NavigatorState::IDLE);
+}
+
+void NetNavigator::requestReplan(const std::string & reason)
+{
+  // Called only after the active FollowPath has terminated (or before sending).
+  if (replan_attempts_ >= max_replan_attempts_) {
+    publishLog("warn", "Replan budget exhausted: " + reason);
+    finishNavigation(rclcpp_action::ResultCode::ABORTED);
+    return;
+  }
+  ++replan_attempts_;
+  ++generation_;
+  clearRoute();
+  next_replan_time_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  publishLog("warn", fmt::format("Replan {}/{}: {}", replan_attempts_, max_replan_attempts_, reason));
+  setState(NavigatorState::PLANNING);
+}
+
+void NetNavigator::sendFollowPath(
+  const nav_msgs::msg::Path & path, double end_arc, bool final_slice)
 {
   FollowPath::Goal goal_msg;
   goal_msg.path = path;
   goal_msg.controller_id = controller_id_;
   goal_msg.goal_checker_id = goal_checker_id_;
+  const auto generation = generation_;
+  follow_pending_ = true;
 
   rclcpp_action::Client<FollowPath>::SendGoalOptions opts;
   opts.goal_response_callback =
-    [this](GoalHandleFollowPath::SharedPtr handle) {
-      // auto goal_id = handle->get_goal_id();
-      // RCLCPP_INFO(get_logger(), "FollowPath SENT, id=[%02x%02x%02x%02x]", 
-      //   goal_id[0], goal_id[1], goal_id[2], goal_id[3]);  
+    [this, generation](GoalHandleFollowPath::SharedPtr handle) {
       std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+      if (generation != generation_ || state_ != NavigatorState::EXECUTING) {
+        if (handle && follow_client_) {follow_client_->async_cancel_goal(handle);}
+        return;
+      }
+      follow_pending_ = false;
       if (!handle) {
-        publishLog("warn", "FollowPath goal rejected");
+        requestReplan("FollowPath rejected");
         return;
       }
       active_follow_handle_ = handle;
     };
 
   opts.result_callback =
-    [this](const GoalHandleFollowPath::WrappedResult & result) {
-      // RCLCPP_INFO(get_logger(), "Result code=%d, goal_id=[%02x%02x%02x%02x]",
-      //   static_cast<int>(result.code),
-      //   result.goal_id[0], result.goal_id[1], result.goal_id[2], result.goal_id[3]);
+    [this, generation, end_arc, final_slice](const GoalHandleFollowPath::WrappedResult & result) {
       std::lock_guard<std::recursive_mutex> lock(state_mutex_);
-      if (active_follow_handle_ && active_follow_handle_->get_goal_id() == result.goal_id) {                                                                                                                                                                                                
-        active_follow_handle_.reset();                                                                                                                                                    
-      }
-      if (state_ == NavigatorState::EXECUTING) {
-        publishLog("debug", fmt::format("FollowPath finished (code={})", static_cast<int>(result.code)));
+      if (generation != generation_ || state_ != NavigatorState::EXECUTING ||
+        !active_follow_handle_ || active_follow_handle_->get_goal_id() != result.goal_id) {return;}
+      active_follow_handle_.reset();
+      follow_pending_ = false;
+      publishLog("debug", fmt::format("FollowPath finished (code={})", actionResultCodeStr(result.code)));
+      if (result.code == rclcpp_action::ResultCode::SUCCEEDED) {
+        if (final_slice) {
+          finishNavigation(rclcpp_action::ResultCode::SUCCEEDED);
+        } else {
+          route_progress_.confirm(end_arc);
+          last_follow_send_time_ = {};
+        }
+      } else if (result.code == rclcpp_action::ResultCode::ABORTED) {
+        requestReplan("FollowPath ABORTED");
+      } else {
+        // An external cancellation must never silently restart robot motion.
+        finishNavigation(rclcpp_action::ResultCode::ABORTED);
       }
     };
 
@@ -760,122 +801,50 @@ void NetNavigator::sendFollowPath(const nav_msgs::msg::Path & path)
     path.poses.size(), last.x, last.y));
 }
 
-bool NetNavigator::sameGoalXY(
-  const geometry_msgs::msg::PoseStamped & a,
-  const geometry_msgs::msg::PoseStamped & b,
-  const double tol)
-{
-  const double dx = a.pose.position.x - b.pose.position.x;
-  const double dy = a.pose.position.y - b.pose.position.y;
-  return (dx * dx + dy * dy) <= tol * tol;
-}
-
-nav_msgs::msg::Path NetNavigator::sliceRouteAhead(
-  const nav_msgs::msg::Path & route, double rx, double ry, double horizon_m)
+nav_msgs::msg::Path NetNavigator::sliceRouteAhead(double start_arc, double end_arc) const
 {
   nav_msgs::msg::Path out;
-  out.header = route.header;
-  if (route.poses.size() < 2 || horizon_m <= 0.0) {
-    return out;
-  }
-
-  const size_t n = route.poses.size();
-  std::vector<double> cum(n, 0.0);
-  for (size_t i = 0; i + 1 < n; ++i) {
-    const auto & a = route.poses[i].pose.position;
-    const auto & b = route.poses[i + 1].pose.position;
-    cum[i + 1] = cum[i] + std::hypot(b.x - a.x, b.y - a.y);
-  }
-  const double total = cum.back();
-  if (total < 1e-6) {
-    return out;
-  }
-
-  double distance = 0.0;
-  double best_arc = 0.0;
-  size_t seg_idx_dummy = 0;
-  projectRobotOnPath(route, rx, ry, distance, best_arc, seg_idx_dummy);
-
-  const double end_arc = std::min(total, best_arc + horizon_m);
-  if (end_arc <= best_arc + 1e-6) {
-    return out;
-  }
-
-  auto append_interp = [&out, &route, &cum](double s) {
-    size_t k = 0;
-    const size_t nv = route.poses.size();
-    while (k + 1 < nv && cum[k + 1] < s - 1e-9) { ++k; }
-    const auto & pa = route.poses[k].pose.position;
-    const auto & pb = route.poses[k + 1].pose.position;
-    const double seg_len = std::hypot(pb.x - pa.x, pb.y - pa.y);
-    const double ds = s - cum[k];
-    const double t = (seg_len > 1e-9) ? std::clamp(ds / seg_len, 0.0, 1.0) : 0.0;
-    const double yaw = (seg_len > 1e-9) ? std::atan2(pb.y - pa.y, pb.x - pa.x) : 0.0;
-    geometry_msgs::msg::PoseStamped ps;
-    ps.header = out.header;
-    ps.pose.position.x = pa.x + t * (pb.x - pa.x);
-    ps.pose.position.y = pa.y + t * (pb.y - pa.y);
-    ps.pose.position.z = route.poses.front().pose.position.z;
-    tf2::Quaternion q;
-    q.setRPY(0.0, 0.0, yaw);
-    ps.pose.orientation = tf2::toMsg(q);
-    out.poses.push_back(ps);
-  };
-
-  const double step = 0.15;
-  for (double s = best_arc; s <= end_arc + 1e-9; ) {
-    append_interp(s);
-    if (s >= end_arc - 1e-9) { break; }
-    s = std::min(s + step, end_arc);
-  }
-
-  return out;
-}
-
-void NetNavigator::projectRobotOnPath(
-  const nav_msgs::msg::Path & path, double rx, double ry,
-  double & distance_out, double & arc_out, size_t & seg_idx_out)
-{
-  if (path.poses.size() < 2) {
-    distance_out = 1000.0;
-    arc_out = 0.0;
-    seg_idx_out = 0;
-    return;
-  }
-
-  const size_t n = path.poses.size();
-  std::vector<double> cum(n, 0.0);
-  for (size_t i = 0; i + 1 < n; ++i) {
-    const auto & a = path.poses[i].pose.position;
-    const auto & b = path.poses[i + 1].pose.position;
-    cum[i + 1] = cum[i] + std::hypot(b.x - a.x, b.y - a.y);
-  }
-
-  double best_d2 = std::numeric_limits<double>::max();
-  double best_arc = 0.0;
-  size_t best_seg_idx = 0;
-  for (size_t i = 0; i + 1 < n; ++i) {
-    const auto & a = path.poses[i].pose.position;
-    const auto & b = path.poses[i + 1].pose.position;
-    const double abx = b.x - a.x;
-    const double aby = b.y - a.y;
-    const double apx = rx - a.x;
-    const double apy = ry - a.y;
-    const double ab2 = abx * abx + aby * aby;
-    double t = (ab2 > 1e-12) ? std::clamp((apx * abx + apy * aby) / ab2, 0.0, 1.0) : 0.0;
-    const double px = a.x + t * abx;
-    const double py = a.y + t * aby;
-    const double d2 = (rx - px) * (rx - px) + (ry - py) * (ry - py);
-    if (d2 < best_d2) {
-      best_d2 = d2;
-      best_arc = cum[i] + t * std::sqrt(ab2);
-      best_seg_idx = i;
+  out.header = mission_route_.header;
+  const auto & poses = mission_route_.poses;
+  const auto & cumulative = route_progress_.cumulative();
+  if (poses.empty()) {return out;}
+  const double total = route_progress_.total();
+  const auto sample = [&](double arc) {
+      if (arc >= total - 1e-9) {return poses.back();}
+      if (arc <= 0.0) {return poses.front();}
+      const auto it = std::upper_bound(cumulative.begin(), cumulative.end(), arc);
+      const size_t i = static_cast<size_t>(std::distance(cumulative.begin(), it)) - 1;
+      const auto & a = poses[i];
+      const auto & b = poses[i + 1];
+      const double t = (arc - cumulative[i]) / (cumulative[i + 1] - cumulative[i]);
+      auto point = a;
+      point.pose.position.x += t * (b.pose.position.x - a.pose.position.x);
+      point.pose.position.y += t * (b.pose.position.y - a.pose.position.y);
+      point.pose.position.z += t * (b.pose.position.z - a.pose.position.z);
+      tf2::Quaternion q;
+      q.setRPY(0.0, 0.0, std::atan2(
+        b.pose.position.y - a.pose.position.y, b.pose.position.x - a.pose.position.x));
+      point.pose.orientation = tf2::toMsg(q);
+      return point;
+    };
+  out.poses.push_back(sample(start_arc));
+  // Densify long segments at the original 0.15 m interval, but also retain
+  // each original vertex. This avoids cutting corners and supports sparse guides.
+  double previous_arc = start_arc;
+  const auto append_to = [&](double arc, const geometry_msgs::msg::PoseStamped & point) {
+      for (double s = previous_arc + 0.15; s < arc - 1e-9; s += 0.15) {
+        out.poses.push_back(sample(s));
+      }
+      out.poses.push_back(point);
+      previous_arc = arc;
+    };
+  for (size_t i = 0; i < poses.size(); ++i) {
+    if (cumulative[i] > previous_arc + 1e-9 && cumulative[i] < end_arc - 1e-9) {
+      append_to(cumulative[i], poses[i]);
     }
   }
-
-  distance_out = std::sqrt(best_d2);
-  arc_out = best_arc;
-  seg_idx_out = best_seg_idx;
+  if (end_arc > previous_arc + 1e-9) {append_to(end_arc, sample(end_arc));}
+  return out;
 }
 
 }  // namespace nav2_net_system

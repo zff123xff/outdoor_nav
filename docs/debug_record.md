@@ -13,7 +13,7 @@
 | `src/slam/slam_debug_recorder/launch/slam_debug.launch.py` | Livox + FAST-LIO 最小链路（可选 TF/RViz） |
 | `src/slam/slam_debug_recorder/rviz/pose_debug.rviz` | 调试专用 RViz 位姿视图（TF/Odometry/轨迹/点云） |
 | `tools/analyze_debug.py` | 读 `csv/` 输出分位数、超时率、漂移/门控统计 |
-| `src/external_pkg/slam/LIO/FAST_LIO/msg/LioDebugInfo.msg` | `/lio_debug_info` 字段契约（FAST-LIO 在 `publish_debug_info=true` 时发布） |
+| `src/slam/FAST_LIO/msg/LioDebugInfo.msg` | `/lio_debug_info` 字段契约（FAST-LIO 在 `publish_debug_info=true` 时发布） |
 
 ---
 
@@ -310,7 +310,7 @@ analyze: /usr/bin/python3 "/home/.../tools/analyze_debug.py" "/home/.../csv"
 
 ### 5.3 `/lio_debug_info`
 
-字段契约见 `src/external_pkg/slam/LIO/FAST_LIO/msg/LioDebugInfo.msg`。
+字段契约见 `src/slam/FAST_LIO/msg/LioDebugInfo.msg`。
 FAST-LIO 在 `publish_debug_info=true` 时按激光帧发布（默认 false，
 `slam_debug.launch.py` 默认传 true）。每帧携带本帧的门控结果、实际注入的
 `cov_used`、`P_vel`、`sport_vel_b/lio_vel_b`、`innov_norm`、`zupt_active`。

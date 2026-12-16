@@ -65,7 +65,7 @@ stop_timeout_s: 30
 # Node liveness check period.
 watchdog_interval_s: 10
 
-fast_lio_repo: src/external_pkg/slam/LIO/FAST_LIO
+fast_lio_repo: src/slam/FAST_LIO
 
 # Full raw bag. It is fine if an optional topic (e.g. lio_debug_info) does not
 # exist yet; rosbag2 simply records nothing for it.

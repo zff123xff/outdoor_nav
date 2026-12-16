@@ -22,7 +22,7 @@ public:
     if (!node) {throw std::runtime_error("boundary layer lifecycle node unavailable");}
     declareParameter("enabled", rclcpp::ParameterValue(true));
     declareParameter("robot_namespace", rclcpp::ParameterValue(std::string("")));
-    node->get_parameter(name_ + ".enabled", enabled_);
+    enabled_.store(node->get_parameter(name_ + ".enabled").as_bool());
     std::string ns;
     node->get_parameter(name_ + ".robot_namespace", ns);
     if (ns.empty()) {

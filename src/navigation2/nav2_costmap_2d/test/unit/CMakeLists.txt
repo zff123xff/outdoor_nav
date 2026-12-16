@@ -63,3 +63,12 @@ target_link_libraries(ground_height_test ${PROJECT_NAME}::nav2_costmap_2d_core)
 ament_add_gtest(obstacle_density_test obstacle_density_test.cpp)
 target_link_libraries(obstacle_density_test
   ${PROJECT_NAME}::nav2_costmap_2d_core ${PROJECT_NAME}::layers)
+
+ament_add_gtest(temporal_evidence_test temporal_evidence_test.cpp)
+target_include_directories(temporal_evidence_test PRIVATE ../../include)
+
+ament_add_gtest(lethal_grid_conversion_test lethal_grid_conversion_test.cpp)
+target_include_directories(lethal_grid_conversion_test PRIVATE ../../include)
+
+ament_add_gtest(observation_freshness_test observation_freshness_test.cpp)
+target_include_directories(observation_freshness_test PRIVATE ../../include)

@@ -3,6 +3,9 @@
 **/install/
 **/log/
 
+**/build_teb/
+**/install_teb/
+
 # IDE
 .vscode/
 .idea/

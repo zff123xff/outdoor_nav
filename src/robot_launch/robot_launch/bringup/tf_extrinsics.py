@@ -75,6 +75,13 @@ def read_mounts(path, namespace):
     imu_rpy = _vector(imu.get('rpy'), 'lidar_imu_mount.rpy', 3)
     imu_rotation = _rotation(imu_rpy)  # T_livox_imu
     fastlio_rotation, fastlio_translation = _inverse(imu_rotation, imu_xyz)
+    lidar_rotation = _rotation(lidar_rpy)
+    base_imu_rotation = [
+        [sum(lidar_rotation[i][k] * imu_rotation[k][j] for k in range(3))
+         for j in range(3)] for i in range(3)]
+    base_imu_translation = [
+        lidar_xyz[i] + sum(lidar_rotation[i][k] * imu_xyz[k] for k in range(3))
+        for i in range(3)]
     return {
         'lidar_xyz': lidar_xyz,
         'lidar_rpy': lidar_rpy,
@@ -82,4 +89,6 @@ def read_mounts(path, namespace):
         'imu_rpy': imu_rpy,
         'fastlio_extrinsic_T': fastlio_translation,
         'fastlio_extrinsic_R': [v for row in fastlio_rotation for v in row],
+        'base_imu_T': base_imu_translation,
+        'base_imu_R': [v for row in base_imu_rotation for v in row],
     }

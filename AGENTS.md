@@ -64,6 +64,8 @@
 ### odom
 
 - 连续局部里程计坐标系。
+- FAST-LIO 冷启动原点为初始 base_link 原点，Z 与重力相反，X 为初始本体前向水平投影。估计对象仍为 IMU，完整安装外参由唯一配置复合得到。
+- 仅在首个有效状态和局部地图建立前初始化基准；恢复、重定位、回环不得重置 odom。注册点云与里程计共享同一 odom。
 - 不因回环、重定位或全局匹配修正发生跳变。
 - 用于局部地图、局部代价地图和连续运动估计。
 
@@ -261,7 +263,7 @@ GPS 模式没有 FAST-LIO 时，必须明确原始障碍物点云的去畸变能
 禁止：
 
 - 因为全局地图需要去除动态物体，就过滤掉实时避障中的真实障碍物。
-- 将未观测区域直接判定为自由空间。
+- 将未观测区域直接判定为已有障碍的清除证据。导航策略可允许未知区域通行，但不得据此清空历史占据。
 - 因为旧地图中的障碍物没有被重新观测到，就直接删除它。
 - 将点云降采样或运动去畸变等同于动态物体清除。
 
@@ -330,7 +332,7 @@ PCD 地图的几何坐标定义不得与某个机器人 namespace 强绑定。
 
 二维规划应通过明确的二维投影实现，不允许修改真实三维 TF 姿态。
 
-未经明确要求，不修改全局规划器、RPP 控制器、避障策略及运动控制参数。
+未经明确要求，不修改全局规划器、TEB 控制器、避障策略及运动控制参数。
 
 修改控制器时必须考虑机器人实际运动能力、碰撞风险及失效后的安全行为。
 
@@ -661,3 +663,94 @@ map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互
 - PCD 重定位的点云/里程计、外参、地图指针、先验、配置和 generation 必须组成一致快照；NDT、目标体素及近邻结构只由匹配 worker 操作，禁止在 ROS 回调或保存服务中直接执行 `align()`。
 - NDT 计算期间不得持有 `state_mutex` 或请求管理锁。请求超时和取消由独立请求状态管理及时标记；标准 PCL `align()` 不可强杀，迟到结果必须在提交时再次校验请求及地图 generation 并丢弃。
 - 正式 `map→odom` 提交必须在同一同步保护范围内验证请求、地图、截止时间和校正写入权限。候选计算不得发布 TF 或 localized 状态。
+
+## 定位实时性优化约束
+
+- 在线定位的过期配对在入队前和点云转换前拒绝；保留原有正式使用与提交时的时效性、generation 和质量检查，不放宽时间阈值。
+- 目标地图空间索引只由匹配 worker 持有，在地图 identity 或 generation 变化时重建。裁剪成员、输入顺序、NDT 目标范围和匹配质量语义保持不变，无法使用索引时回退原 CropBox。
+- FAST-LIO 的过载处理必须保留连续 IMU 状态与协方差传播、扫描去畸变所需轨迹及既有事务恢复机制，不得简单丢弃 IMU 或伪造时间戳。
+- 全局修正广播与控制器时效性解耦仍需单独实现及验证，不允许仅通过刷新旧 TF 时间戳绕过停车保护。
+- 本次仅完成后端过期输入拒绝及精确裁剪索引；独立 C++ 合成索引测试通过，ROS/PCL 集成编译和 NX 实机验证未执行，不宣称已修复前端积压。
+
+### FAST-LIO 积压追赶第一阶段
+
+- 本轮及后续定位实时性修改统一使用既有分支 `fix/localization-realtime`，不直接修改 slam。
+- FAST-LIO 和 lio_backend 均为主仓库直接跟踪的普通源码包，分别位于 `src/slam/FAST_LIO` 与 `src/slam/lio_backend`；`src/slam/slam_debug_recorder` 保持不变。禁止恢复重复源码目录、嵌套 Git 指针或重复应用已合入的积压补丁。
+- MID360 在有效激光后验与当前传播终点一致时，允许从已获得 IMU 右侧覆盖的积压扫描中选择较新帧。触发条件为已覆盖扫描时间跨度至少 200 ms，单次跳帧追赶传播跨度上限 350 ms，均为待实机验证工程初值；不改变 IMU 硬断层阈值。
+- 三个激光队列同步移除被跳过的观测，保留所有未提交 IMU 样本，由既有事务传播、去畸变、状态与协方差校验及恢复机制决定是否提交。跳帧时使动态清理证据失效。禁止修改历史数据时间戳或安全检查。
+- runtime_pos_log_enable=false 时停止逐帧 pre-update 文件写入。
+- 已在用户上传的 FAST-LIO.zip 原始源码上通过补丁应用检查，并独立编译运行 C++17 lidar_backlog 测试。未完成 ROS/PCL 整体编译、真实 IMU 传播回归和 NX 验证；尚未改线程组织或实现硬队列上限。
+
+### SLAM 源码目录约束
+
+- SLAM 相关 ROS 包统一位于 `src/slam/`，保持 ROS package 名、接口、参数及 TF 语义不变。迁移时同步更新测试、诊断脚本和文档的源路径；旧路径的构建缓存需要重新配置。ikd-Tree 源码随 FAST-LIO 一起直接管理。
+
+### Localization TF publication decoupling
+
+- In PCD localization mode, only accepted NDT results update the committed map→odom relation. Match observation stamp, commit ROS time and effective TF publication stamp are independent. Never compare a delayed match against the latest effective TF stamp when deciding whether it may commit.
+- Publish the committed piecewise-constant relation from validated real odometry sample timestamps, monotonically, without waiting for NDT. No publication while relocation is active/blocked, no map or committed correction exists, or odometry/correction observation is stale. Do not use now() as an effective TF stamp. Keep the adapter the sole map TF broadcaster; mapping mode is unchanged.
+- Initial publication limits: odom age 0.30 s, accepted correction observation age 2.0 s; these are engineering limits requiring NX drift and latency validation. Failed matches do not extend correction validity. Controller freshness and timeout parameters stay unchanged. A stale committed relocation may require a fresh successful tracking update before TF resumes.
+
+
+## Binary costmaps and goal validation
+
+- Go2-W global costmap loads the static trinary map; local costmap uses temporal ObstacleLayer only. No InflationLayer in either production configuration. Local raw costs are free/occupied; unknown is traversable by planning policy, not an observation proving free space. Keep generic Nav2 layer implementations for ABI/API compatibility; do not instantiate unused layers.
+- Global NavFn remains a centre-cell guide planner with allow_unknown=true; no claim of whole-body global feasibility. TEB validates its padded physical footprint against actual lethal squares, including polygon interiors and map bounds; do not reject unknown or soft costs solely by their numeric value. The 0.20 m TEB obstacle distance is an optimization target, not a certified hard clearance.
+- Keep the physical 0.70 x 0.43 m footprint distinct from 0.05 m padding, and retain Map Editor task-client boundaries.
+
+## Local costmap temporal-observation constraints
+
+- A rolling local ObstacleLayer using PointCloud2 marking and raytrace clearing should normally retain its obstacle grid and let fresh clearing rays remove stale cells. Do not enable clear_before_update while replaying a multi-second ObservationBuffer history: each update can re-mark old odom-frame returns at the robot's previous positions and create a trajectory-shaped ghost trail.
+- For Go2-W, use the opt-in single PointCloud2 temporal_evidence mode with observation_persistence=0 and legacy point_count_window_s=0. Accumulate hit counts in a bounded per-cell time window, not cached clouds. Only a strictly newer fresh scan may add evidence; unobserved occupied cells remain occupied. Marking vetoes clearing in its occupied height band in the same frame even below the marking threshold; pending hits remain protected in their promotion frame. Clear only after distinct height-compatible free-ray observations, excluding the return endpoint; no timeout-to-free. Move evidence with the actual rolling origin and invalidate readiness on map reset. Do not blindly clear the current padded footprint. Optional self filtering must use the acquisition-time 3-D base transform, physical footprint and measured body Z bounds; keep disabled until those bounds are calibrated. Never suppress returns based solely on XY footprint. Stale scan/TF means costmap not current; never bypass controller collision checks. Parameters are engineering initial values, requiring density, dynamic obstacle, trail, and NX latency validation.
+
+
+## Map Editor navigation responsibility
+
+- Map Editor is a task client: verify connection, selected map identity, selected mode, localization reception, action availability and finite goal coordinates. Do not duplicate the planner's unknown-space policy or use preview/static/live grid free-cell status as a mandatory gate. A fresh authoritative global costmap may veto a hard collision, out-of-bounds or invalid/frame-mismatched snapshot. Missing/stale preview is not a veto.
+- Allow a new goal after the previous Action is accepted; NetNavigator owns mission preemption, child cancellation and generation isolation. Do not treat termination of a CLI process as cancellation. Older goal feedback must not overwrite the newest request status. Do not send another request while the current one is awaiting acceptance.
+
+
+## MID360 rear onboard-object crop
+
+- The authoritative Go2-W base_link→livox_frame mount is xyz=[0.18, 0, 0.60] m, rpy=[0, 0.4188790 rad (approximately 24 degrees), 0], pending physical verification. Keep livox→imu calibration unchanged. Do not use mount adjustment to hide collision failures.
+- The local temporal ObstacleLayer supports an explicit bounded sensor-frame crop: livox_frame min=[-0.15,-0.075,-0.15], max=[0,0.075,0.15] m. Transform the scan at its acquisition timestamp via TF once; discard masked returns before either marking or clearing evidence. No entire rear-sector exclusion, no changes to raw driver, SLAM or global planning; missing crop TF makes the layer not current. Changing crop settings requires lifecycle reconfiguration and rebuilding local evidence while stopped. The box is an initial measured-dimension approximation; confirm location and retained nearby obstacle detection on hardware.
+
+- The sensor-fixed rear crop is executed in ObservationBuffer on original scan records BEFORE height filtering and before any marking/clearing evidence. [SELF_CROP] reports raw, self_cropped and after_height counts at INFO level. Never repeat the crop on the already filtered cloud. A failed crop transform must not refresh observation freshness.
+
+- Local temporal clearing uses the same timestamp/origin as marking, but retains the self-cropped scan before the obstacle height filter. Ground and above-band returns contribute only physically traversed ray evidence, not marking. Each observed 0.10 m odom-Z band accumulates independent free evidence over distinct fresh scans; a column stays occupied until all retained bands clear. Use exact XY ray entry/exit intervals intersected with actual Z bands; never expand a ray into neighbouring height bands. Preserve per-band hit veto, endpoint margin, rolling shifts and no timeout-to-free. The maximum gap between distinct free frames scales 1/2/4/6x at <=5/10/20/>20 m sensor distance; no missing observation is a free vote. Validate latency and obstacle retention on NX before live navigation.
+
+- Go2-W measured static four-foot envelope is 0.70 x 0.43 m about base_link, with 0.05 m padding in both costmaps. Verify the dynamic foot sweep and 0.60 m LiDAR height before live operation.
+
+## TEB local planning
+
+- TEB is the sole deployed controller; use the pinned TU Dortmund Humble implementation (630a22e88dc9fd45be726a762edbb5b776bef231). Do not restore RPP, local Theta* or PathHysteresis. Retain NavFn, straight planner and future global route providers.
+- Only occupied cost 254 cells enter TEB as square-cell obstacles for the convex polygon residual; retain signed penetration and exact Euclidean separation. No converter runtime plugin, external obstacle velocity prediction or costmap inflation. Unknown cells are traversable, outside-map cells are not. Do not discard real obstacle evidence when unseen.
+- Preserve FollowPath (position goal) and FollowTarget (pose goal), control-cycle TF timestamp and planar projection, freshness, stop gate, current/trajectory/command footprint checks. TEB optimizes the finite local guide (3 m measured Go2-W configuration), never treats its endpoint as mission completion. No additional TF publishers.
+- NX baseline 25 W, 8 cores; initial 20 Hz target and 4x3 solver iterations require benchmark; keep Homotopy disabled until bounded topology search is validated. Validate p95 end-to-end latency, full trajectory feasibility, obstacle retention, local goal advancement, unknown traversal and stale-data stop before hardware navigation.
+- TEB topics: global_path (upstream mission guide), teb_global_plan (TEB's retained guide), teb_candidate_plan (may be infeasible), teb_local_plan (passes TEB checks), teb_poses, teb_markers, teb_feedback. Local costmap may publish lethal_obstacles (OccupancyGrid) when publish_lethal_obstacles=true: exactly cost 254 -> 100, soft/inscribed -> 0, unknown -> -1; use this for RViz lethal-cell display, not the full costmap topic. Preserve historical audit docs as historical only.
+
+- Temporal obstacle validity is the last successfully merged acquisition-time observation, not an "update in progress" flag. Keep the previous committed validity only while its original scan age is within the existing threshold; invalid observations, resets, and missing required transforms invalidate it. Use atomic layer status and per-call aggregate status; commit new validity after the master costmap merge, without refreshing duplicate scan timestamps. Preserve controller freshness/stop thresholds. Diagnose [CONTROL_SNAPSHOT_EXPIRED] by stage, pose age before/after, elapsed time and costmap current; never remove the safety gate to resolve a timing issue.
+
+- Keep the physical optimizer polygon distinct from the padded hard-check polygon. Use actual lethal cell squares and signed penetration for optimization, not unsigned point-to-edge distances. Never weaken hard checks to fix optimization. Shrink recovery on the retained local pose count, update the original guide endpoint index by the exact removed count, rebuild automatic via points, and preserve the server mission goal. Publish finite optimized candidates before feasibility checks and clear old accepted paths on TEB failures; they do not imply final ControllerServer command acceptance.
+
+- Go2-W TEB heading alignment precedes optimization for rearward local guides. Preserve local forward-guide sampling, enter/exit angular hysteresis and stable rotation direction. Separate settling from turning with filtered speed hysteresis, continuous raw+filtered low-speed confirmation, immediate raw hard-stop and opposing-yaw protection; reset on direction changes, collision, new task/correction and excessive cycle gap. All motion gate thresholds are startup YAML parameters shared by FollowPath/FollowTarget; validate their ordering and finiteness, do not silently change live values. Keep zero linear command and configured angular cap/ramp. Independently check the complete remaining turn geometrically in angle space and the ordinary command sweep; a blocked turn stops through ControllerServer. Never bypass freshness, collision or velocity permissions. Clear the band at entry/handoff, preserve final goal semantics and avoid resetting direction on ordinary reprojection. Keep existing lookahead and optimizer weights unchanged. Initial motion thresholds require hardware validation; no automatic detour or alternative rotation selection is introduced.
+
+- PCD navigation uses the latest local odom->base_link pose (max_pose_age remains 0.3 s), and a separate authoritative committed map<-odom correction snapshot. The correction observation stamp is the original accepted NDT sample; validity is bounded by both its backend deadline and controller max_global_correction_age (2 s by default). Revocations on map reload and relocation start/failure/cancellation carry a new epoch. Never use an expired correction, silently fall back to cached map TF, refresh its observation time, or add TF broadcasters. The controller projects the mission guide exactly once per cycle; TEB uses that same guide, retains its pruned prefix on ordinary updates, and resets the band and goal-checker latch on a new epoch or correction jump. Check pose, correction and costmap independently before and after computation, preserve stop/permission gates. Static GPS and grid/AMCL keep existing behavior. Do not weaken the odometry age threshold to tolerate delayed global localization.
+
+- TEB path progress is matched once on the projected local guide by nearest segment projection. Retain the real source prefix index and fractional segment progress across ordinary updates; only new plans or correction resets reacquire the whole route. Equal-distance matches prefer earlier progress. `global_plan_prune_distance` now bounds forward arc-length advancement per tracking cycle (positive metres, default 1 m), not a radius for first-point selection. The synthetic anchor substitutes its source vertex, never shifts the local goal index; heading alignment and automatic via points use the remaining ordered guide. Preserve original mission endpoint, snapshot timestamps and all collision/permission gates. The initial reacquisition may still need route disambiguation at nearby parallel branches; validate crossing, U-turn, goal, replan and correction-reset cases before hardware use.
+
+## FAST-LIO task scheduling, first isolation stage
+
+- The ROS ingress callback group only moves original LiDAR/IMU messages into a bounded, ordered mailbox. The mutually exclusive estimator/default group alone owns preprocessing, all normal/recovery sensor buffers, IMU propagation, filter/covariance, ikd-Tree, dynamic clearing, odometry and map services. Drain by swapping the mailbox under its short lock, then process outside it; do not acquire estimator or buffer locks from ingress. Existing estimator-before-buffer lock order and scan/IMU commit rules remain unchanged.
+- Initial raw mailbox and normal processed queue limits are 20 LiDAR and 1000 IMU messages each (engineering limits, not a byte bound). Any overflow latches an explicit scheduler fault, rejects further input and stops fresh odometry/cloud output; restart is required. Do not silently evict uncommitted IMU or resume across an unknown gap. A valid output already in flight retains its actual observation stamp. Existing DDS QoS, IMU hard-gap safeguards and recovery quality/timeout rules remain.
+- Optional `scheduler.async_preview_publish` (enabled in MID360 profile, false elsewhere) moves registered world/effect preview conversion and ROS publication into a separate mutually exclusive group using a deep-copied cloud and matching pose/stamp. Keep only one pending preview, count replacements, invalidate on recovery/fault, never expose mutable estimator buffers. The authoritative IMU-frame registered scan and Odometry stay serialized in the owner; map accumulation/save and path remain on the owner. Disable async preview for workflows requiring every registered world scan. In-flight preview may complete with its original stamp; do not use preview as an authoritative localization input.
+- Use the bounded three-worker ROS executor, normal ROS shutdown and RAII for sensor-buffer locks. No independent writes to estimator state, no additional TF, no changes to IEKF/deskew, scan timing or filtering parameters. [FAST_LIO_SCHED] reports ingress queue peaks, callback-to-owner waiting, drain/estimate/cycle maxima, odom publication age and preview replacement count every five seconds; these are not DDS arrival timestamps. Validate with replay, TSAN/integration tests and NX under load before hardware navigation; the standalone mailbox test does not prove whole-node race freedom.
+
+- TEB obstacle association may use a conservative spatial broad phase only for the exact physical polygon / GridCellObstacle combination. Bound by polygon circumscribed radius + maximum cell half diagonal + max(force inclusion, cutoff, 0); retain original index order and exact signed distance, left/right ties, dynamic obstacle handling, weights and hard collision checks. Unsupported geometry falls back to the original full scan. No shared index across controller instances or cycles. [TEB_ASSOC_PERF] is a sampled graph-build statistic; [TEB_OPT_PERF] aggregates outer iterations; [TEB_STAGE_PERF] and [TEB_COSTMAP_PERF] report sampled wall-clock stages, including lock waiting. Throttled diagnostics are not full-cycle percentiles.
+- ControllerServer must notify the optional CommandRejectionAwareController interface if a computed command is rejected by post-computation snapshot/finite checks or cancellation. TEB defers band/ramp reset to its next valid control cycle on the serial controller path; preserve mission, monotonic progress, direction latch, recovery timers and stop/freshness checks. Do not change Controller's base vtable or bypass stop publishing. Validate with source-unified rebuild and replay before hardware operation.
+
+- In the deployed sole temporal ObstacleLayer, TEB soft obstacle optimization consumes only the latest committed acquisition's confirmed lethal hit cells, not historical lethal cells unseen in that acquisition. ObstacleLayer builds a sorted world-coordinate snapshot from its existing per-scan hits; TEB copies it under master->layer lock order and validates each cell against the current master grid, then releases locks before creating optimizer obstacles. Empty fresh scans are valid; stale/missing snapshots stop computation, never fall back to old observations. For mixed or unsupported layer configurations preserve legacy extraction (temporal-source-only configurations require a valid snapshot). No change to history evidence/clearing or hard footprint/trajectory/command sweeps; retained lethal cells still block unsafe commands. This deliberately changes soft obstacle selection, so a path may require replanning around retained cells that are not in the latest scan. No new YAML thresholds; preserve existing configuration.
+
+- TEB visualization is diagnostic only. The serial control/lifecycle owner captures complete value-message batches; the dedicated worker per controller instance publishes them with the existing topic names/QoS, without touching mutable optimizer, footprint, config or costmap data. Keep one pending batch plus one in-flight batch; replace pending frames instead of waiting for DDS. Never hold the mailbox mutex during publishing or destruction of replaced payloads. Stage candidate before feasibility and clear candidate/local/poses on the corresponding failure paths; accepted paths mean TEB feasibility, not final server command acceptance. An in-flight old diagnostic batch can complete with its original header stamps, including across controller selection; visualization is not an authoritative control input. On deactivate drain a final clear batch and join before publisher deactivation; cleanup/destruction closes and joins before releasing publishers. Lifecycle join may wait for middleware publication, but no control-cycle join or publication. [TEB_VIS_ASYNC] reports worker-side batch publication wall time and replacements. Keep measured Go2-W dt_ref=0.35, dt_hysteresis=0.1 and lookahead=3.0; preserve all other configuration and safety gates.
+
+- On ControllerServer deactivation, publish zero velocity after stopping its action loop and before joining diagnostic workers; keep the existing final zero publication too. No new blocking diagnostic joins on the active control path.

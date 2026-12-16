@@ -73,7 +73,7 @@ void CostmapFilter::onInitialize()
     declareParameter("transform_tolerance", rclcpp::ParameterValue(0.1));
 
     // Get parameters
-    node->get_parameter(name_ + "." + "enabled", enabled_);
+    enabled_ = node->get_parameter(name_ + "." + "enabled").as_bool();
     filter_info_topic_ = node->get_parameter(name_ + "." + "filter_info_topic").as_string();
     double transform_tolerance {};
     node->get_parameter(name_ + "." + "transform_tolerance", transform_tolerance);

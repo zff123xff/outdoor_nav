@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include "nav2_costmap_2d/footprint_collision_checker.hpp"
 
@@ -47,41 +49,67 @@ FootprintCollisionChecker<CostmapT>::FootprintCollisionChecker(
 template<typename CostmapT>
 double FootprintCollisionChecker<CostmapT>::footprintCost(const Footprint footprint)
 {
-  // now we really have to lay down the footprint in the costmap_ grid
-  unsigned int x0, x1, y0, y1;
-  double footprint_cost = 0.0;
-
-  // get the cell coord of the first point
-  if (!worldToMap(footprint[0].x, footprint[0].y, x0, y0)) {
+  // Check occupied cells intersecting the complete polygon, not just its
+  // rasterized outline. Keep lethal and unknown separate: 255 must never hide 254.
+  if (footprint.size() < 3 || !costmap_) {
     return static_cast<double>(LETHAL_OBSTACLE);
   }
-
-  // cache the start to eliminate a worldToMap call
-  unsigned int xstart = x0;
-  unsigned int ystart = y0;
-
-  // we need to rasterize each line in the footprint
-  for (unsigned int i = 0; i < footprint.size() - 1; ++i) {
-    // get the cell coord of the second point
-    if (!worldToMap(footprint[i + 1].x, footprint[i + 1].y, x1, y1)) {
+  unsigned int min_x = std::numeric_limits<unsigned int>::max();
+  unsigned int min_y = min_x, max_x = 0, max_y = 0;
+  for (const auto & p : footprint) {
+    unsigned int mx, my;
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !worldToMap(p.x, p.y, mx, my)) {
       return static_cast<double>(LETHAL_OBSTACLE);
     }
-
-    footprint_cost = std::max(lineCost(x0, x1, y0, y1), footprint_cost);
-
-    // the second point is next iteration's first point
-    x0 = x1;
-    y0 = y1;
-
-    // if in collision, no need to continue
-    if (footprint_cost == static_cast<double>(LETHAL_OBSTACLE)) {
-      return footprint_cost;
-    }
+    min_x = std::min(min_x, mx); max_x = std::max(max_x, mx);
+    min_y = std::min(min_y, my); max_y = std::max(max_y, my);
   }
 
-  // we also need to connect the first point in the footprint to the last point
-  // the last iteration's x1, y1 are the last footprint point's coordinates
-  return std::max(lineCost(xstart, x1, ystart, y1), footprint_cost);
+  const double half = costmap_->getResolution() * 0.5;
+  // Segment / closed cell rectangle intersection (slab clipping).
+  const auto edge_intersects = [](const auto & a, const auto & b,
+      double left, double right, double bottom, double top) {
+      double lo = 0.0, hi = 1.0;
+      const auto clip = [&lo, &hi](double start, double delta, double low, double high) {
+          if (delta == 0.0) {return start >= low && start <= high;}
+          double t0 = (low - start) / delta, t1 = (high - start) / delta;
+          if (t0 > t1) {std::swap(t0, t1);}
+          lo = std::max(lo, t0); hi = std::min(hi, t1);
+          return lo <= hi;
+        };
+      return clip(a.x, b.x - a.x, left, right) &&
+             clip(a.y, b.y - a.y, bottom, top);
+    };
+
+  double max_cost = 0.0;
+  bool unknown = false;
+  for (unsigned int y = min_y; y <= max_y; ++y) {
+    for (unsigned int x = min_x; x <= max_x; ++x) {
+      const auto cost = costmap_->getCost(x, y);
+      if (cost == FREE_SPACE) {continue;}
+      double wx, wy;
+      costmap_->mapToWorld(x, y, wx, wy);
+      bool inside = false, intersects = false;
+      for (size_t i = 0, j = footprint.size() - 1; i < footprint.size(); j = i++) {
+        const auto & a = footprint[j];
+        const auto & b = footprint[i];
+        if (edge_intersects(a, b, wx - half, wx + half, wy - half, wy + half)) {
+          intersects = true;
+          break;
+        }
+        if ((a.y > wy) != (b.y > wy) &&
+          wx < a.x + (wy - a.y) * (b.x - a.x) / (b.y - a.y))
+        {
+          inside = !inside;
+        }
+      }
+      if (!inside && !intersects) {continue;}
+      if (cost == LETHAL_OBSTACLE) {return static_cast<double>(LETHAL_OBSTACLE);}
+      if (cost == NO_INFORMATION) {unknown = true;}
+      else {max_cost = std::max(max_cost, static_cast<double>(cost));}
+    }
+  }
+  return unknown ? static_cast<double>(NO_INFORMATION) : max_cost;
 }
 
 template<typename CostmapT>

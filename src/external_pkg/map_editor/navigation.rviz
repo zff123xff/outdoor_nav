@@ -54,65 +54,57 @@ Visualization Manager:
         History Policy: Keep Last
         Depth: 1
     - Class: rviz_default_plugins/Map
-      Name: Local obstacle costmap
+      Name: Local lethal obstacle cells
       Enabled: true
       Alpha: 0.65
       Color Scheme: costmap
       Draw Behind: false
       Topic:
-        Value: "/@ROBOT_NS@/local_costmap/costmap"
+        Value: "/@ROBOT_NS@/local_costmap/lethal_obstacles"
         Reliability Policy: Reliable
         Durability Policy: Transient Local
         History Policy: Keep Last
         Depth: 1
-      Update Topic:
-        Value: "/@ROBOT_NS@/local_costmap/costmap_updates"
-        Reliability Policy: Reliable
-        Durability Policy: Transient Local
     - Class: rviz_default_plugins/Path
-      Name: Planned path
+      Name: Global planner path
       Enabled: true
       Topic:
         Value: "/@ROBOT_NS@/global_path"
         Reliability Policy: Reliable
-        Durability Policy: Volatile
+        Durability Policy: Transient Local
       Color: 30; 255; 80
       Line Style: Billboards
       Line Width: 0.04
       Buffer Length: 1
     - Class: rviz_default_plugins/Path
-      Name: Local planner path (costmap frame)
+      Name: TEB candidate trajectory (may collide)
       Enabled: true
       Topic:
-        Value: "/@ROBOT_NS@/local_plan"
+        Value: "/@ROBOT_NS@/teb_candidate_plan"
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Color: 255; 210; 30
+      Line Style: Billboards
+      Line Width: 0.035
+      Buffer Length: 1
+    - Class: rviz_default_plugins/Path
+      Name: TEB optimized trajectory (odom)
+      Enabled: true
+      Topic:
+        Value: "/@ROBOT_NS@/teb_local_plan"
         Reliability Policy: Reliable
         Durability Policy: Volatile
       Color: 190; 80; 255
       Line Style: Billboards
       Line Width: 0.035
       Buffer Length: 1
-    - Class: rviz_default_plugins/Path
-      Name: Controller path
-      Enabled: true
+    - Class: rviz_default_plugins/Marker
+      Name: TEB obstacles and topology
+      Enabled: false
       Topic:
-        Value: "/@ROBOT_NS@/received_global_plan"
+        Value: "/@ROBOT_NS@/teb_markers"
         Reliability Policy: Reliable
         Durability Policy: Volatile
-      Color: 255; 190; 30
-      Line Style: Billboards
-      Line Width: 0.025
-      Buffer Length: 1
-    - Class: rviz_default_plugins/Path
-      Name: Lookahead collision arc
-      Enabled: true
-      Topic:
-        Value: "/@ROBOT_NS@/lookahead_collision_arc"
-        Reliability Policy: Reliable
-        Durability Policy: Volatile
-      Color: 255; 60; 60
-      Line Style: Billboards
-      Line Width: 0.025
-      Buffer Length: 1
     - Class: rviz_default_plugins/Polygon
       Name: Robot footprint
       Enabled: true

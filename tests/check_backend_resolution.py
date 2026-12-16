@@ -15,7 +15,7 @@ def main():
     probe = rclpy.create_node('resolution_probe')
     tf = StaticTransformBroadcaster(probe)
     binary = os.environ['LIO_BACKEND_BINARY']
-    config = Path(__file__).resolve().parents[1] / 'src/external_pkg/slam/LIO/lio_backend/config/backend.yaml'
+    config = Path(__file__).resolve().parents[1] / 'src/slam/lio_backend/config/backend.yaml'
     surface = [(3.04 + i * .15, -1.46 + j * .15, -.25, float(i + j * 20))
                for i in range(20) for j in range(20)]
 

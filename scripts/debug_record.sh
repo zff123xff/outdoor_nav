@@ -47,7 +47,7 @@ CFG_USE_NX_ENV=false
 CFG_READINESS_TIMEOUT_S=20
 CFG_STOP_TIMEOUT_S=30
 CFG_WATCHDOG_INTERVAL_S=10
-CFG_FAST_LIO_REPO=src/external_pkg/slam/LIO/FAST_LIO
+CFG_FAST_LIO_REPO=src/slam/FAST_LIO
 CFG_BAG_TOPICS="{ns}/livox/lidar {ns}/livox/imu {ns}/Odometry {ns}/cloud_registered {ns}/path /tf /tf_static {sport_topic} {ns}/lio_degeneracy {ns}/lio_debug_info"
 CFG_REQUIRED_TOPICS="{ns}/Odometry {ns}/lio_degeneracy"
 
@@ -353,7 +353,7 @@ resolve_view_config() {
 resolve_paths() {
     if [[ -z $CFG_LIO_CONFIG ]]; then
         local installed="$WS/install/fast_lio/share/fast_lio/config/mid360.yaml"
-        local source="$WS/src/external_pkg/slam/LIO/FAST_LIO/config/mid360.yaml"
+        local source="$WS/src/slam/FAST_LIO/config/mid360.yaml"
         if [[ -f $installed ]]; then
             CFG_LIO_CONFIG=$installed
         elif [[ -f $source ]]; then
@@ -369,7 +369,7 @@ resolve_paths() {
         CFG_FUSION_CONFIG=$(expand_path "$CFG_FUSION_CONFIG")
     else
         local installed_fusion="$WS/install/fast_lio/share/fast_lio/config/fusion.yaml"
-        local source_fusion="$WS/src/external_pkg/slam/LIO/FAST_LIO/config/fusion.yaml"
+        local source_fusion="$WS/src/slam/FAST_LIO/config/fusion.yaml"
         if [[ -f $installed_fusion ]]; then
             CFG_FUSION_CONFIG=$installed_fusion
         elif [[ -f $source_fusion ]]; then
@@ -750,7 +750,7 @@ write_git_commit() {
             echo "fast_lio_repo: $repo"
             echo "fast_lio_commit: $(git -C "$repo" rev-parse HEAD 2>/dev/null)"
             echo "fast_lio_branch: $(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null)"
-            echo "fast_lio_dirty_files: $(git -C "$repo" status --porcelain 2>/dev/null | wc -l)"
+            echo "fast_lio_dirty_files: $(git -C "$repo" status --porcelain -- . 2>/dev/null | wc -l)"
         else
             echo "fast_lio_repo: $repo (not a git repo)"
         fi

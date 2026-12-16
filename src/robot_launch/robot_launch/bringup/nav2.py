@@ -25,7 +25,7 @@ from robot_launch.bringup.tf_extrinsics import read_mounts
 # costmap/planner look up `map`/`base_link` in a TF tree that only contains
 # robot_a/map etc.
 FRAME_PARAM_NAMES = {"global_frame", "robot_base_frame", "goal_output_frame", "height_reference_frame",
-                     "visualization_ground_reference_frame"}
+                     "visualization_ground_reference_frame", "self_crop_frame"}
 
 
 def _rewrite_param_value(param_name, value, prefix):
@@ -273,6 +273,8 @@ def generate_launch_description():
         description="Controller output topic; real modes use cmd_vel_nav_raw before the safety gate.",
     )
     declare_static_map_odom = DeclareLaunchArgument('use_static_map_odom', default_value='true')
+    declare_independent_correction = DeclareLaunchArgument(
+        'use_independent_localization_correction', default_value='false', choices=['true', 'false'])
     declare_input_bridge = DeclareLaunchArgument('use_nav2_input_bridge', default_value='true')
     declare_straight_planner = DeclareLaunchArgument('use_straight_planner', default_value='true')
     declare_odom_topic = DeclareLaunchArgument('odom_topic', default_value='odom')
@@ -391,6 +393,8 @@ def generate_launch_description():
                 # and robot_a/base_link. Dotted keys on THIS node never reach
                 # that sub-node, so they must not be set here.
                 "odom_topic": LaunchConfiguration('odom_topic'),
+                "use_independent_localization_correction": ParameterValue(
+                    LaunchConfiguration('use_independent_localization_correction'), value_type=bool),
             },
         ],
         remappings=[
@@ -468,10 +472,14 @@ def generate_launch_description():
                     "^/tf_static$",
                     _wl('/odom$'),
                     _wl('/local_costmap/costmap$'),
-                    _wl('/received_global_plan$'),
+                    _wl('/global_path$'),
                     _wl('/plan$'),
-                    _wl('/lookahead_point$'),
-                    _wl('/lookahead_collision_arc$'),
+                    _wl('/teb_global_plan$'),
+                    _wl('/teb_local_plan$'),
+                    _wl('/teb_candidate_plan$'),
+                    _wl('/teb_poses$'),
+                    _wl('/teb_markers$'),
+                    _wl('/teb_feedback$'),
                     _wl('/goal_pose$'),
                     _wl('/cmd_vel$'),
                 ],
@@ -502,6 +510,7 @@ def generate_launch_description():
             declare_use_foxglove,
             declare_nav_cmd_vel_topic,
             declare_static_map_odom,
+            declare_independent_correction,
             declare_input_bridge,
             declare_straight_planner,
             declare_odom_topic,

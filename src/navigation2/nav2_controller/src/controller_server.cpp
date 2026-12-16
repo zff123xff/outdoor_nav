@@ -34,6 +34,9 @@ using rcl_interfaces::msg::ParameterType;
 using std::placeholders::_1;
 
 #include "nav2_util/planar_frame_utils.hpp"
+#include "nav2_core/projected_guide_controller.hpp"
+#include "nav2_core/command_rejection_aware_controller.hpp"
+#include "nav2_controller/correction_snapshot.hpp"
 
 namespace nav2_controller
 {
@@ -41,7 +44,8 @@ namespace
 {
 nav_msgs::msg::Path projectGuide(
   const nav_msgs::msg::Path & guide, const geometry_msgs::msg::PoseStamped & robot,
-  nav2_costmap_2d::Costmap2DROS & map, rcl_clock_type_t clock_type)
+  nav2_costmap_2d::Costmap2DROS & map, rcl_clock_type_t clock_type,
+  const nav2_msgs::msg::LocalizationCorrection * correction = nullptr)
 {
   const rclcpp::Time stamp(robot.header.stamp, clock_type);
   geometry_msgs::msg::TransformStamped tf;
@@ -50,6 +54,20 @@ nav_msgs::msg::Path projectGuide(
       tf.header = robot.header;
       tf.child_frame_id = guide.header.frame_id;
       tf.transform.rotation.w = 1.0;
+    } else if (correction) {
+      const auto & committed = correction->correction;
+      if (committed.header.frame_id != guide.header.frame_id ||
+        committed.child_frame_id != robot.header.frame_id ||
+        !nav2_util::planar_frame_utils::finiteTransform(committed))
+      {
+        throw nav2_core::PlannerException("Committed correction does not connect guide/local frames");
+      }
+      tf2::Transform map_from_odom;
+      tf2::fromMsg(committed.transform, map_from_odom);
+      tf.header = committed.header;
+      tf.header.frame_id = robot.header.frame_id;
+      tf.child_frame_id = guide.header.frame_id;
+      tf.transform = tf2::toMsg(map_from_odom.inverse());
     } else {
       tf = map.getTfBuffer()->lookupTransform(
         robot.header.frame_id, guide.header.frame_id, stamp,
@@ -65,6 +83,32 @@ nav_msgs::msg::Path projectGuide(
     throw nav2_core::PlannerException("Invalid projected task path");
   }
   return result;
+}
+
+// Compare the effect of a correction change at the robot, not at the
+// distant map origin. A rotation about the map origin can translate the
+// projected guide substantially at the current location.
+bool correctionJump(
+  const nav2_msgs::msg::LocalizationCorrection & a,
+  const nav2_msgs::msg::LocalizationCorrection & b,
+  const geometry_msgs::msg::PoseStamped & pose)
+{
+  if (a.epoch != b.epoch ||
+    a.correction.header.frame_id != b.correction.header.frame_id ||
+    a.correction.child_frame_id != b.correction.child_frame_id ||
+    !nav2_util::planar_frame_utils::finiteTransform(a.correction) ||
+    !nav2_util::planar_frame_utils::finiteTransform(b.correction)) {return true;}
+  tf2::Transform ta, tb;
+  tf2::fromMsg(a.correction.transform, ta);
+  tf2::fromMsg(b.correction.transform, tb);
+  const auto delta = tb.inverse() * ta;
+  const auto & p = pose.pose.position;
+  const tf2::Vector3 x(p.x, p.y, p.z);
+  const auto d = delta * x - x;
+  const double shift = std::hypot(d.x(), d.y());
+  const double angle = delta.getRotation().getAngleShortestPath();
+  return !std::isfinite(shift) || !std::isfinite(angle) ||
+    shift > 0.25 || angle > 0.17453292519943295;
 }
 }  // namespace
 
@@ -99,6 +143,8 @@ ControllerServer::ControllerServer(const rclcpp::NodeOptions & options)
   // Independent of costmap transform tolerance and controller failure tolerance.
   declare_parameter("navigation_data_timeout", 3.0);
   declare_parameter("max_pose_age", 0.3);
+  declare_parameter("use_independent_localization_correction", false);
+  declare_parameter("max_global_correction_age", 2.0);
 
   // The costmap node is used in the implementation of the controller
   costmap_ros_ = std::make_shared<nav2_costmap_2d::Costmap2DROS>(
@@ -161,7 +207,10 @@ ControllerServer::on_configure(const rclcpp_lifecycle::State & /*state*/)
   get_parameter("publish_zero_velocity", publish_zero_velocity_);
   const double data_timeout = get_parameter("navigation_data_timeout").as_double();
   const double max_pose_age = get_parameter("max_pose_age").as_double();
-  if (!std::isfinite(data_timeout) || data_timeout <= 0.0 ||
+  const double max_correction_age = get_parameter("max_global_correction_age").as_double();
+  independent_correction_ = get_parameter("use_independent_localization_correction").as_bool();
+  if (!std::isfinite(max_correction_age) || max_correction_age <= 0.0 ||
+    !std::isfinite(data_timeout) || data_timeout <= 0.0 ||
     !std::isfinite(max_pose_age) || max_pose_age <= 0.0 ||
     !std::isfinite(controller_frequency_) || controller_frequency_ <= 0.0)
   {
@@ -247,6 +296,23 @@ ControllerServer::on_configure(const rclcpp_lifecycle::State & /*state*/)
     get_logger(),
     "Controller Server has %s controllers available.", controller_ids_concat_.c_str());
 
+  if (independent_correction_) {
+    for (const auto & entry : controllers_) {
+      if (!dynamic_cast<nav2_core::ProjectedGuideController *>(entry.second.get())) {
+        RCLCPP_ERROR(get_logger(), "Controller %s cannot consume projected cycle guides",
+          entry.first.c_str());
+        return nav2_util::CallbackReturn::FAILURE;
+      }
+    }
+    correction_sub_ = create_subscription<Correction>(
+      "localization_correction", rclcpp::QoS(1).reliable().transient_local(),
+      [this](Correction::ConstSharedPtr msg) {
+        std::lock_guard<std::mutex> lock(correction_mutex_);
+        latest_correction_ = *msg;
+      });
+    RCLCPP_INFO(get_logger(), "Independent localization correction enabled; max_age=%.3fs",
+      max_correction_age);
+  }
   odom_sub_ = std::make_unique<nav_2d_utils::OdomSubscriber>(node);
   vel_publisher_ = create_publisher<geometry_msgs::msg::Twist>("cmd_vel", 1);
 
@@ -303,6 +369,9 @@ ControllerServer::on_deactivate(const rclcpp_lifecycle::State & /*state*/)
   RCLCPP_INFO(get_logger(), "Deactivating");
 
   action_server_->deactivate();
+  // Stop motion before plugins join their diagnostic workers. Retain the
+  // existing final zero publication after costmap deactivation as well.
+  publishZeroVelocity();
   ControllerMap::iterator it;
   for (it = controllers_.begin(); it != controllers_.end(); ++it) {
     it->second->deactivate();
@@ -350,6 +419,11 @@ ControllerServer::on_cleanup(const rclcpp_lifecycle::State & /*state*/)
   costmap_thread_.reset();
   vel_publisher_.reset();
   speed_limit_sub_.reset();
+  correction_sub_.reset();
+  {
+    std::lock_guard<std::mutex> lock(correction_mutex_);
+    latest_correction_.reset();
+  }
 
   return nav2_util::CallbackReturn::SUCCESS;
 }
@@ -443,6 +517,7 @@ void ControllerServer::computeControl()
 
     last_valid_cmd_time_ = now();
     bool waiting_for_navigation_data = false;
+    std::optional<Correction> last_applied_correction;
     auto navigation_data_lost_at = std::chrono::steady_clock::now();
     const double navigation_data_timeout =
       get_parameter("navigation_data_timeout").as_double();
@@ -461,30 +536,35 @@ void ControllerServer::computeControl()
         return;
       }
 
-      // Accept path updates before selecting a common stamp: a preempted path
-      // can have a different frame. Never combine an old pose with a new path.
+      // Freeze the original mission path and the localization correction for
+      // the entire cycle. PCD uses the newest local odometry pose independently.
       updateGlobalPath();
       geometry_msgs::msg::PoseStamped pose;
       nav_msgs::msg::Path guide;
       const bool costmap_current = costmap_ros_->isCurrent();
       const bool pose_available = getRobotPose(pose);
+      const auto correction = independent_correction_ ? latestCorrection() : std::nullopt;
+      const bool correction_available = !independent_correction_ ||
+        (correction && isCorrectionFresh(*correction));
       bool guide_available = false;
       std::string unavailable_detail;
-      if (costmap_current && pose_available) {
+      if (costmap_current && pose_available && correction_available) {
         try {
-          guide = projectGuide(current_path_, pose, *costmap_ros_, get_clock()->get_clock_type());
-          guide_available = !guide.poses.empty() && isPoseFresh(pose);
+          guide = projectGuide(current_path_, pose, *costmap_ros_, get_clock()->get_clock_type(),
+              correction ? &*correction : nullptr);
+          guide_available = !guide.poses.empty() && isPoseFresh(pose) &&
+            (!correction || correctionStillValid(*correction, pose));
         } catch (const nav2_core::PlannerException & e) {
           unavailable_detail = e.what();
         }
       }
-      if (!costmap_current || !pose_available || !guide_available) {
+      if (!costmap_current || !pose_available || !correction_available || !guide_available) {
         if (!waiting_for_navigation_data) {
           navigation_data_lost_at = std::chrono::steady_clock::now();
           RCLCPP_WARN(get_logger(),
             "zero_cmd reason=navigation_data_unavailable costmap_current=%d pose_available=%d "
-            "guide_available=%d local_frame=%s path_frame=%s detail=%s",
-            costmap_current, pose_available, guide_available,
+            "guide_available=%d correction_available=%d local_frame=%s path_frame=%s detail=%s",
+            costmap_current, pose_available, guide_available, correction_available,
             costmap_ros_->getGlobalFrameID().c_str(), current_path_.header.frame_id.c_str(),
             unavailable_detail.c_str());
         }
@@ -505,18 +585,46 @@ void ControllerServer::computeControl()
         waiting_for_navigation_data = false;
       }
 
+      if (correction) {
+        const bool reset_band = !last_applied_correction ||
+          correctionJump(*last_applied_correction, *correction, pose);
+        auto * projected = dynamic_cast<nav2_core::ProjectedGuideController *>(
+          controllers_[current_controller_].get());
+        if (!projected) {
+          throw nav2_core::PlannerException("Controller lost projected-guide interface");
+        }
+        projected->setProjectedGuide(guide, reset_band);
+        if (reset_band) {
+          goal_checkers_[current_goal_checker_]->reset();
+          RCLCPP_INFO(get_logger(), "[CONTROL_CORRECTION_RESET] new localization epoch or correction jump");
+        }
+        last_applied_correction = correction;
+        RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+          "[CONTROL_DATA_AGES] odom_pose_age_ms=%.1f correction_observation_age_ms=%.1f epoch=%llu",
+          (now() - rclcpp::Time(pose.header.stamp, get_clock()->get_clock_type())).seconds() * 1000.,
+          (now() - rclcpp::Time(correction->correction.header.stamp,
+            get_clock()->get_clock_type())).seconds() * 1000.,
+          static_cast<unsigned long long>(correction->epoch));
+      }
+
       // The odometry subscriber provides latest velocity, not a time-indexed
       // history. Read it once; do not misrepresent it as synchronized odometry.
       const auto twist = getThresholdedTwist(odom_sub_->getTwist());
-      if (isGoalReached(pose, guide, twist)) {
-        RCLCPP_INFO(get_logger(), "Reached the goal!");
-        break;
+      if ((!correction || correctionStillValid(*correction, pose)) &&
+        isGoalReached(pose, guide, twist))
+      {
+        if (!correction || correctionStillValid(*correction, pose)) {
+          RCLCPP_INFO(get_logger(), "Reached the goal!");
+          break;
+        }
+        // Do not retain a stateful goal checker's latch across revocation.
+        goal_checkers_[current_goal_checker_]->reset();
       }
       if (!progress_checker_->check(pose)) {
         throw nav2_core::PlannerException(
                 "Failed to make progress (loaded checker=" + progress_checker_type_ + ")");
       }
-      computeAndPublishVelocity(pose, guide, twist);
+      computeAndPublishVelocity(pose, guide, twist, correction ? &*correction : nullptr);
 
       if (!loop_rate.sleep()) {
         const auto elapsed_ms = std::chrono::duration<double, std::milli>(
@@ -589,11 +697,20 @@ void ControllerServer::setPlannerPath(const nav_msgs::msg::Path & path)
 void ControllerServer::computeAndPublishVelocity(
   const geometry_msgs::msg::PoseStamped & pose,
   const nav_msgs::msg::Path & guide,
-  const nav_2d_msgs::msg::Twist2D & twist)
+  const nav_2d_msgs::msg::Twist2D & twist,
+  const Correction * correction)
 {
   geometry_msgs::msg::TwistStamped cmd_vel_2d;
   std::shared_ptr<Action::Feedback> feedback = std::make_shared<Action::Feedback>();
   bool controller_exception = false;
+  bool computed_command = false;
+  const auto reject_computed_command = [&]() noexcept {
+      if (!computed_command) {return;}
+      const auto it = controllers_.find(current_controller_);
+      if (it == controllers_.end()) {return;}
+      auto * aware = dynamic_cast<nav2_core::CommandRejectionAwareController *>(it->second.get());
+      if (aware) {aware->notifyCommandRejected();}
+    };
 
   try {
     size_t nearest = 0;
@@ -607,15 +724,39 @@ void ControllerServer::computeAndPublishVelocity(
     if (!std::isfinite(feedback->distance_to_goal)) {
       throw nav2_core::PlannerException("Invalid feedback distance");
     }
-    if (!isPoseFresh(pose) || !costmap_ros_->isCurrent()) {
-      throw nav2_core::PlannerException("Control snapshot expired before controller computation");
-    }
+    const auto computation_start = std::chrono::steady_clock::now();
+    const auto pose_stamp = rclcpp::Time(pose.header.stamp, get_clock()->get_clock_type());
+    const double pose_age_before_ms = (now() - pose_stamp).seconds() * 1000.0;
+    const auto check_snapshot = [&](const char * stage) {
+        const bool map_current = costmap_ros_->isCurrent();
+        const bool pose_fresh = isPoseFresh(pose);
+        const bool correction_fresh = !correction || correctionStillValid(*correction, pose);
+        if (!pose_fresh || !map_current || !correction_fresh) {
+          const double age_ms = (now() - pose_stamp).seconds() * 1000.0;
+          const double elapsed_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - computation_start).count();
+          const char * reason = !pose_fresh ?
+            (map_current ? "pose_stale" : "pose_stale_and_costmap_not_current") :
+            (!map_current ? "costmap_not_current" : "localization_correction_invalid_or_changed");
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+            "[CONTROL_SNAPSHOT_EXPIRED] stage=%s reason=%s controller=%s "
+            "pose_age_before_ms=%.1f pose_age_now_ms=%.1f max_pose_age_ms=%.1f "
+            "elapsed_ms=%.1f costmap_current=%d pose_fresh=%d correction_fresh=%d",
+            stage, reason, current_controller_.c_str(), pose_age_before_ms, age_ms,
+            get_parameter("max_pose_age").as_double() * 1000.0,
+            elapsed_ms, map_current, pose_fresh, correction_fresh);
+          throw nav2_core::PlannerException(
+            std::string("Control snapshot expired ") + stage + ": " + reason);
+        }
+      };
+    check_snapshot("before controller computation");
     cmd_vel_2d =
       controllers_[current_controller_]->computeVelocityCommands(
       pose,
       nav_2d_utils::twist2Dto3D(twist),
       goal_checkers_[current_goal_checker_].get());
-    // A long Theta*/collision cycle can consume the remaining freshness budget.
+    computed_command = true;
+    // A long trajectory optimization/collision cycle can consume the remaining freshness budget.
     // Reject the computed command instead of publishing it from an old pose.
     const auto & v = cmd_vel_2d.twist;
     if (!std::isfinite(v.linear.x) || !std::isfinite(v.linear.y) ||
@@ -624,17 +765,17 @@ void ControllerServer::computeAndPublishVelocity(
     {
       throw nav2_core::PlannerException("Controller produced non-finite velocity");
     }
-    if (!isPoseFresh(pose) || !costmap_ros_->isCurrent()) {
-      throw nav2_core::PlannerException("Control snapshot expired before velocity publication");
-    }
+    check_snapshot("before velocity publication");
     if (action_server_->is_cancel_requested() || !action_server_->is_server_active() ||
       !rclcpp::ok())
     {
+      reject_computed_command();
       publishZeroVelocity();
       return;
     }
     last_valid_cmd_time_ = now();
   } catch (nav2_core::PlannerException & e) {
+    reject_computed_command();
     if (failure_tolerance_ > 0 || failure_tolerance_ == -1.0) {
       controller_exception = true;
       RCLCPP_WARN_THROTTLE(
@@ -757,26 +898,63 @@ bool ControllerServer::isPoseFresh(const geometry_msgs::msg::PoseStamped & pose)
          std::abs(age) <= max_age;
 }
 
+std::optional<ControllerServer::Correction> ControllerServer::latestCorrection()
+{
+  std::lock_guard<std::mutex> lock(correction_mutex_);
+  return latest_correction_;
+}
+
+bool ControllerServer::isCorrectionFresh(const Correction & correction)
+{
+  const auto clock_type = get_clock()->get_clock_type();
+  const auto obs = rclcpp::Time(correction.correction.header.stamp, clock_type).nanoseconds();
+  const auto deadline = rclcpp::Time(correction.valid_until, clock_type).nanoseconds();
+  const auto & frame = costmap_ros_->getGlobalFrameID();
+  const auto slash = frame.find_last_of('/');
+  const std::string expected_map = slash == std::string::npos ?
+    "map" : frame.substr(0, slash + 1) + "map";
+  const bool fresh = correction.correction.child_frame_id == frame &&
+    correction.correction.header.frame_id == expected_map &&
+    nav2_util::planar_frame_utils::finiteTransform(correction.correction) &&
+    correction_snapshot::fresh(correction.valid, obs, deadline, now().nanoseconds(),
+      get_parameter("max_global_correction_age").as_double());
+  if (!fresh) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+      "[CONTROL_CORRECTION_UNAVAILABLE] valid=%d observation_ns=%lld deadline_ns=%lld now_ns=%lld",
+      correction.valid, static_cast<long long>(obs), static_cast<long long>(deadline),
+      static_cast<long long>(now().nanoseconds()));
+  }
+  return fresh;
+}
+
+bool ControllerServer::correctionStillValid(
+  const Correction & correction, const geometry_msgs::msg::PoseStamped & pose)
+{
+  if (!isCorrectionFresh(correction)) {return false;}
+  const auto latest = latestCorrection();
+  return latest && isCorrectionFresh(*latest) && !correctionJump(correction, *latest, pose);
+}
+
 bool ControllerServer::getRobotPose(geometry_msgs::msg::PoseStamped & pose)
 {
   const auto & local_frame = costmap_ros_->getGlobalFrameID();
   const auto & base_frame = costmap_ros_->getBaseFrameID();
-  const auto & path_frame = current_path_.header.frame_id.empty() ?
+  const auto & path_frame = independent_correction_ || current_path_.header.frame_id.empty() ?
     local_frame : current_path_.header.frame_id;
   const auto clock_type = get_clock()->get_clock_type();
   const auto tf = costmap_ros_->getTfBuffer();
   geometry_msgs::msg::PoseStamped current_pose;
   try {
-    // Query the whole path->base chain first. Its latest common stamp is
-    // bounded by both map->odom and odom->base, not just the faster odometry.
-    // No waiting for a future sample: the outer control loop can stop/retry.
+    // PCD mode queries only local odom->base. Legacy modes retain the
+    // exact common-time TF behavior. Never wait for a future sample.
     const auto common = tf->lookupTransform(
       path_frame, base_frame, rclcpp::Time(0, 0, clock_type),
       rclcpp::Duration::from_seconds(0.0));
     const rclcpp::Time stamp(common.header.stamp, clock_type);
     if (stamp.nanoseconds() == 0) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-        "pose_unavailable reason=zero_common_stamp path_frame=%s base_frame=%s",
+        "pose_unavailable reason=%s query_frame=%s base_frame=%s",
+        independent_correction_ ? "zero_local_stamp" : "zero_common_stamp",
         path_frame.c_str(), base_frame.c_str());
       return false;
     }
@@ -792,8 +970,10 @@ bool ControllerServer::getRobotPose(geometry_msgs::msg::PoseStamped & pose)
     current_pose.pose.orientation = local_from_base.transform.rotation;
   } catch (const tf2::TransformException & e) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-      "pose_unavailable reason=common_tf_lookup_failed path_frame=%s local_frame=%s "
-      "base_frame=%s detail=%s", path_frame.c_str(), local_frame.c_str(),
+      "pose_unavailable reason=%s query_frame=%s local_frame=%s "
+      "base_frame=%s detail=%s",
+      independent_correction_ ? "local_tf_lookup_failed" : "common_tf_lookup_failed",
+      path_frame.c_str(), local_frame.c_str(),
       base_frame.c_str(), e.what());
     return false;
   }
@@ -802,8 +982,9 @@ bool ControllerServer::getRobotPose(geometry_msgs::msg::PoseStamped & pose)
   if (!isPoseFresh(current_pose))
   {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-      "pose_unavailable reason=invalid_or_stale_common_tf age=%.3fs max_age=%.3fs "
-      "pose_stamp=%.3f now=%.3f path_frame=%s local_frame=%s",
+      "pose_unavailable reason=%s age=%.3fs max_age=%.3fs "
+      "pose_stamp=%.3f now=%.3f query_frame=%s local_frame=%s",
+      independent_correction_ ? "invalid_or_stale_local_tf" : "invalid_or_stale_common_tf",
       pose_age, max_pose_age, rclcpp::Time(current_pose.header.stamp, clock_type).seconds(),
       now().seconds(), path_frame.c_str(), local_frame.c_str());
     return false;
@@ -835,7 +1016,13 @@ ControllerServer::dynamicParametersCallback(std::vector<rclcpp::Parameter> param
       continue;
     }
 
+    if (name == "use_independent_localization_correction") {
+      result.successful = false;
+      result.reason = "Correction mode is configure-time only";
+      return result;
+    }
     if (name == "navigation_data_timeout" || name == "max_pose_age" ||
+      name == "max_global_correction_age" ||
       name == "controller_frequency")
     {
       if (type != ParameterType::PARAMETER_DOUBLE ||

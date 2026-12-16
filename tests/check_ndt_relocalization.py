@@ -38,7 +38,7 @@ def pair(index, offset, status):
 
 assert os.environ.get('ROS_LOCALHOST_ONLY') == '1' and os.environ.get('ROS_DOMAIN_ID')
 debug = bool(os.environ.get('LIO_CHECK_ITERATIONS'))
-config = Path(__file__).resolve().parents[1] / 'src/external_pkg/slam/LIO/lio_backend/config/backend.yaml'
+config = Path(__file__).resolve().parents[1] / 'src/slam/lio_backend/config/backend.yaml'
 points = [(x * .21, y * .21, z * .21, 1.) for x in range(-6, 7)
           for y in range(-5, 6) for z in range(5)]
 fields = [PointField(name=k, offset=4*i, datatype=PointField.FLOAT32, count=1)

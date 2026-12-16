@@ -37,6 +37,7 @@
  *         David V. Lu!!
  *********************************************************************/
 #include "nav2_costmap_2d/costmap_2d_publisher.hpp"
+#include "nav2_costmap_2d/lethal_grid_conversion.hpp"
 
 #include <string>
 #include <memory>
@@ -58,7 +59,8 @@ Costmap2DPublisher::Costmap2DPublisher(
   bool always_send_full_costmap,
   const std::shared_ptr<tf2_ros::Buffer> & tf_buffer,
   std::string visualization_ground_reference_frame,
-  double visualization_ground_offset_z)
+  double visualization_ground_offset_z,
+  bool publish_lethal_obstacles)
 : costmap_(costmap),
   global_frame_(global_frame),
   topic_name_(topic_name),
@@ -66,7 +68,8 @@ Costmap2DPublisher::Costmap2DPublisher(
   visualization_ground_reference_frame_(visualization_ground_reference_frame),
   visualization_ground_offset_z_(visualization_ground_offset_z),
   active_(false),
-  always_send_full_costmap_(always_send_full_costmap)
+  always_send_full_costmap_(always_send_full_costmap),
+  publish_lethal_obstacles_(publish_lethal_obstacles)
 {
   auto node = parent.lock();
   clock_ = node->get_clock();
@@ -83,6 +86,10 @@ Costmap2DPublisher::Costmap2DPublisher(
     custom_qos);
   costmap_update_pub_ = node->create_publisher<map_msgs::msg::OccupancyGridUpdate>(
     topic_name + "_updates", custom_qos);
+  if (publish_lethal_obstacles_) {
+    lethal_obstacles_pub_ = node->create_publisher<nav_msgs::msg::OccupancyGrid>(
+      "lethal_obstacles", custom_qos);
+  }
 
   // Create a service that will use the callback function to handle requests.
   costmap_service_ = node->create_service<nav2_msgs::srv::GetCostmap>(
@@ -181,6 +188,33 @@ void Costmap2DPublisher::prepareGrid()
   }
 }
 
+void Costmap2DPublisher::prepareLethalGrid()
+{
+  std::unique_lock<Costmap2D::mutex_t> lock(*(costmap_->getMutex()));
+  const double resolution = costmap_->getResolution();
+  lethal_grid_ = std::make_unique<nav_msgs::msg::OccupancyGrid>();
+  lethal_grid_->header.frame_id = global_frame_;
+  lethal_grid_->header.stamp = clock_->now();
+  lethal_grid_->info.resolution = resolution;
+  lethal_grid_->info.width = costmap_->getSizeInCellsX();
+  lethal_grid_->info.height = costmap_->getSizeInCellsY();
+
+  double wx, wy;
+  costmap_->mapToWorld(0, 0, wx, wy);
+  lethal_grid_->info.origin.position.x = wx - resolution / 2;
+  lethal_grid_->info.origin.position.y = wy - resolution / 2;
+  lethal_grid_->info.origin.position.z = visualizationGroundZ();
+  lethal_grid_->info.origin.orientation.w = 1.0;
+
+  const size_t cell_count =
+    static_cast<size_t>(lethal_grid_->info.width) * lethal_grid_->info.height;
+  lethal_grid_->data.resize(cell_count);
+  const unsigned char * costs = costmap_->getCharMap();
+  for (size_t i = 0; i < cell_count; ++i) {
+    lethal_grid_->data[i] = lethalCostToOccupancy(costs[i]);
+  }
+}
+
 void Costmap2DPublisher::prepareCostmap()
 {
   std::unique_lock<Costmap2D::mutex_t> lock(*(costmap_->getMutex()));
@@ -214,6 +248,13 @@ void Costmap2DPublisher::prepareCostmap()
 
 void Costmap2DPublisher::publishCostmap()
 {
+  if (publish_lethal_obstacles_ && lethal_obstacles_pub_ &&
+    lethal_obstacles_pub_->get_subscription_count() > 0)
+  {
+    prepareLethalGrid();
+    lethal_obstacles_pub_->publish(std::move(lethal_grid_));
+  }
+
   if (costmap_raw_pub_->get_subscription_count() > 0) {
     prepareCostmap();
     costmap_raw_pub_->publish(std::move(costmap_raw_));

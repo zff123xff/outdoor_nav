@@ -5,6 +5,8 @@
 #define NAV2_NET_SYSTEM__NET_NAVIGATOR_HPP_
 
 #include <atomic>
+#include <cstdint>
+#include "route_progress.hpp"
 #include <memory>
 #include <mutex>
 #include <string>
@@ -94,16 +96,14 @@ private:
   bool getRobotPose(geometry_msgs::msg::PoseStamped & robot_out);
   bool transformGoalToGlobalFrame(const geometry_msgs::msg::PoseStamped & goal_in,
                                    geometry_msgs::msg::PoseStamped & goal_out);
-  void sendFollowPath(const nav_msgs::msg::Path & path);
-  void cancelActiveFollowPath();
+  void sendFollowPath(const nav_msgs::msg::Path & path, double end_arc, bool final_slice);
+  void requestReplan(const std::string & reason);
+  void finishNavigation(rclcpp_action::ResultCode code);
+  void clearRoute();
   void cancelAllActive();
-  static bool sameGoalXY(const geometry_msgs::msg::PoseStamped & a,
-                         const geometry_msgs::msg::PoseStamped & b,
-                         double tol);
 
-  /** 从 route 上机器人投影处往前截取 horizon_m 长度的路径段 */
-  nav_msgs::msg::Path sliceRouteAhead(
-    const nav_msgs::msg::Path & route, double rx, double ry, double horizon_m);
+  /// Slice the immutable planner geometry without replacing its corners.
+  nav_msgs::msg::Path sliceRouteAhead(double start_arc, double end_arc) const;
 
   // ============ 参数 ============
   std::string global_frame_;
@@ -135,14 +135,13 @@ private:
   // ============ 导航数据 ============
   std::recursive_mutex state_mutex_;
   geometry_msgs::msg::PoseStamped latest_goal_;
-  geometry_msgs::msg::PoseStamped goal_snapshot_;  // 进入 PLANNING 时保存的目标快照
   nav_msgs::msg::Path mission_route_;              // 缓存的完整路网路径
-  nav_msgs::msg::Path remaining_path_;            // 剩余路径（动态裁剪，用于切片）
-
-  // ============ 工具方法 ============
-  void projectRobotOnPath(
-    const nav_msgs::msg::Path & path, double rx, double ry,
-    double & distance_out, double & arc_out, size_t & seg_idx_out);
+  RouteProgress route_progress_;
+  uint64_t generation_{0};
+  bool follow_pending_{false};
+  int replan_attempts_{0};
+  int max_replan_attempts_{2};
+  std::chrono::steady_clock::time_point next_replan_time_{};
 
   // ============ EXECUTING 状态下发 FollowPath 的节流控制 ============
   std::chrono::steady_clock::time_point last_follow_send_time_;

@@ -45,3 +45,10 @@ target_link_libraries(test_robot_utils ${library_name})
 ament_add_gtest(test_validation_messages test_validation_messages.cpp)
 ament_target_dependencies(test_validation_messages rclcpp_lifecycle)
 target_link_libraries(test_validation_messages ${library_name})
+
+# Preserve the shared planar projection regression when retiring the RPP package.
+ament_add_gtest(test_planar_frame_utils test_planar_frame_utils.cpp)
+ament_target_dependencies(test_planar_frame_utils rclcpp geometry_msgs nav_msgs tf2 tf2_geometry_msgs)
+target_include_directories(test_planar_frame_utils PRIVATE ../include)
+target_compile_features(test_planar_frame_utils PRIVATE cxx_std_17)
+target_link_libraries(test_planar_frame_utils ${library_name})

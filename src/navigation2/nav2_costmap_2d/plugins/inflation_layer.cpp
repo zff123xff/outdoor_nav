@@ -96,7 +96,7 @@ InflationLayer::onInitialize()
     if (!node) {
       throw std::runtime_error{"Failed to lock node"};
     }
-    node->get_parameter(name_ + "." + "enabled", enabled_);
+    enabled_ = node->get_parameter(name_ + "." + "enabled").as_bool();
     node->get_parameter(name_ + "." + "inflation_radius", inflation_radius_);
     node->get_parameter(name_ + "." + "cost_scaling_factor", cost_scaling_factor_);
     node->get_parameter(name_ + "." + "inflate_unknown", inflate_unknown_);
@@ -166,8 +166,10 @@ void
 InflationLayer::onFootprintChanged()
 {
   std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
-  //inscribed_radius_ = layered_costmap_->getInscribedRadius();
-  inscribed_radius_ = layered_costmap_->getCircumscribedRadius();
+  // Only the inscribed circle is guaranteed to collide for every robot
+  // orientation. Using the circumscribed radius here marks diagonal free
+  // space as lethal and can close otherwise traversable narrow passages.
+  inscribed_radius_ = layered_costmap_->getInscribedRadius();
   cell_inflation_radius_ = cellDistance(inflation_radius_);
   computeCaches();
   need_reinflation_ = true;

@@ -1,0 +1,119 @@
+/**:
+    ros__parameters:
+        feature_extract_enable: false
+        point_filter_num: 3
+        max_iteration: 3
+        filter_size_surf: 0.3
+        filter_size_map: 0.3
+        cube_side_length: 1000.0
+        runtime_pos_log_enable: false
+        map_file_path: "./test.pcd"
+
+        recovery:
+            quality:
+                minimum_frames: 5
+                minimum_span_s: 0.4
+                maximum_residual_m: 0.15
+                minimum_planes: 20
+                minimum_geometry_ratio: 0.00001
+                maximum_speed_mps: 3.0
+                maximum_acceleration_mps2: 3.0
+                maximum_position_error_m: 0.15
+                maximum_angular_rate_radps: 2.0
+                maximum_gyro_bias_radps: 0.2
+                maximum_accel_bias_mps2: 2.0
+                maximum_gravity_tilt_rad: 0.2
+                covariance_symmetry_tolerance: 0.00000001
+                covariance_psd_tolerance: 0.0000000001
+                maximum_lidar_age_s: 0.015
+
+        sync:
+            mid360_imu_wait_timeout_s: 0.5 # Drop a stale LiDAR frame if its IMU end bracket never arrives; retain IMU samples.
+
+        imu_history:
+            duration_s: 0.5 # Persistent IMU pose history for deskewing overlapped scan prefixes.
+            max_nodes: 256 # Hard node bound; oldest poses are pruned first.
+
+        imu_gap:
+            normal_gap_s: 0.015 # Experimental MID360 cadence boundary; not hardware-validated.
+            max_tolerable_gap_s: 0.080 # Existing severe-gap boundary; intentionally not enlarged.
+            gyr_noise_density_sq: 0.01 # Engineering gyro noise intensity (rad/s)^2/Hz; not hardware-calibrated.
+            acc_noise_density_sq: 0.25 # Engineering acceleration noise intensity (m/s^2)^2/Hz; not hardware-calibrated.
+            max_degraded_duration_s: 1.0
+            max_degraded_frames: 10
+
+        recovery:
+            # One fault is bounded by waiting + candidate + one controlled retry.
+            overall_timeout_s: 8.0 # 3 s waiting + 3 s candidate lifetime + margin
+            waiting_timeout_s: 3.0 # ~5x the 0.6 s needed for one 5-frame/0.5 s window
+            no_progress_timeout_s: 2.0 # 20 candidate frames without accepted progress
+            max_timeout_retries: 1 # then an explicit BLOCKED state, never silent NORMAL
+            max_candidate_scans: 25 # 5 acceptance frames + ~20 tolerated observation failures
+            max_candidate_duration_s: 3.0 # 25 scans x 100 ms, inside the overall bound
+            quality:
+                # A tolerable IMU gap (normal..max_tolerable) is propagated with
+                # gap process noise, so it may join quality acceptance. Set false
+                # to require strictly normal IMU cadence for acceptance.
+                accept_tolerable_gap_propagation: true
+
+        common:
+            lid_topic:  "/livox/lidar"
+            imu_topic:  "/livox/imu"
+            odom_frame: "odom"
+            body_frame: "imu_link"
+            time_sync_en: false         # ONLY turn on when external time synchronization is really not possible
+            time_offset_lidar_to_imu: 0.0 # Time offset between lidar and IMU calibrated by other algorithms, e.g. LI-Init (can be found in README).
+                                        # This param will take effect no matter what time_sync_en is. So if the time offset is not known exactly, please set as 0.0
+
+        preprocess:
+            lidar_type: 4                # MID360 driver publishes timestamped PointCloud2, handled by mid360_handler.
+            scan_line:  4
+            blind: 0.5
+            timestamp_unit: 3
+            scan_rate: 10
+
+        mapping:
+            acc_cov: 0.1
+            gyr_cov: 0.1
+            b_acc_cov: 0.0001
+            b_gyr_cov: 0.0001
+            fov_degree:    360.0
+            det_range:     100.0
+            # extrinsic_est_en/T/R are supplied by the active launch from the
+            # shared sensor-mount configuration; do not add profile copies.
+
+        scheduler:
+            # Only RViz/world and effect preview clouds may coalesce; leave false
+            # if a recording workflow requires every registered world scan.
+            async_preview_publish: true
+
+        publish:
+            path_en: true                # true: publish Path
+            effect_map_en: false         # true: publish Effects
+            map_en: false                 # true: publish Map cloud
+            scan_publish_en:  true       # false: close all the point cloud output
+            dense_publish_en: true       # Publish the full registered scan for RViz inspection.
+            scan_bodyframe_pub_en: true  # true: output the point cloud scans in IMU-body-frame
+
+        pcd_save:
+            pcd_save_en: true
+            interval: -1                 # how many LiDAR frames saved in each pcd file; 
+                                        # -1 : all frames will be saved in ONE pcd file, may lead to memory crash when having too much frames.
+
+        dynamic_clear:
+            enabled: false
+            dry_run: true
+            topic: dynamic_removed_voxels
+            voxel_size: 0.30
+            backend_evidence_window_s: 5.0
+            min_free_frames: 5
+            max_candidate_age_s: 0.5
+            max_success_gap_s: 0.5
+            max_range_m: 10.0
+            max_voxels_per_update: 8
+            max_points_per_update: 32
+            max_delete_fraction: 0.005
+            min_map_points: 500
+            min_effective_matches: 50
+            max_input_candidates: 3000
+            soft_budget_ms: 5.0

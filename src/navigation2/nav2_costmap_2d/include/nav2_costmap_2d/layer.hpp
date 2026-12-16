@@ -37,6 +37,7 @@
 #ifndef NAV2_COSTMAP_2D__LAYER_HPP_
 #define NAV2_COSTMAP_2D__LAYER_HPP_
 
+#include <atomic>
 #include <string>
 #include <vector>
 #include <unordered_set>
@@ -44,6 +45,7 @@
 #include "tf2_ros/buffer.h"
 #include "rclcpp/rclcpp.hpp"
 #include "nav2_costmap_2d/costmap_2d.hpp"
+#include "nav2_costmap_2d/observation_freshness.hpp"
 #include "nav2_costmap_2d/layered_costmap.hpp"
 #include "nav2_util/lifecycle_node.hpp"
 
@@ -136,13 +138,14 @@ public:
    */
   bool isCurrent() const
   {
-    return current_;
+    return current_.load() && (!observation_freshness_.enabled() ||
+           (clock_ && observation_freshness_.validAt(clock_->now().nanoseconds())));
   }
 
   /**@brief Gets whether the layer is enabled. */
   bool isEnabled() const
   {
-    return enabled_;
+    return enabled_.load();
   }
 
   /** @brief Convenience function for layered_costmap_->getFootprint(). */
@@ -177,10 +180,11 @@ protected:
    */
   virtual void onInitialize() {}
 
-  bool current_;
+  std::atomic<bool> current_{false};
+  ObservationFreshness observation_freshness_;
   // Currently this var is managed by subclasses.
   // TODO(bpwilcox): make this managed by this class and/or container class.
-  bool enabled_;
+  std::atomic<bool> enabled_{false};
 
   // Names of the parameters declared on the ROS node
   std::unordered_set<std::string> local_params_;

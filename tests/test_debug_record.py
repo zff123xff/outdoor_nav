@@ -156,7 +156,7 @@ def test_script_config_is_valid():
 
 
 def test_fast_lio_debug_message_contract_exists():
-    message = ROOT / 'src/external_pkg/slam/LIO/FAST_LIO/msg/LioDebugInfo.msg'
+    message = ROOT / 'src/slam/FAST_LIO/msg/LioDebugInfo.msg'
     text = message.read_text(encoding='utf-8')
     for field in ('std_msgs/Header header', 'float64 sport_header_stamp',
                   'float32[3] p_vel', 'uint8 gate_result', 'uint8 skip_reason',

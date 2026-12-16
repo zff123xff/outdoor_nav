@@ -1,0 +1,108 @@
+/**:
+  ros__parameters:
+    # Cubic leaf widths (m). Omitted widths inherit legacy voxel_size.
+    registration_source_voxel_size: 0.10
+    registration_target_voxel_size: 0.10
+    prior_geometry_voxel_size: 0.10  # m, immutable prior PCD in continued mapping only
+    incremental_map_voxel_size: 0.10
+    keyframe_voxel_size: 0.10
+    loop_closure_voxel_size: 0.10
+    evidence_voxel_size: 0.10
+    raycast_source_voxel_size: 0.10
+    output_map_voxel_size: 0.10
+    # Dimensionless multiples of evidence_voxel_size
+    ray_step_ratio: 0.5
+    ray_endpoint_margin_ratio: 1.5
+    ndt_overlap_distance: 0.20  # m, diagnostics only
+
+    # NDT localization acceptance limits.
+    max_fitness: 2.0  # Maximum accepted NDT fitness score; lower scores indicate a closer point-cloud match.
+    max_alignment_translation: 2.0  # Maximum NDT correction from its candidate base_link pose, in meters.
+    max_alignment_angle: 0.6  # Maximum NDT correction from its candidate base_link pose, in radians.
+
+    # PCL 1.12.1 NDT solve settings. Translation epsilon is specified in meters
+    # and squared internally for PCL's transformation-epsilon interface.
+    ndt_resolution: 1.0
+    ndt_step_size: 0.1
+    ndt_max_iterations: 35
+    ndt_translation_epsilon_m: 0.01
+    ndt_rotation_epsilon_deg: 0.1
+
+    # Initial quality thresholds. Require map/device data calibration before production use.
+    quality_inlier_distance_m: 0.30
+    quality_min_overlap_ratio: 0.60
+    quality_max_inlier_rmse_m: 0.20
+    quality_max_full_rmse_m: 0.50
+    quality_high_overlap_ratio: 0.80
+    quality_high_inlier_rmse_m: 0.15
+    quality_high_full_rmse_m: 0.35
+
+    # Localization TF is driven by real, validated odometry timestamps, not NDT completion.
+    # Stop refreshing TF if odom or the last accepted NDT observation exceeds its budget.
+    # Correction age is an initial engineering limit; validate drift on the robot.
+    localization_tf_max_odom_age_s: 0.30
+    localization_tf_max_correction_age_s: 2.0
+
+    # Bounded request budget; logical timeout does not interrupt an active PCL align().
+    relocalization_data_wait_timeout_s: 3.0
+    relocalization_request_timeout_s: 15.0
+    relocalization_max_frame_attempts: 3
+    relocalization_max_full_search_runs: 1
+    relocalization_max_total_ndt_calls: 80
+
+    relocalization_local_xy_radius_m: 0.5
+    relocalization_local_xy_step_m: 0.5
+    relocalization_local_yaw_radius_deg: 5.0
+    relocalization_local_yaw_step_deg: 5.0
+
+    # Map region used as the NDT target around the current predicted base_link pose.
+    localization_radius: 20.0  # Half-width of the cubic map crop, in meters.
+
+    # Search grid around a clicked initialpose (base_link); yaw values are in degrees.
+    initial_pose_search_xy: 2.0  # Search extent independently in X and Y, in meters.
+    initial_pose_search_step: 1.0  # Candidate spacing in X and Y, in meters.
+    initial_pose_search_yaw_deg: 15.0  # Search extent in yaw around the clicked pose, in degrees.
+    initial_pose_search_yaw_step_deg: 15.0  # Candidate yaw spacing, in degrees.
+
+    # Aggregate timings (opt in). Period in seconds, range 0.1 to 86400.
+    performance_statistics_enabled: false
+    performance_statistics_period_s: 5.0
+
+    static_map_use_dda: false
+    online_dynamic:
+      enabled: true
+      voxel_size: 0.30
+      ray_max_length: 15.0
+      ray_start_margin_m: 0.50
+      ray_endpoint_margin_ratio: 1.5
+      update_interval_frames: 3
+      evidence_window_s: 5.0
+      candidate_max_age_s: 1.0
+      min_hit_frames: 3
+      min_free_frames: 5
+      max_rays_per_update: 600
+      max_input_points: 60000
+      max_frame_voxels: 40000
+      max_tracked_voxels: 120000
+      max_published_voxels: 3000
+      computation_budget_ms: 30.0
+      max_pair_age_s: 1.0
+      max_future_stamp_s: 0.10
+      reset_gap_s: 1.5
+      clock_rollback_s: 0.5
+      reset_translation_m: 1.0
+      reset_rotation_deg: 35.0
+      max_cloud_bytes: 8000000
+
+    # Robust online localization quality
+    quality_robust_distance_cap_m: 1.0
+    quality_max_robust_rmse_m: 0.50
+    quality_high_robust_rmse_m: 0.35
+
+    # Minimum geometry observability for ACCEPTABLE
+    quality_min_geometry_eigenvalue_ratio: 0.001
+
+    # High-confidence early exit
+    relocalization_allow_high_confidence_early_exit: true
+    relocalization_high_max_xy_correction_m: 2.0
+    relocalization_high_max_yaw_correction_deg: 30.0

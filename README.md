@@ -1,3 +1,5 @@
+> **Current local navigation (TEB migration):** Go2-W uses TEB as the only controller. RPP/Theta* local repair and PathHysteresis have been retired. Global NavFn / Straight Planner remain. Global and local costmaps no longer load InflationLayer. See [TEB integration](docs/TEB_INTEGRATION.md) for dependency setup, topics, and validation. Historical RPP audit documents describe previous revisions only.
+
 # outdoor_nav
 
 Go2-W 的 ROS 2 Humble 导航工作区，支持独立仿真器与实机。任务入口、队列和四类基元执行器都由本仓库启动。

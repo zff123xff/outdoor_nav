@@ -42,6 +42,8 @@ nav2_util::CallbackReturn StraightPlanner::on_configure(const rclcpp_lifecycle::
   }
   tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, this, false);
+  global_path_pub_ = create_publisher<nav_msgs::msg::Path>(
+    "global_path", rclcpp::QoS(1).reliable().transient_local());
   action_client_ = rclcpp_action::create_client<FollowPath>(this, action_name_, reentrant_group_);
   goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>("goal_pose", 10,
     std::bind(&StraightPlanner::onGoal, this, std::placeholders::_1));
@@ -93,8 +95,17 @@ nav2_util::CallbackReturn StraightPlanner::on_configure(const rclcpp_lifecycle::
   timer_->cancel();
   return nav2_util::CallbackReturn::SUCCESS;
 }
+void StraightPlanner::clearGlobalPath()
+{
+  if (!global_path_pub_ || !global_path_pub_->is_activated()) {return;}
+  nav_msgs::msg::Path empty;
+  empty.header.frame_id = global_frame_;
+  empty.header.stamp = now();
+  global_path_pub_->publish(empty);
+}
 void StraightPlanner::cancelFollowPath()
 {
+  clearGlobalPath();
   ++generation_;
   if (active_goal_handle_ && action_client_) {action_client_->async_cancel_goal(active_goal_handle_);}
   active_goal_handle_.reset();
@@ -102,6 +113,7 @@ void StraightPlanner::cancelFollowPath()
 }
 void StraightPlanner::finishGoal(bool success)
 {
+  clearGlobalPath();
   ++generation_;
   goal_valid_ = false;
   follow_path_pending_ = false;
@@ -116,17 +128,32 @@ void StraightPlanner::finishGoal(bool success)
 }
 nav2_util::CallbackReturn StraightPlanner::on_activate(const rclcpp_lifecycle::State &)
 {
-  createBond(); timer_->reset(); return nav2_util::CallbackReturn::SUCCESS;
+  createBond();
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    global_path_pub_->on_activate();
+    clearGlobalPath();
+  }
+  timer_->reset();
+  return nav2_util::CallbackReturn::SUCCESS;
 }
 nav2_util::CallbackReturn StraightPlanner::on_deactivate(const rclcpp_lifecycle::State &)
 {
   timer_->cancel();
-  {std::lock_guard<std::mutex> lock(state_mutex_); cancelFollowPath(); finishGoal(false);}
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    cancelFollowPath(); finishGoal(false);
+    global_path_pub_->on_deactivate();
+  }
   destroyBond(); return nav2_util::CallbackReturn::SUCCESS;
 }
 nav2_util::CallbackReturn StraightPlanner::on_cleanup(const rclcpp_lifecycle::State &)
 {
-  {std::lock_guard<std::mutex> lock(state_mutex_); cancelFollowPath(); finishGoal(false); navigation_goal_pending_ = false;}
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    cancelFollowPath(); finishGoal(false); navigation_goal_pending_ = false;
+    global_path_pub_.reset();
+  }
   navigation_server_.reset(); goal_sub_.reset(); stop_sub_.reset(); area_search_sub_.reset();
   timer_.reset(); action_client_.reset(); tf_listener_.reset(); tf_buffer_.reset();
   return nav2_util::CallbackReturn::SUCCESS;
@@ -267,5 +294,10 @@ void StraightPlanner::onPlanTick()
     finishGoal(success);
   };
   action_client_->async_send_goal(request, options);
+  // Show exactly the same map-frame path submitted to FollowPath. Do not
+  // regenerate a display-only line or change it while the action is active.
+  if (global_path_pub_ && global_path_pub_->is_activated()) {
+    global_path_pub_->publish(request.path);
+  }
 }
 }  // namespace nav2_straight_planner

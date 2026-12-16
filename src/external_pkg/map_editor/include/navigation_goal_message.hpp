@@ -42,7 +42,7 @@ inline bool navigationActionHasServer(const QString &actionInfo)
     return match.hasMatch() && match.captured(1).toInt() > 0;
 }
 
-enum class NavigationCellState { Free, Outside, Unknown, Occupied, Invalid };
+enum class NavigationCellState { Free, SoftInflated, Outside, Unknown, Occupied, Invalid };
 
 inline NavigationCellState checkNavigationOccupancyCell(const QByteArray &data,
                                                         int width, int height, double resolution,
@@ -62,5 +62,17 @@ inline NavigationCellState checkNavigationOccupancyCell(const QByteArray &data,
         return NavigationCellState::Outside;
     const int value = static_cast<signed char>(data[row * width + col]);
     if (value < 0) return NavigationCellState::Unknown;
-    return value == 0 ? NavigationCellState::Free : NavigationCellState::Occupied;
+    // Nav2 Costmap2DPublisher maps raw costs 1..252 to OccupancyGrid 1..98,
+    // inscribed cost 253 to 99, lethal cost 254 to 100, and unknown to -1.
+    // Soft inflation is a path preference, not a hard goal rejection.
+    if (value >= 99) return NavigationCellState::Occupied;
+    return value == 0 ? NavigationCellState::Free : NavigationCellState::SoftInflated;
+}
+
+// Admission is deliberately weaker than path feasibility. Unknown is sent to
+// the planner; only its runtime allow_unknown policy decides reachability.
+inline bool navigationGoalCellMaySubmit(NavigationCellState state)
+{
+    return state == NavigationCellState::Free || state == NavigationCellState::SoftInflated ||
+           state == NavigationCellState::Unknown;
 }

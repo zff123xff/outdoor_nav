@@ -62,3 +62,21 @@ TEST(NavfnTest, testDynamicParameter)
   EXPECT_EQ(node->get_parameter("test.allow_unknown").as_bool(), true);
   EXPECT_EQ(node->get_parameter("test.use_final_approach_orientation").as_bool(), true);
 }
+
+TEST(NavfnTest, AllowedUnknownUsesNeutralPrivateCost)
+{
+  nav2_navfn_planner::NavFn planner(5, 5);
+  std::vector<unsigned char> map(25, 0);
+  map[11] = COST_UNKNOWN_ROS;
+  map[12] = COST_OBS;
+  map[13] = COST_OBS_ROS;
+  map[14] = 100;
+  planner.setCostmap(map.data(), true, true);
+  EXPECT_EQ(planner.costarr[11], COST_NEUTRAL);
+  EXPECT_EQ(planner.costarr[12], COST_OBS);
+  EXPECT_EQ(planner.costarr[13], COST_OBS);
+  EXPECT_EQ(planner.costarr[14], 130);
+  EXPECT_EQ(map[11], COST_UNKNOWN_ROS);
+  planner.setCostmap(map.data(), true, false);
+  EXPECT_EQ(planner.costarr[11], COST_OBS);
+}

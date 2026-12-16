@@ -1,6 +1,6 @@
 # LIO Backend 点云链路审计与复验
 
-审计基线为本次修改前的工作区文件，包含当时未提交的修改。以下旧行号对应该快照，源码位于 `src/external_pkg/slam/LIO/lio_backend/src/backend_node.cpp`。未更改 FAST-LIO、TF 主树、外参、NDT 模型及接受条件、Ceres 约束或静态判定阈值。
+审计基线为本次修改前的工作区文件，包含当时未提交的修改。以下旧行号对应该快照，源码位于 `src/slam/lio_backend/src/backend_node.cpp`。未更改 FAST-LIO、TF 主树、外参、NDT 模型及接受条件、Ceres 约束或静态判定阈值。
 
 ## 旧链路与参数迁移
 
