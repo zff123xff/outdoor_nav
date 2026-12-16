@@ -43,6 +43,7 @@ message(STATUS "${CMAKE_MODULE_PATH}")
 find_package(SUITESPARSE REQUIRED)
 find_package(G2O REQUIRED)
 find_package(Boost REQUIRED)
+find_package(Threads REQUIRED)
 
 find_package(Eigen3 REQUIRED)
 set(EXTERNAL_INCLUDE_DIRS ${SUITESPARSE_INCLUDE_DIRS} ${G2O_INCLUDE_DIR})
@@ -97,7 +98,7 @@ ament_target_dependencies(teb_local_planner
    ${ament_dependencies}
 )
 target_link_libraries(teb_local_planner
-   ${EXTERNAL_LIBS} Eigen3::Eigen
+   ${EXTERNAL_LIBS} Eigen3::Eigen Threads::Threads
 )
 
 target_compile_definitions(teb_local_planner PUBLIC "PLUGINLIB__DISABLE_BOOST_FUNCTIONS")
@@ -136,6 +137,9 @@ pluginlib_export_plugin_description_file(nav2_core teb_local_planner_plugin.xml)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_latest_visual_batch test/test_latest_visual_batch.cpp)
+  target_include_directories(test_latest_visual_batch PRIVATE include)
+  target_link_libraries(test_latest_visual_batch Threads::Threads)
   ament_add_gtest(test_heading_alignment test/test_heading_alignment.cpp)
   target_include_directories(test_heading_alignment PRIVATE include)
   ament_add_gtest(test_lethal_geometry test/test_lethal_geometry.cpp)

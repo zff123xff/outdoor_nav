@@ -54,6 +54,11 @@
 
 // std
 #include <iterator>
+#include <functional>
+#include <thread>
+#include <utility>
+#include <vector>
+#include "teb_local_planner/latest_visual_batch.h"
 
 #include <nav2_util/lifecycle_node.hpp>
 
@@ -87,6 +92,11 @@ public:
    * @param cfg const reference to the TebConfig class for parameters
    */
   TebVisualization(const rclcpp_lifecycle::LifecycleNode::SharedPtr & nh, const TebConfig& cfg);
+  ~TebVisualization();
+
+  // Serial control/lifecycle owner builds complete batches of value messages.
+  void beginCycle() noexcept;
+  void finishCycle() noexcept;
   
   /** @name Publish to topics */
   //@{
@@ -254,6 +264,24 @@ protected:
   const TebConfig* cfg_; //!< Config class that stores and manages all related parameters
   
   bool initialized_; //!< Keeps track about the correct initialization of this class
+
+  using PublishBatch = std::vector<std::function<void()>>;
+  mutable PublishBatch staging_;  // control/lifecycle owner only
+  LatestVisualBatch<PublishBatch> mailbox_;
+  std::thread worker_;
+  void publishLoop() noexcept;
+  void stopWorker(bool drain);
+
+  // Capture only a publisher handle and an owned ROS message. The worker
+  // never reads config, TEB vertices, obstacles, costmap or the staging vector.
+  template<class Publisher, class Message>
+  void stageMessage(const Publisher &pub, Message message) const
+  {
+    if (!pub) return;
+    staging_.emplace_back([pub, message=std::move(message)]() {
+      pub->publish(message);
+    });
+  }
 
     
 public:

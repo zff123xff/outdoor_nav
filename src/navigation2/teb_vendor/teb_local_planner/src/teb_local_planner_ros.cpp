@@ -323,8 +323,12 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   cmd_vel.twist.angular.z = 0;
 
   const auto cycle_start = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> cfg_lock(cfg_->configMutex());
+  std::lock_guard<std::mutex> via_lock(via_point_mutex_);
+  visualization_->beginCycle();
   // Clear stale accepted paths on any failed attempt. Preserve the current
-  // rejected candidate for inspection; never advertise it as executable.
+  // rejected candidate for inspection. Stage one complete snapshot even on
+  // early returns or exceptions; no DDS calls on the control thread.
   struct PlanDisplayGuard {
     TebVisualizationPtr visual;
     bool candidate{false};
@@ -334,10 +338,9 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
         if (!candidate) {visual->clearCandidatePlan();}
         if (!accepted) {visual->clearLocalPlan();}
       } catch (...) {} // diagnostic publication cannot mask control failure
+      visual->finishCycle();
     }
   } display{visualization_};
-  std::lock_guard<std::mutex> cfg_lock(cfg_->configMutex());
-  std::lock_guard<std::mutex> via_lock(via_point_mutex_);
   if (pose.header.frame_id != cfg_->map_frame || !nav2_util::planar_frame_utils::finitePose(pose) ||
       !std::isfinite(velocity.linear.x) || !std::isfinite(velocity.linear.y) ||
       !std::isfinite(velocity.angular.z) || global_plan_.empty() ||
@@ -544,13 +547,15 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   const double plan_ms = perf_elapsed(perf_start);
   perf_start = std::chrono::steady_clock::now();
   if (success) {
-    if (auto single = std::dynamic_pointer_cast<TebOptimalPlanner>(planner_)) {
-      display.candidate = visualization_->publishCandidatePlan(single->teb());
-    } else if (auto multi = std::dynamic_pointer_cast<HomotopyClassPlanner>(planner_)) {
-      if (auto best = multi->bestTeb()) {
-        display.candidate = visualization_->publishCandidatePlan(best->teb());
+    try {
+      if (auto single = std::dynamic_pointer_cast<TebOptimalPlanner>(planner_)) {
+        display.candidate = visualization_->publishCandidatePlan(single->teb());
+      } else if (auto multi = std::dynamic_pointer_cast<HomotopyClassPlanner>(planner_)) {
+        if (auto best = multi->bestTeb()) {
+          display.candidate = visualization_->publishCandidatePlan(best->teb());
+        }
       }
-    }
+    } catch (...) {}  // visualization is diagnostic only
   }
   if (!success)
   {
@@ -663,11 +668,13 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   
   // Now visualize everything    
   perf_start = std::chrono::steady_clock::now();
-  planner_->visualize();
-  display.accepted = true;
-  visualization_->publishObstacles(obstacles_);
-  visualization_->publishViaPoints(via_points_);
-  visualization_->publishGlobalPlan(global_plan_);
+  try {
+    planner_->visualize();
+    display.accepted = true;
+    visualization_->publishObstacles(obstacles_);
+    visualization_->publishViaPoints(via_points_);
+    visualization_->publishGlobalPlan(global_plan_);
+  } catch (...) {}  // visualization is diagnostic only
   
   RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
     "[TEB_STAGE_PERF] obstacle_ms=%.2f plan_ms=%.2f candidate_ms=%.2f feasibility_ms=%.2f feasibility_lock_ms=%.2f command_ms=%.2f visualize_ms=%.2f",

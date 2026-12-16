@@ -39,44 +39,99 @@
 // ros stuff
 #include "teb_local_planner/visualization.h"
 #include "teb_local_planner/optimal_planner.h"
+#include <chrono>
+#include <exception>
+#include <algorithm>
 
 namespace teb_local_planner
 {
 
-void publishPlan(const std::vector<geometry_msgs::msg::PoseStamped>& path,
-                 rclcpp::Publisher<nav_msgs::msg::Path> *pub) {
-    if(path.empty())
-        return;
-
-    nav_msgs::msg::Path gui_path;
-    gui_path.poses.resize(path.size());
-    gui_path.header.frame_id = path[0].header.frame_id;
-    gui_path.header.stamp = path[0].header.stamp;
-
-    // Extract the plan in world co-ordinates, we assume the path is all in the same frame
-    for(unsigned int i=0; i < path.size(); i++){
-      gui_path.poses[i] = path[i];
-    }
-
-    pub->publish(gui_path);
+static nav_msgs::msg::Path makePlan(const std::vector<geometry_msgs::msg::PoseStamped>& path)
+{
+  nav_msgs::msg::Path msg;
+  if (!path.empty()) {
+    msg.header = path.front().header;
+    msg.poses = path;
+  }
+  return msg;
 }
 
 TebVisualization::TebVisualization(const rclcpp_lifecycle::LifecycleNode::SharedPtr & nh, const TebConfig& cfg) : nh_(nh), cfg_(&cfg), initialized_(false)
 {
 }
 
+TebVisualization::~TebVisualization()
+{
+  stopWorker(false);
+}
+
+void TebVisualization::beginCycle() noexcept
+{
+  staging_.clear();
+}
+
+void TebVisualization::finishCycle() noexcept
+{
+  try {
+    if (!staging_.empty()) mailbox_.submit(std::move(staging_));
+  } catch (...) {
+    // Diagnostic memory/queue failure must not change the control result.
+  }
+  staging_.clear();
+}
+
+void TebVisualization::stopWorker(bool drain)
+{
+  mailbox_.close(drain);
+  if (worker_.joinable()) worker_.join();
+  staging_.clear();
+}
+
+void TebVisualization::publishLoop() noexcept
+{
+  using Clock = std::chrono::steady_clock;
+  std::size_t replaced=0, batches=0, errors=0;
+  double max_publish_ms=0.;
+  auto last_report=Clock::now();
+  try {
+    PublishBatch batch;
+    while (mailbox_.waitTake(batch, replaced)) {
+      const auto start=Clock::now();
+      for (const auto &job : batch) {
+        try {job();} catch (...) {++errors;}
+      }
+      batch.clear();
+      ++batches;
+      max_publish_ms=std::max(max_publish_ms,
+        std::chrono::duration<double,std::milli>(Clock::now()-start).count());
+      const auto now=Clock::now();
+      if (now-last_report >= std::chrono::seconds(5)) {
+        RCLCPP_INFO(nh_->get_logger(),
+          "[TEB_VIS_ASYNC] published_batches=%zu replaced_total=%zu errors=%zu max_publish_ms=%.2f",
+          batches, replaced, errors, max_publish_ms);
+        batches=errors=0;
+        max_publish_ms=0.;
+        last_report=now;
+      }
+    }
+  } catch (...) {
+    // Do not let exceptions escape the thread; stop accepting debug batches.
+    try {mailbox_.close(false);} catch (...) {}
+  }
+}
+
 void TebVisualization::publishGlobalPlan(const std::vector<geometry_msgs::msg::PoseStamped>& global_plan) const
 {
   if ( printErrorWhenNotInitialized() )
     return;
-  publishPlan(global_plan, global_plan_pub_.get());
+  if (!global_plan.empty()) stageMessage(global_plan_pub_, makePlan(global_plan));
 }
 
 void TebVisualization::publishLocalPlan(const std::vector<geometry_msgs::msg::PoseStamped>& local_plan) const
 {
   if ( printErrorWhenNotInitialized() )
     return;
-  publishPlan(local_plan, local_plan_pub_.get());
+  if (!local_plan.empty()) stageMessage(local_plan_pub_, makePlan(local_plan));
 }
 
 bool TebVisualization::publishCandidatePlan(const TimedElasticBand& teb) const
@@ -97,7 +152,7 @@ bool TebVisualization::publishCandidatePlan(const TimedElasticBand& teb) const
     p.toPoseMsg(pose.pose);
     path.poses.push_back(pose);
   }
-  candidate_plan_pub_->publish(path);
+  stageMessage(candidate_plan_pub_, std::move(path));
   return true;
 }
 
@@ -107,7 +162,7 @@ void TebVisualization::clearCandidatePlan() const
   nav_msgs::msg::Path path;
   path.header.frame_id = cfg_->map_frame;
   path.header.stamp = nh_->now();
-  candidate_plan_pub_->publish(path);
+  stageMessage(candidate_plan_pub_, std::move(path));
 }
 
 void TebVisualization::clearLocalPlan() const
@@ -116,11 +171,11 @@ void TebVisualization::clearLocalPlan() const
   nav_msgs::msg::Path path;
   path.header.frame_id = cfg_->map_frame;
   path.header.stamp = nh_->now();
-  local_plan_pub_->publish(path);
+  stageMessage(local_plan_pub_, path);
   if (teb_poses_pub_ && teb_poses_pub_->is_activated()) {
     geometry_msgs::msg::PoseArray poses;
     poses.header = path.header;
-    teb_poses_pub_->publish(poses);
+    stageMessage(teb_poses_pub_, std::move(poses));
   }
 }
 
@@ -151,8 +206,8 @@ void TebVisualization::publishLocalPlanAndPoses(const TimedElasticBand& teb) con
       teb_path.poses.push_back(pose);
       teb_poses.poses.push_back(pose.pose);
     }
-    local_plan_pub_->publish(teb_path);
-    teb_poses_pub_->publish(teb_poses);
+    stageMessage(local_plan_pub_, std::move(teb_path));
+    stageMessage(teb_poses_pub_, std::move(teb_poses));
 }
 
 
@@ -177,7 +232,7 @@ void TebVisualization::publishRobotFootprintModel(const PoseSE2& current_pose, c
     marker_it->ns = ns;
     marker_it->id = idx;
     marker_it->lifetime = rclcpp::Duration(2, 0);
-    teb_marker_pub_->publish(*marker_it);
+    stageMessage(teb_marker_pub_, std::move(*marker_it));
   }
   
 }
@@ -246,7 +301,7 @@ void TebVisualization::publishObstacles(const ObstContainer& obstacles) const
     marker.color.g = 0.0;
     marker.color.b = 0.0;
 
-    teb_marker_pub_->publish( marker );
+    stageMessage(teb_marker_pub_, std::move(marker));
   }
   
   // Visualize circular obstacles
@@ -279,7 +334,7 @@ void TebVisualization::publishObstacles(const ObstContainer& obstacles) const
       marker.color.g = 1.0;
       marker.color.b = 0.0;
 
-      teb_marker_pub_->publish( marker );
+      stageMessage(teb_marker_pub_, std::move(marker));
     }
   }
 
@@ -320,7 +375,7 @@ void TebVisualization::publishObstacles(const ObstContainer& obstacles) const
       marker.color.g = 1.0;
       marker.color.b = 0.0;
       
-      teb_marker_pub_->publish( marker );
+      stageMessage(teb_marker_pub_, std::move(marker));
     }
   }
   
@@ -370,7 +425,7 @@ void TebVisualization::publishObstacles(const ObstContainer& obstacles) const
       marker.color.g = 0.0;
       marker.color.b = 0.0;
       
-      teb_marker_pub_->publish( marker );
+      stageMessage(teb_marker_pub_, std::move(marker));
     }
   }
 }
@@ -407,7 +462,7 @@ void TebVisualization::publishViaPoints(const std::vector< Eigen::Vector2d, Eige
   marker.color.g = 0.0;
   marker.color.b = 1.0;
 
-  teb_marker_pub_->publish( marker );
+  stageMessage(teb_marker_pub_, std::move(marker));
 }
 
 void TebVisualization::publishTebContainer(const TebOptPlannerContainer& teb_planner, const std::string& ns)
@@ -459,7 +514,7 @@ if ( printErrorWhenNotInitialized() )
   marker.color.g = 1.0;
   marker.color.b = 0.0;
 
-  teb_marker_pub_->publish( marker );
+  stageMessage(teb_marker_pub_, std::move(marker));
 }
 
 void TebVisualization::publishFeedbackMessage(const std::vector< std::shared_ptr<TebOptimalPlanner> >& teb_planners,
@@ -501,7 +556,7 @@ void TebVisualization::publishFeedbackMessage(const std::vector< std::shared_ptr
     obstacles[i]->toTwistWithCovarianceMsg(msg.obstacles_msg.obstacles[i].velocities);
   }
   
-  feedback_pub_->publish(msg);
+  stageMessage(feedback_pub_, std::move(msg));
 }
 
 void TebVisualization::publishFeedbackMessage(const TebOptimalPlanner& teb_planner, const ObstContainer& obstacles)
@@ -535,7 +590,7 @@ void TebVisualization::publishFeedbackMessage(const TebOptimalPlanner& teb_plann
     obstacles[i]->toTwistWithCovarianceMsg(msg.obstacles_msg.obstacles[i].velocities);
   }
   
-  feedback_pub_->publish(msg);
+  stageMessage(feedback_pub_, std::move(msg));
 }
 
 std_msgs::msg::ColorRGBA TebVisualization::toColorMsg(double a, double r, double g, double b)
@@ -581,15 +636,24 @@ TebVisualization::on_activate()
   teb_poses_pub_->on_activate();
   teb_marker_pub_->on_activate();
   feedback_pub_->on_activate();
+  mailbox_.open();
+  worker_ = std::thread(&TebVisualization::publishLoop, this);
   return nav2_util::CallbackReturn::SUCCESS;
 }
 
 nav2_util::CallbackReturn 
 TebVisualization::on_deactivate()
 {
+  // The action loop has stopped. Drain a final empty candidate/local
+  // snapshot, then join before touching lifecycle publisher state.
+  beginCycle();
+  try {
+    clearCandidatePlan();
+    clearLocalPlan();
+  } catch (...) {}
+  finishCycle();
+  stopWorker(true);
   global_plan_pub_->on_deactivate();
-  clearCandidatePlan();
-  clearLocalPlan();
   candidate_plan_pub_->on_deactivate();
   local_plan_pub_->on_deactivate();
   teb_poses_pub_->on_deactivate();
@@ -601,6 +665,8 @@ TebVisualization::on_deactivate()
 nav2_util::CallbackReturn 
 TebVisualization::on_cleanup()
 {
+  stopWorker(false);
+  initialized_ = false;
   global_plan_pub_.reset();
   local_plan_pub_.reset();
   candidate_plan_pub_.reset();

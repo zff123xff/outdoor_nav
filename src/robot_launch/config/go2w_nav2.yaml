@@ -84,11 +84,11 @@ controller_server:
       heading_alignment_max_sample_gap: 0.20     # s: re-confirm after control gap
       # Time-parameterized local trajectory; the mission path remains in map.
       teb_autosize: 1.0
-      dt_ref: 0.25
-      dt_hysteresis: 0.08
+      dt_ref: 0.35
+      dt_hysteresis: 0.1
       min_samples: 3
       max_samples: 100
-      max_global_plan_lookahead_dist: 8.0
+      max_global_plan_lookahead_dist: 3.0
       global_plan_prune_distance: 1.0
       global_plan_viapoint_sep: 0.5
       feasibility_check_no_poses: -1

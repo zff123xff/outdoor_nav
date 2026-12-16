@@ -123,7 +123,7 @@ void TebVisualization::publishGraph(const GraphType& graph, const std::string& n
   marker.color.b = 0.0;
 
   // Now publish edge markers
-  teb_marker_pub_->publish( marker );
+  stageMessage(teb_marker_pub_, marker);
   
   // Visualize vertices
   marker.header.frame_id = cfg_->map_frame;
@@ -174,7 +174,7 @@ void TebVisualization::publishGraph(const GraphType& graph, const std::string& n
   marker.color.b = 0.0;
 
   // Now publish vertex markers
-  teb_marker_pub_->publish( marker );
+  stageMessage(teb_marker_pub_, marker);
 }
   
 template <typename BidirIter>
@@ -220,7 +220,7 @@ void TebVisualization::publishPathContainer(BidirIter first, BidirIter last, con
   marker.color.g = 1.0;
   marker.color.b = 0.0;
 
-  teb_marker_pub_->publish( marker );
+  stageMessage(teb_marker_pub_, marker);
 }
   
   
