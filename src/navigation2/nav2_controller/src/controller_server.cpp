@@ -28,6 +28,7 @@
 #include "nav2_util/node_utils.hpp"
 #include "nav2_util/geometry_utils.hpp"
 #include "nav2_controller/controller_server.hpp"
+#include "nav2_util/nav_stage_probe.hpp"
 
 using namespace std::chrono_literals;
 using rcl_interfaces::msg::ParameterType;
@@ -524,6 +525,9 @@ void ControllerServer::computeControl()
     rclcpp::WallRate loop_rate(controller_frequency_);
     while (rclcpp::ok()) {
       const auto cycle_start = std::chrono::steady_clock::now();
+      static thread_local nav_stage_probe::Window probe_window;
+      nav_stage_probe::Trace probe(probe_window,get_logger(),"CONTROLLER_LOOP_TRACE",100.);
+      probe.arm();
       if (action_server_ == nullptr || !action_server_->is_server_active()) {
         RCLCPP_DEBUG(get_logger(), "Action server unavailable or inactive. Stopping.");
         return;
@@ -539,13 +543,18 @@ void ControllerServer::computeControl()
       // Freeze the original mission path and the localization correction for
       // the entire cycle. PCD uses the newest local odometry pose independently.
       updateGlobalPath();
+      probe.mark("action_path_update");
       geometry_msgs::msg::PoseStamped pose;
       nav_msgs::msg::Path guide;
       const bool costmap_current = costmap_ros_->isCurrent();
+      probe.mark("path_prepare");
       const bool pose_available = getRobotPose(pose);
+      if (pose_available) probe.arm(static_cast<int64_t>(pose.header.stamp.sec)*1000000000LL + pose.header.stamp.nanosec);
+      probe.mark("pose_lookup_costmap");
       const auto correction = independent_correction_ ? latestCorrection() : std::nullopt;
       const bool correction_available = !independent_correction_ ||
         (correction && isCorrectionFresh(*correction));
+      probe.mark("correction_lookup");
       bool guide_available = false;
       std::string unavailable_detail;
       if (costmap_current && pose_available && correction_available) {
@@ -558,6 +567,7 @@ void ControllerServer::computeControl()
           unavailable_detail = e.what();
         }
       }
+      probe.mark("guide_projection");
       if (!costmap_current || !pose_available || !correction_available || !guide_available) {
         if (!waiting_for_navigation_data) {
           navigation_data_lost_at = std::chrono::steady_clock::now();
@@ -576,6 +586,9 @@ void ControllerServer::computeControl()
           throw nav2_core::PlannerException("Navigation data timeout");
         }
         // No progress reset, and no refresh of the valid-command clock.
+        probe.mark("unavailable_zero_publish");
+        probe.complete();
+        probe.finish();
         loop_rate.sleep();
         continue;
       }
@@ -609,6 +622,7 @@ void ControllerServer::computeControl()
 
       // The odometry subscriber provides latest velocity, not a time-indexed
       // history. Read it once; do not misrepresent it as synchronized odometry.
+      probe.mark("guide_apply_logs");
       const auto twist = getThresholdedTwist(odom_sub_->getTwist());
       if ((!correction || correctionStillValid(*correction, pose)) &&
         isGoalReached(pose, guide, twist))
@@ -624,8 +638,12 @@ void ControllerServer::computeControl()
         throw nav2_core::PlannerException(
                 "Failed to make progress (loaded checker=" + progress_checker_type_ + ")");
       }
+      probe.mark("goal_progress");
       computeAndPublishVelocity(pose, guide, twist, correction ? &*correction : nullptr);
+      probe.mark("compute_publish_inclusive");
 
+      probe.complete();
+      probe.finish();
       if (!loop_rate.sleep()) {
         const auto elapsed_ms = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - cycle_start).count();
@@ -700,6 +718,9 @@ void ControllerServer::computeAndPublishVelocity(
   const nav_2d_msgs::msg::Twist2D & twist,
   const Correction * correction)
 {
+  static thread_local nav_stage_probe::Window probe_window;
+  nav_stage_probe::Trace probe(probe_window,get_logger(),"CONTROLLER_COMMAND_TRACE",100.);
+  probe.arm(static_cast<int64_t>(pose.header.stamp.sec)*1000000000LL + pose.header.stamp.nanosec);
   geometry_msgs::msg::TwistStamped cmd_vel_2d;
   std::shared_ptr<Action::Feedback> feedback = std::make_shared<Action::Feedback>();
   bool controller_exception = false;
@@ -749,13 +770,16 @@ void ControllerServer::computeAndPublishVelocity(
             std::string("Control snapshot expired ") + stage + ": " + reason);
         }
       };
+    probe.mark("feedback_prepare");
     check_snapshot("before controller computation");
+    probe.mark("pre_snapshot_check");
     cmd_vel_2d =
       controllers_[current_controller_]->computeVelocityCommands(
       pose,
       nav_2d_utils::twist2Dto3D(twist),
       goal_checkers_[current_goal_checker_].get());
     computed_command = true;
+    probe.mark("plugin_compute");
     // A long trajectory optimization/collision cycle can consume the remaining freshness budget.
     // Reject the computed command instead of publishing it from an old pose.
     const auto & v = cmd_vel_2d.twist;
@@ -765,7 +789,9 @@ void ControllerServer::computeAndPublishVelocity(
     {
       throw nav2_core::PlannerException("Controller produced non-finite velocity");
     }
+    probe.mark("command_validate");
     check_snapshot("before velocity publication");
+    probe.mark("post_snapshot_check");
     if (action_server_->is_cancel_requested() || !action_server_->is_server_active() ||
       !rclcpp::ok())
     {
@@ -817,10 +843,14 @@ void ControllerServer::computeAndPublishVelocity(
     publishZeroVelocity();
     return;
   }
+  probe.mark("result_handling");
   action_server_->publish_feedback(feedback);
+  probe.mark("action_feedback_publish");
 
   RCLCPP_DEBUG(get_logger(), "Publishing velocity at time %.2f", now().seconds());
   publishVelocity(cmd_vel_2d);
+  probe.mark("velocity_publish");
+  probe.complete();
 }
 
 void ControllerServer::updateGlobalPath()

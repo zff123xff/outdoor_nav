@@ -37,7 +37,7 @@
  *********************************************************************/
 
 #include "teb_local_planner/teb_local_planner_ros.h"
-#include "nav_stage_probe.hpp"
+#include "nav2_util/nav_stage_probe.hpp"
 #include "teb_local_planner/grid_cell_obstacle.h"
 #include "nav2_costmap_2d/current_obstacle_source.hpp"
 #include "teb_local_planner/path_progress.h"
@@ -329,7 +329,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   const auto cycle_start = std::chrono::steady_clock::now();
   static thread_local nav_stage_probe::Window probe_window;
   nav_stage_probe::Trace probe(probe_window,logger_,"TEB_CONTROL_TRACE",100.);
-  probe.arm(rclcpp::Time(pose.header.stamp).nanoseconds());
+  probe.arm(static_cast<int64_t>(pose.header.stamp.sec)*1000000000LL + pose.header.stamp.nanosec);
   std::lock_guard<std::mutex> cfg_lock(cfg_->configMutex());
   probe.mark("config_lock");
   std::lock_guard<std::mutex> via_lock(via_point_mutex_);

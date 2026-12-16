@@ -51,7 +51,10 @@ public:
   void arm(int64_t sensor_ns=0) noexcept {armed_=true;frame_.sensor_ns=sensor_ns;}
   void complete() noexcept {frame_.complete=true;}
   void mark(const char *name) noexcept {add(name,sample());}
-  ~Trace() noexcept {
+  ~Trace() noexcept {finish();}
+  void finish() noexcept {
+    if(finished_) return;
+    finished_=true;
     try {
       const auto end=sample();
       add("tail",end);
@@ -105,6 +108,6 @@ private:
     s.cpu=(cpu<0. || s.cpu<0.)?-1.:s.cpu+cpu;++s.calls;
   }
   Window &window_;rclcpp::Logger logger_;const char *tag_;double slow_ms_;
-  Stamp start_,prev_;Frame frame_{};bool armed_=false;
+  Stamp start_,prev_;Frame frame_{};bool armed_=false,finished_=false;
 };
 } // namespace nav_stage_probe

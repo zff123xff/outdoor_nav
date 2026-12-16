@@ -40,7 +40,7 @@
 #include <tf2_ros/buffer_interface.h>
 
 #include "teb_local_planner/optimal_planner.h"
-#include "nav_stage_probe.hpp"
+#include "nav2_util/nav_stage_probe.hpp"
 #include "teb_local_planner/grid_cell_obstacle.h"
 #include "teb_local_planner/obstacle_candidates.h"
 #include "teb_local_planner/g2o_types/edge_segment_obstacle.h"

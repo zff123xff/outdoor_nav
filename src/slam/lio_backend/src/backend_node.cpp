@@ -2280,6 +2280,8 @@ class Backend : public rclcpp::Node {
       } else {
         output.reason = "tracking_match_rejected";
       }
+      probe.mark("candidate_post");
+      probe.complete();
       return output;
     }
 
@@ -2389,6 +2391,8 @@ class Backend : public rclcpp::Node {
       output.quality = direct->quality;
       output.fitness = direct->quality.fitness;
       output.reason = "direct_high_confidence";
+      probe.mark("candidate_post");
+      probe.complete();
       return output;
     }
 
@@ -2527,6 +2531,8 @@ class Backend : public rclcpp::Node {
     output.quality = best.quality;
     output.fitness = best.quality.fitness;
     output.reason = "candidate_quality_accepted";
+    probe.mark("candidate_post");
+    probe.complete();
     return output;
   }
   Ndt &matcher(TargetCache &cache) {
