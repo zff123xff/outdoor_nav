@@ -54,6 +54,7 @@
 #include <so3_math.h>
 #include <rclcpp/rclcpp.hpp>
 #include "nav_stage_probe.hpp"
+#include "latest_worker.hpp"
 #include <Eigen/Core>
 #include <Eigen/Eigenvalues>
 #include "IMU_Processing.hpp"
@@ -2254,6 +2255,10 @@ public:
         this->declare_parameter<bool>("runtime_pos_log_enable", false);
         this->declare_parameter<bool>("diagnostics_enabled", false);
         async_preview_publish_ = this->declare_parameter<bool>("scheduler.async_preview_publish", false);
+        async_body_publish_ = this->declare_parameter<bool>("scheduler.async_body_publish", false);
+        body_max_age_s_ = this->declare_parameter<double>("scheduler.body_max_age_s", 0.30);
+        if (!std::isfinite(body_max_age_s_) || body_max_age_s_ <= 0. || body_max_age_s_ > 0.30)
+            throw std::runtime_error("scheduler.body_max_age_s must be in (0, 0.30]");
         this->declare_parameter<double>("sync.mid360_imu_wait_timeout_s", 0.5);
         recovery_quality_config.minimum_frames = this->declare_parameter<int>("recovery.quality.minimum_frames", recovery_quality_config.minimum_frames);
         if (!std::isfinite(recovery_quality_config.minimum_frames) || recovery_quality_config.minimum_frames <= 0) throw std::runtime_error("invalid recovery.quality.minimum_frames");
@@ -2541,7 +2546,9 @@ public:
                 sensor_inbox_.push(fast_lio_scheduler::SensorKind::imu, SensorMessage{std::move(msg)});
             }, ingress_options);
         pubLaserCloudFull_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_registered", 20);
-        pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_registered_body", 20);
+        pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(
+            "cloud_registered_body", async_body_publish_ ?
+                rclcpp::QoS(1).best_effort().durability_volatile() : rclcpp::QoS(20));
         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_effected", 20);
         pubLaserCloudMap_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("Laser_map", 20);
         pubOdomAftMapped_ = this->create_publisher<nav_msgs::msg::Odometry>("Odometry", 20);
@@ -2566,11 +2573,16 @@ public:
 
         map_save_srv_ = this->create_service<std_srvs::srv::Trigger>("map_save", std::bind(&LaserMappingNode::map_save_callback, this, std::placeholders::_1, std::placeholders::_2));
 
+        if (async_body_publish_) {
+            body_worker_.start([this](BodyJob job) { publish_body_job(std::move(job)); });
+        }
         RCLCPP_INFO(this->get_logger(), "Node init finished.");
     }
 
     ~LaserMappingNode()
     {
+        body_generation_.fetch_add(1, std::memory_order_release);
+        body_worker_.stop();
         fout_out.close();
         fout_pre.close();
         fclose(fp);
@@ -2826,7 +2838,60 @@ private:
         return std::chrono::duration<double, std::milli>(SchedulerClock::now()-begin).count();
     }
 
+    struct BodyJob {
+        sensor_msgs::msg::PointCloud2::UniquePtr message;
+        SchedulerClock::time_point captured;
+        uint64_t generation;
+    };
+
+    bool body_fresh(const BodyJob &job) {
+        if (sensor_inbox_.faulted() ||
+            job.generation != body_generation_.load(std::memory_order_acquire) ||
+            !rclcpp::ok()) return false;
+        const auto stamp = rclcpp::Time(job.message->header.stamp, this->get_clock()->get_clock_type());
+        const double age = (this->now() - stamp).seconds();
+        return stamp.nanoseconds() > 0 && std::isfinite(age) && age >= 0. &&
+            age <= body_max_age_s_ &&
+            std::chrono::duration<double>(SchedulerClock::now()-job.captured).count() <= body_max_age_s_;
+    }
+
+    void publish_body_job(BodyJob job) {
+        static thread_local nav_stage_probe::Window probe_window;
+        nav_stage_probe::Trace probe(probe_window, this->get_logger(), "FAST_LIO_BODY_WORKER", 100.);
+        const auto stamp = rclcpp::Time(job.message->header.stamp, this->get_clock()->get_clock_type());
+        probe.arm(stamp.nanoseconds());
+        if (!body_fresh(job)) { ++body_stale_; return; }
+        probe.mark("freshness_check");
+        // Publish only this immutable message. Never read live estimator state
+        // or refresh header.stamp. A DDS call already in flight cannot be revoked.
+        pubLaserCloudFull_body_->publish(std::move(job.message));
+        probe.mark("dds_publish");
+        probe.complete();
+    }
+
+    void enqueue_body() {
+        // Conversion uses exactly the posterior/extrinsics that generated the
+        // paired odometry. Ownership transfers only after conversion is complete.
+        const auto captured = SchedulerClock::now();
+        PointCloudXYZI cloud(feats_undistort->points.size(), 1);
+        for (std::size_t i=0; i<cloud.size(); ++i)
+            RGBpointBodyLidarToIMU(&feats_undistort->points[i], &cloud.points[i]);
+        auto msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+        pcl::toROSMsg(cloud, *msg);
+        msg->header.stamp = odomAftMapped.header.stamp;
+        msg->header.frame_id = odomAftMapped.child_frame_id;
+        BodyJob job{std::move(msg), captured, body_generation_.load(std::memory_order_acquire)};
+        publish_count -= PUBFRAME_PERIOD;
+        if (!body_fresh(job)) { ++body_stale_; return; }
+        if (body_worker_.offer(std::move(job)) == nav_async::LatestWorker<BodyJob>::Offer::replaced)
+            ++body_replaced_;
+    }
+
     void invalidate_preview() {
+        if (async_body_publish_) {
+            body_generation_.fetch_add(1, std::memory_order_release);
+            body_worker_.clear();
+        }
         if (!async_preview_publish_) return;
         preview_generation_.fetch_add(1, std::memory_order_release);
         preview_mailbox_.take();  // destroy pending preview outside its mutex
@@ -2912,9 +2977,10 @@ private:
             RCLCPP_INFO(this->get_logger(),
                 "[FAST_LIO_SCHED] ingress_lidar_peak=%zu ingress_imu_peak=%zu "
                 "ingress_wait_max_ms=%.2f drain_max_ms=%.2f estimate_max_ms=%.2f cycle_max_ms=%.2f "
-                "odom_publish_age_max_ms=%.2f preview_replaced=%zu",
+                "odom_publish_age_max_ms=%.2f preview_replaced=%zu body_replaced_total=%zu body_stale_total=%zu body_errors_total=%zu",
                 sched_lidar_peak_, sched_imu_peak_, sched_wait_max_ms_, sched_drain_max_ms_,
-                sched_estimate_max_ms_, sched_cycle_max_ms_, sched_odom_age_max_ms_, sched_preview_replaced_);
+                sched_estimate_max_ms_, sched_cycle_max_ms_, sched_odom_age_max_ms_, sched_preview_replaced_,
+                body_replaced_.load(), body_stale_.load(), body_worker_.errors());
             sched_lidar_peak_ = sched_imu_peak_ = sched_preview_replaced_ = 0;
             sched_wait_max_ms_ = sched_drain_max_ms_ = sched_estimate_max_ms_ =
                 sched_cycle_max_ms_ = sched_odom_age_max_ms_ = 0.;
@@ -3466,12 +3532,15 @@ private:
             probe.mark("perf_log");
             if (path_en)                         publish_path(pubPath_);
             probe.mark("path_publish");
-            // Keep the authoritative IMU-frame scan on the estimator owner
-            // with its original odometry pairing. Only opt-in preview output
-            // may be coalesced; no NDT input is moved to the lossy mailbox.
+            // Body registration remains an authoritative observation. In the
+            // opt-in low-latency mode only complete, originally stamped samples
+            // may be coalesced; downstream exact pairing/freshness gates remain.
             if (!async_preview_publish_ && scan_pub_en) publish_frame_world(pubLaserCloudFull_);
             probe.mark("world_publish");
-            if (scan_pub_en && scan_body_pub_en) publish_frame_body(pubLaserCloudFull_body_);
+            if (scan_pub_en && scan_body_pub_en) {
+                if (async_body_publish_) enqueue_body();
+                else publish_frame_body(pubLaserCloudFull_body_);
+            }
             probe.mark("body_publish");
             if (!async_preview_publish_ && effect_pub_en) publish_effect_world(pubLaserCloudEffect_);
             if (async_preview_publish_) capture_preview();
@@ -3577,6 +3646,11 @@ private:
     fast_lio_scheduler::SensorInbox<SensorMessage> sensor_inbox_{kLidarQueueLimit, kImuQueueLimit};
     fast_lio_scheduler::LatestPreview<std::unique_ptr<PreviewFrame>> preview_mailbox_;
     std::atomic<uint64_t> preview_generation_{0};
+    std::atomic<uint64_t> body_generation_{0};
+    std::atomic<std::size_t> body_replaced_{0}, body_stale_{0};
+    bool async_body_publish_ = false;
+    double body_max_age_s_ = 0.30;
+    nav_async::LatestWorker<BodyJob> body_worker_;
     bool async_preview_publish_ = false, scheduler_fault_reported_ = false;
     std::size_t sched_lidar_peak_ = 0, sched_imu_peak_ = 0, sched_preview_replaced_ = 0;
     double sched_wait_max_ms_ = 0., sched_drain_max_ms_ = 0., sched_estimate_max_ms_ = 0.,
