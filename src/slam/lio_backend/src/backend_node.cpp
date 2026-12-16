@@ -1,4 +1,5 @@
 #include "backend_statistics.hpp"
+#include "nav_stage_probe.hpp"
 #include "correction_timing.hpp"
 #include "exact_crop_index.hpp"
 #include "relocalization_quality.hpp"
@@ -1323,6 +1324,9 @@ class Backend : public rclcpp::Node {
         (monotonic_now_ns() - cancelled.start_ns) * 1e-6);
   }
   void process_localization_pair(WorkItem item) {
+    static thread_local nav_stage_probe::Window probe_window;
+    nav_stage_probe::Trace probe(probe_window,get_logger(),"LIO_BACKEND_FRAME_PERF",100.);
+    probe.arm(item.stamp);
     Timer frame{stats_, "online.frame"};
     if (worker_stopping_.load() || item.map_generation != map_generation_.load() ||
         item.request_generation != relocation_generation_.load()) return;
@@ -1343,6 +1347,7 @@ class Backend : public rclcpp::Node {
           static_cast<long long>(item.stamp));
       return;
     }
+    probe.mark("input_checks");
     Cloud::Ptr raw_source = std::make_shared<Cloud>();
     try { pcl::fromROSMsg(item.cloud, *raw_source); }
     catch (const std::exception &error) {
@@ -1351,6 +1356,7 @@ class Backend : public rclcpp::Node {
       return;
     }
     if (raw_source->size() < 30) return;
+    probe.mark("cloud_convert");
 
     MatchInput input;
     input.sensor_stamp_ns = item.stamp;
@@ -1428,6 +1434,7 @@ class Backend : public rclcpp::Node {
       // independently publish the last committed relation within its age budget.
     }
 
+    probe.mark("state_snapshot_including_locks");
     CancellationToken token;
     token.request_generation = &relocation_generation_;
     token.expected_request_generation = input.request_generation;
@@ -1441,6 +1448,7 @@ class Backend : public rclcpp::Node {
           input.request_id, input.attempt_id, input.source_cloud->size(),
           static_cast<long long>(input.sensor_stamp_ns));
     }
+    probe.mark("match_setup");
     MatchResult result;
     try {
       result = compute_match(input, matcher_context_, token);
@@ -1467,6 +1475,7 @@ class Backend : public rclcpp::Node {
       RCLCPP_ERROR(get_logger(), "[MATCH_WORKER_EXCEPTION] request_id=%zu attempt_id=%zu unknown exception",
           input.request_id, input.attempt_id);
     }
+    probe.mark("compute_match_inclusive");
     frame.work = result.ndt_calls;
     stats_.record("relocalization.quality", result.quality_ms, input.source_cloud->size(),
                   result.quality.inlier_points);
@@ -1478,7 +1487,10 @@ class Backend : public rclcpp::Node {
         result.iterations, confidence_name(result.quality.confidence), result.fitness,
         result.quality.overlap_ratio, result.accepted ? "true" : "false",
         result.reason.c_str(), result.ndt_ms, result.quality_ms);
+    probe.mark("match_result_diagnostics");
     (void)try_commit_match(input, result);
+    probe.mark("commit_including_publish");
+    probe.complete();
   }
   bool try_commit_match(const MatchInput &input, const MatchResult &result) {
     // Global order when both are needed: request_mutex_ -> state_mutex_.
@@ -2036,6 +2048,9 @@ class Backend : public rclcpp::Node {
   }
   MatchResult compute_match(const MatchInput &input, MatcherContext &context,
                             const CancellationToken &token) {
+    static thread_local nav_stage_probe::Window probe_window;
+    nav_stage_probe::Trace probe(probe_window,get_logger(),"LIO_BACKEND_MATCH_PERF",100.);
+    probe.arm(input.sensor_stamp_ns);
     MatchResult output;
     output.request_id = input.request_id;
     output.request_generation = input.request_generation;
@@ -2057,6 +2072,7 @@ class Backend : public rclcpp::Node {
     }
     if (cancelled()) return output;
 
+    probe.mark("input_checks");
     Cloud::ConstPtr source = input.source_cloud;
     if (input.solver_config.source_voxel_size_m > 0.0) {
       auto filtered = downsample(source, static_cast<float>(input.solver_config.source_voxel_size_m));
@@ -2066,6 +2082,7 @@ class Backend : public rclcpp::Node {
       output.reason = "insufficient_points";
       return output;
     }
+    probe.mark("source_filter");
     const Pose center_map_base = input.candidate_base_prior;
     if (!valid_rigid_pose(center_map_base) || !valid_rigid_pose(input.candidate_prior)) {
       output.reason = "invalid_prior";
@@ -2079,6 +2096,7 @@ class Backend : public rclcpp::Node {
       context.crop_index_map_identity = input.target_map.get();
       context.crop_index_generation = input.map_generation;
     }
+    probe.mark("crop_index");
     const Eigen::Vector4f crop_min(center.x() - radius, center.y() - radius,
                                   center.z() - radius, 1.0f);
     const Eigen::Vector4f crop_max(center.x() + radius, center.y() + radius,
@@ -2096,6 +2114,7 @@ class Backend : public rclcpp::Node {
       output.reason = "target_crop_too_small";
       return output;
     }
+    probe.mark("crop_query");
     if (context.map_generation != input.map_generation ||
         context.map_identity != input.target_map.get() ||
         context.crop_indices != crop_indices || !context.target.matcher) {
@@ -2121,6 +2140,7 @@ class Backend : public rclcpp::Node {
       context.map_identity = input.target_map.get();
       context.crop_indices = std::move(crop_indices);
     }
+    probe.mark("target_build_or_reuse");
     auto &ndt = *context.target.matcher;
     if (!ndt.has_quality_target_cells()) {
       output.reason = "no_usable_ndt_target_cells";
@@ -2158,6 +2178,7 @@ class Backend : public rclcpp::Node {
         output.reason = "ndt_call_budget_exhausted";
         return std::nullopt;
       }
+      probe.mark("candidate_selection");
       ndt.setInputSource(source);
       Cloud aligned;
       const auto started = std::chrono::steady_clock::now();
@@ -2165,7 +2186,9 @@ class Backend : public rclcpp::Node {
       ndt_probe::sample = {};
 #endif
       if (input.ndt_call_counter) input.ndt_call_counter->fetch_add(1);
+      probe.mark("ndt_prepare");
       ndt.align(aligned, guess_map_imu.matrix().cast<float>());
+      probe.mark("ndt_align");
       const double elapsed_ms = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - started).count();
 #ifdef LIO_NDT_ITERATION_TRACE
@@ -2202,10 +2225,12 @@ class Backend : public rclcpp::Node {
       Pose matched = Pose::Identity();
       matched.matrix() = final_matrix.cast<double>();
       if (!valid_rigid_pose(matched)) return std::nullopt;
+      probe.mark("ndt_post");
       const auto quality_started = std::chrono::steady_clock::now();
       const auto quality = evaluate_match_quality(
           *source, context.target.cloud->size(), final_matrix,
           *ndt.getSearchMethodTarget(), input.quality_config, &ndt);
+      probe.mark("match_quality");
       output.quality_ms += std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - quality_started).count();
       LIO_DETAIL(debug_stream_.get(), get_logger(), "[NDT_QUALITY] request_id=%zu attempt_id=%zu stage=%s "

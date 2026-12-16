@@ -1,4 +1,5 @@
 #pragma once
+#include "nav_stage_probe.hpp"
 
 // Backend-owned diagnostic worker. No NDT state, ikd-tree access or map writes.
 #include "voxel_ray_evidence.hpp"
@@ -163,6 +164,9 @@ class OnlineDynamicDetector {
     report_samples_=report_budget_exceeded_=0;report_sum_ms_=report_max_ms_=0.0;
   }
   void process(const Sample &s) {
+    static thread_local nav_stage_probe::Window probe_window;
+    nav_stage_probe::Trace probe(probe_window,node_.get_logger(),"LIO_BACKEND_DYNAMIC_PERF",50.);
+    probe.arm(stamp_ns(s.cloud.header.stamp));
     const auto begin=Clock::now();
     const auto stamp=stamp_ns(s.cloud.header.stamp);
     auto skip=[&](const char *why){++skipped_;report(why,Result{},std::chrono::duration<double,std::milli>(Clock::now()-begin).count());};
@@ -181,8 +185,10 @@ class OnlineDynamicDetector {
         (odom_imu.translation()-last_pose_->translation()).norm()>reset_translation_m_ ||
         Eigen::AngleAxisd(last_pose_->linear().transpose()*odom_imu.linear()).angle()>reset_rotation_rad_ ||
         (mount-*last_mount_).norm()>1e-4)) reset("odom_gap_pose_or_mount_change");
+    probe.mark("input_tf_reset");
     pcl::PointCloud<pcl::PointXYZ> cloud;
     pcl::fromROSMsg(s.cloud,cloud);
+    probe.mark("cloud_convert");
     std::vector<Vec3> points;points.reserve(cloud.size());
     for(const auto &p:cloud) {
       if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z))continue;
@@ -190,13 +196,19 @@ class OnlineDynamicDetector {
       points.push_back({q.x(),q.y(),q.z()});
     }
     const Eigen::Vector3d origin=odom_imu*mount;
+    probe.mark("point_transform");
     Result r=filter_->update({origin.x(),origin.y(),origin.z()},points,stamp,begin);
+    probe.mark("dynamic_filter");
     const double ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
     if(std::string_view(r.status)!="ok") {++skipped_;report(r.status,r,ms);return;}
     // A long sample or clock jump cannot publish stale candidates.
     if(stopping_.load()||!fresh(stamp)) {reset("expired_during_compute");return;}
     last_stamp_=stamp;last_pose_=odom_imu;last_mount_=mount;last_good_wall_=Clock::now();
-    ++processed_;publish(r,s.cloud.header.stamp);report(r.status,r,ms);
+    ++processed_;publish(r,s.cloud.header.stamp);
+    probe.mark("dynamic_publish");
+    report(r.status,r,ms);
+    probe.mark("dynamic_log");
+    probe.complete();
   }
   void loop() {
     while(!stopping_.load()) {
