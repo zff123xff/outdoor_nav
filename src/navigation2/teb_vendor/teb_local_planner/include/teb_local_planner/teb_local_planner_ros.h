@@ -46,6 +46,7 @@
 // Navigation2 local planner base class and utilities
 #include <nav2_core/controller.hpp>
 #include <nav2_core/projected_guide_controller.hpp>
+#include <nav2_core/command_rejection_aware_controller.hpp>
 
 // timed-elastic-band related classes
 #include "teb_local_planner/optimal_planner.h"
@@ -91,7 +92,8 @@ using CostmapROSPtr = std::shared_ptr<nav2_costmap_2d::Costmap2DROS>;
   * @brief Implements the actual abstract navigation stack routines of the teb_local_planner plugin
   * @todo Escape behavior, more efficient obstacle handling
   */
-class TebLocalPlannerROS : public nav2_core::Controller, public nav2_core::ProjectedGuideController
+class TebLocalPlannerROS : public nav2_core::Controller, public nav2_core::ProjectedGuideController,
+  public nav2_core::CommandRejectionAwareController
 {
 
 public:
@@ -133,6 +135,7 @@ public:
     */
   void setPlan(const nav_msgs::msg::Path & orig_global_plan) override;
   void setProjectedGuide(const nav_msgs::msg::Path & guide, bool reset_band) override;
+  void notifyCommandRejected() noexcept override { rejected_command_pending_ = true; }
 
   /**
     * @brief Given the current position, orientation, and velocity of the robot, compute velocity commands to send to the base
@@ -405,6 +408,8 @@ private:
   heading_alignment::State heading_alignment_;
   heading_alignment::MotionConfig alignment_motion_config_;
   heading_alignment::MotionGate alignment_motion_gate_;
+  // Accessed only on the serial ControllerServer control/lifecycle path.
+  bool rejected_command_pending_{false};
   double alignment_last_turn_{0.};
   double alignment_last_wz_{0.};
   std::chrono::steady_clock::time_point alignment_last_tick_{};

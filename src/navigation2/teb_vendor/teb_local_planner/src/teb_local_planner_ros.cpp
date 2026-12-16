@@ -345,6 +345,16 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     throw nav2_core::PlannerException("TEB invalid or stale control snapshot");
   }
   cmd_vel.header.stamp = pose.header.stamp;
+  if (rejected_command_pending_) {
+    // A previous optimized command was never accepted by ControllerServer.
+    // Discard only the local band/ramp, not the mission guide or progress.
+    planner_->clearPlanner();
+    alignment_motion_gate_.reset();
+    alignment_last_wz_ = 0.;
+    last_cmd_ = geometry_msgs::msg::Twist{};
+    rejected_command_pending_ = false;
+    RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000, "[TEB_REJECTED_COMMAND_RESET] discarded unexecuted band");
+  }
 
   // Update for the current goal checker's state
   geometry_msgs::msg::Pose pose_tolerance;
@@ -519,11 +529,19 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   // clear currently existing obstacles
   obstacles_.clear();
   
+  const auto perf_elapsed = [](std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+  };
+  auto perf_start = std::chrono::steady_clock::now();
   updateObstacleContainerWithCostmap();
+  const double obstacle_ms = perf_elapsed(perf_start);
+  perf_start = std::chrono::steady_clock::now();
 
   // Now perform the actual planning
 //   bool success = planner_->plan(robot_pose_, robot_goal_, robot_vel_, cfg_->goal_tolerance.free_goal_vel); // straight line init
   bool success = planner_->plan(transformed_plan, &robot_vel_, cfg_->goal_tolerance.free_goal_vel);
+  const double plan_ms = perf_elapsed(perf_start);
+  perf_start = std::chrono::steady_clock::now();
   if (success) {
     if (auto single = std::dynamic_pointer_cast<TebOptimalPlanner>(planner_)) {
       display.candidate = visualization_->publishCandidatePlan(single->teb());
@@ -563,12 +581,17 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     );
   }
          
+  const double candidate_ms = perf_elapsed(perf_start);
   // Check feasibility (but within the first few states only)
+  perf_start = std::chrono::steady_clock::now();
   refreshFootprint();
 
   bool feasible;
+  double feasibility_lock_ms = 0.;
   {
+  const auto lock_start = std::chrono::steady_clock::now();
   std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
+  feasibility_lock_ms = perf_elapsed(lock_start);
   feasible = planner_->isTrajectoryFeasible(costmap_model_.get(), footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius, cfg_->trajectory.feasibility_check_no_poses, cfg_->trajectory.feasibility_check_lookahead_distance);
   }
   if (!feasible)
@@ -587,6 +610,8 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     );
   }
 
+  const double feasibility_ms = perf_elapsed(perf_start);
+  perf_start = std::chrono::steady_clock::now();
   // Get the velocity command for this sampling interval
   if (!planner_->getVelocityCommand(cmd_vel.twist.linear.x, cmd_vel.twist.linear.y, cmd_vel.twist.angular.z, cfg_->trajectory.control_look_ahead_poses))
   {
@@ -626,6 +651,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   }
   
   checkCommandSweep(cmd_vel.twist);
+  const double command_ms = perf_elapsed(perf_start);
   const auto & v = cmd_vel.twist;
 
   // a feasible solution should be found, reset counter
@@ -635,12 +661,17 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   last_cmd_ = cmd_vel.twist;
   
   // Now visualize everything    
+  perf_start = std::chrono::steady_clock::now();
   planner_->visualize();
   display.accepted = true;
   visualization_->publishObstacles(obstacles_);
   visualization_->publishViaPoints(via_points_);
   visualization_->publishGlobalPlan(global_plan_);
   
+  RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+    "[TEB_STAGE_PERF] obstacle_ms=%.2f plan_ms=%.2f candidate_ms=%.2f feasibility_ms=%.2f feasibility_lock_ms=%.2f command_ms=%.2f visualize_ms=%.2f",
+    obstacle_ms, plan_ms, candidate_ms, feasibility_ms, feasibility_lock_ms,
+    command_ms, perf_elapsed(perf_start));
   RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
     "[TEB_CYCLE] obstacles=%zu guide_poses=%zu elapsed_ms=%.2f vx=%.3f wz=%.3f",
     obstacles_.size(), transformed_plan.size(),
@@ -749,8 +780,11 @@ void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
 {  
   // Add costmap obstacles if desired
   // The only obstacle source is the live lethal grid.
+  const auto start = std::chrono::steady_clock::now();
+  double lock_ms = 0.;
   {
     std::lock_guard<std::recursive_mutex> lock(*costmap_->getMutex());
+    lock_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
 
 
     // Row-major complete lethal-cell scan (including the last row/column).
@@ -774,6 +808,9 @@ void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
       }
     }
   }
+  RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+    "[TEB_COSTMAP_PERF] lock_ms=%.2f total_ms=%.2f obstacles=%zu", lock_ms,
+    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(), obstacles_.size());
 }
 
 void TebLocalPlannerROS::updateViaPointsContainer(const std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan, double min_separation)
@@ -1170,6 +1207,7 @@ void TebLocalPlannerROS::deactivate() {
 }
 void TebLocalPlannerROS::cleanup() {
   resetHeadingAlignment();
+  rejected_command_pending_ = false;
   if (visualization_) {visualization_->on_cleanup();}
   dyn_params_handler.reset();
   via_points_sub_.reset();

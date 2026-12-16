@@ -12,6 +12,7 @@ class GridCellObstacle : public PointObstacle
 public:
   GridCellObstacle(const Eigen::Vector2d & center, double half)
   : PointObstacle(center), half_(half) {}
+  double halfExtent() const noexcept {return half_;}
   using PointObstacle::getMinimumDistance;
   double getMinimumDistance(const Point2dContainer & polygon) const override
   {

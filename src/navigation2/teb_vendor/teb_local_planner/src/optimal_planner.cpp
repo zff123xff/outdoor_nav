@@ -40,6 +40,10 @@
 #include <tf2_ros/buffer_interface.h>
 
 #include "teb_local_planner/optimal_planner.h"
+#include "teb_local_planner/grid_cell_obstacle.h"
+#include "teb_local_planner/obstacle_candidates.h"
+#include <chrono>
+#include <typeinfo>
 
 #include <map>
 // g2o custom edges and vertices for the TEB planner
@@ -191,6 +195,13 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
   optimized_ = false;
   
   double weight_multiplier = 1.0;
+  using PerfClock = std::chrono::steady_clock;
+  const auto elapsed = [](PerfClock::time_point start) {
+    return std::chrono::duration<double, std::milli>(PerfClock::now()-start).count();
+  };
+  double resize_ms=0., graph_ms=0., solve_ms=0., cost_clear_ms=0.;
+  std::size_t max_edges=0;
+  int max_poses=0;
 
   // TODO(roesmann): we introduced the non-fast mode with the support of dynamic obstacles
   //                (which leads to better results in terms of x-y-t homotopy planning).
@@ -200,6 +211,7 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
   
   for(int i=0; i<iterations_outerloop; ++i)
   {
+    auto stage = PerfClock::now();
     if (cfg_->trajectory.teb_autosize)
     {
       //teb_.autoResize(cfg_->trajectory.dt_ref, cfg_->trajectory.dt_hysteresis, cfg_->trajectory.min_samples, cfg_->trajectory.max_samples);
@@ -207,13 +219,20 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
 
     }
 
+    resize_ms += elapsed(stage);
+    max_poses = std::max(max_poses, teb_.sizePoses());
+    stage = PerfClock::now();
     success = buildGraph(weight_multiplier);
+    graph_ms += elapsed(stage);
+    max_edges = std::max(max_edges, optimizer_->edges().size());
     if (!success) 
     {
         clearGraph();
         return false;
     }
+    stage = PerfClock::now();
     success = optimizeGraph(iterations_innerloop, false);
+    solve_ms += elapsed(stage);
     if (!success) 
     {
         clearGraph();
@@ -221,13 +240,19 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
     }
     optimized_ = true;
     
+    stage = PerfClock::now();
     if (compute_cost_afterwards && i==iterations_outerloop-1) // compute cost vec only in the last iteration
       computeCurrentCost(obst_cost_scale, viapoint_cost_scale, alternative_time_cost);
       
     clearGraph();
     
+    cost_clear_ms += elapsed(stage);
     weight_multiplier *= cfg_->optim.weight_adapt_factor;
   }
+  RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+    "[TEB_OPT_PERF] poses_max=%d edges_max=%zu outer=%d inner=%d resize_ms=%.2f graph_ms=%.2f solve_ms=%.2f cost_clear_ms=%.2f",
+    max_poses, max_edges, iterations_outerloop, iterations_innerloop,
+    resize_ms, graph_ms, solve_ms, cost_clear_ms);
 
   return true;
 }
@@ -480,6 +505,35 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
     };
   };
     
+  const auto association_start = std::chrono::steady_clock::now();
+  // Only enable pruning for the exact deployed polygon/square geometry.
+  // All unsupported obstacle/model types retain the original full scan.
+  obstacle_candidates::Index index;
+  std::vector<obstacle_candidates::Center> centers;
+  const auto *polygon = dynamic_cast<const PolygonRobotFootprint *>(cfg_->robot_model.get());
+  bool indexed = polygon && typeid(*polygon) == typeid(PolygonRobotFootprint);
+  const double force = cfg_->obstacles.min_obstacle_dist * cfg_->obstacles.obstacle_association_force_inclusion_factor;
+  const double cutoff = cfg_->obstacles.min_obstacle_dist * cfg_->obstacles.obstacle_association_cutoff_factor;
+  double radius = polygon ? polygon->associationRadius() : -1.;
+  indexed = indexed && std::isfinite(force) && std::isfinite(cutoff) && radius >= 0.;
+  double cell_radius = 0.;
+  if (indexed) {
+    centers.reserve(obstacles_->size());
+    for (std::size_t j=0; j<obstacles_->size(); ++j) {
+      const auto *cell = dynamic_cast<const GridCellObstacle *>((*obstacles_)[j].get());
+      if (!cell || typeid(*cell) != typeid(GridCellObstacle) ||
+          !std::isfinite(cell->halfExtent()) || cell->halfExtent() < 0.) {
+        indexed = false; break;
+      }
+      cell_radius = std::max(cell_radius, std::sqrt(2.)*cell->halfExtent());
+      const auto &center = cell->getCentroid();
+      centers.push_back({center.x(), center.y(), j});
+    }
+    radius += cell_radius + std::max({0., force, cutoff});
+    indexed = indexed && std::isfinite(radius) && index.build(std::move(centers));
+  }
+  std::vector<std::size_t> candidates;
+  std::size_t exact_calls=0, full_pairs=0;
   // iterate all teb points, skipping the last and, if the EdgeVelocityObstacleRatio edges should not be created, the first one too
   const int first_vertex = cfg_->optim.weight_velocity_obstacle_ratio == 0 ? 1 : 0;
   for (int i = first_vertex; i < teb_.sizePoses() - 1; ++i)
@@ -491,14 +545,20 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
       
       const Eigen::Vector2d pose_orient = teb_.Pose(i).orientationUnitVec();
       
-      // iterate obstacles
-      for (const ObstaclePtr& obst : *obstacles_)
+      // The spatial query is only a conservative candidate superset.
+      // The existing exact polygon-square residual and ordering decide edges.
+      full_pairs += obstacles_->size();
+      if (indexed) index.query(teb_.Pose(i).x(), teb_.Pose(i).y(), radius, candidates);
+      const std::size_t count = indexed ? candidates.size() : obstacles_->size();
+      for (std::size_t j=0; j<count; ++j)
       {
+        const ObstaclePtr& obst = (*obstacles_)[indexed ? candidates[j] : j];
         // we handle dynamic obstacles differently below
         if(cfg_->obstacles.include_dynamic_obstacles && obst->isDynamic())
           continue;
 
           // calculate distance to robot model
+          ++exact_calls;
           double dist = cfg_->robot_model->calculateDistance(teb_.Pose(i), obst.get());
           
           // force considering obstacle if really close to the current pose
@@ -547,6 +607,10 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
         create_edge(i, obst.get());
       ++iter_obstacle;
   }
+  RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+    "[TEB_ASSOC_PERF] indexed=%d poses=%d obstacles=%zu exact_calls=%zu full_pairs=%zu elapsed_ms=%.2f",
+    indexed, teb_.sizePoses(), obstacles_->size(), exact_calls, full_pairs,
+    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-association_start).count());
 }
 
 

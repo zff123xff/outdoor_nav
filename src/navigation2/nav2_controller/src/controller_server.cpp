@@ -35,6 +35,7 @@ using std::placeholders::_1;
 
 #include "nav2_util/planar_frame_utils.hpp"
 #include "nav2_core/projected_guide_controller.hpp"
+#include "nav2_core/command_rejection_aware_controller.hpp"
 #include "nav2_controller/correction_snapshot.hpp"
 
 namespace nav2_controller
@@ -699,6 +700,14 @@ void ControllerServer::computeAndPublishVelocity(
   geometry_msgs::msg::TwistStamped cmd_vel_2d;
   std::shared_ptr<Action::Feedback> feedback = std::make_shared<Action::Feedback>();
   bool controller_exception = false;
+  bool computed_command = false;
+  const auto reject_computed_command = [&]() noexcept {
+      if (!computed_command) {return;}
+      const auto it = controllers_.find(current_controller_);
+      if (it == controllers_.end()) {return;}
+      auto * aware = dynamic_cast<nav2_core::CommandRejectionAwareController *>(it->second.get());
+      if (aware) {aware->notifyCommandRejected();}
+    };
 
   try {
     size_t nearest = 0;
@@ -743,6 +752,7 @@ void ControllerServer::computeAndPublishVelocity(
       pose,
       nav_2d_utils::twist2Dto3D(twist),
       goal_checkers_[current_goal_checker_].get());
+    computed_command = true;
     // A long trajectory optimization/collision cycle can consume the remaining freshness budget.
     // Reject the computed command instead of publishing it from an old pose.
     const auto & v = cmd_vel_2d.twist;
@@ -756,11 +766,13 @@ void ControllerServer::computeAndPublishVelocity(
     if (action_server_->is_cancel_requested() || !action_server_->is_server_active() ||
       !rclcpp::ok())
     {
+      reject_computed_command();
       publishZeroVelocity();
       return;
     }
     last_valid_cmd_time_ = now();
   } catch (nav2_core::PlannerException & e) {
+    reject_computed_command();
     if (failure_tolerance_ > 0 || failure_tolerance_ == -1.0) {
       controller_exception = true;
       RCLCPP_WARN_THROTTLE(

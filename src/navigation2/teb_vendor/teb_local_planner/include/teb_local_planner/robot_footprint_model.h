@@ -560,6 +560,20 @@ public:
    * @param vertices footprint vertices (only x and y) around the robot center (0,0) (do not repeat the first and last vertex at the end)
    */
   void setVertices(const Point2dContainer& vertices) {vertices_ = vertices;}
+
+  // A conservative bound around the physical optimizer polygon, not the
+  // padded hard-check footprint. Invalid geometry disables broad phase.
+  double associationRadius() const
+  {
+    if (vertices_.size() < 3) return -1.;
+    double radius = 0.;
+    for (const auto & v : vertices_) {
+      const double r = std::hypot(v.x(), v.y());
+      if (!std::isfinite(r)) return -1.;
+      radius = std::max(radius, r);
+    }
+    return radius;
+  }
   
   /**
     * @brief Calculate the distance between the robot and an obstacle
