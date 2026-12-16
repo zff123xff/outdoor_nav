@@ -100,3 +100,46 @@ def finite_twist(msg):
     return all(math.isfinite(v) for v in (
         msg.linear.x, msg.linear.y, msg.linear.z,
         msg.angular.x, msg.angular.y, msg.angular.z))
+
+
+@dataclass
+class StampedCommandFreshness:
+    """Original observation deadline in ROS time AND monotonic elapsed time.
+
+    Stop/revocation establishes a barrier so a delayed old nonzero command
+    cannot become new motion after a stop. Equal stamps never renew lifetime.
+    """
+    max_age_s: float = 0.30
+    last_ros_ns: int = 0
+    barrier_ns: int = 0
+    stamp_ns: int = 0
+    deadline: float = 0.0
+
+    def observe(self, ros_ns):
+        if ros_ns <= 0 or (self.last_ros_ns and ros_ns < self.last_ros_ns):
+            self.stamp_ns, self.deadline, self.barrier_ns = 0, 0.0, max(0, ros_ns)
+        self.last_ros_ns = ros_ns
+
+    def revoke(self, ros_ns):
+        self.observe(ros_ns)
+        self.barrier_ns = max(self.barrier_ns, ros_ns)
+        self.stamp_ns, self.deadline = 0, 0.0
+
+    def accept(self, stamp_ns, ros_ns, mono):
+        self.observe(ros_ns)
+        age = (ros_ns - stamp_ns) * 1e-9
+        if (stamp_ns <= max(0, self.barrier_ns) or stamp_ns < self.stamp_ns or
+                not 0 <= age <= self.max_age_s):
+            self.revoke(ros_ns)
+            return False
+        deadline = mono + self.max_age_s - age
+        if stamp_ns == self.stamp_ns:
+            deadline = min(deadline, self.deadline)
+        self.stamp_ns, self.deadline = stamp_ns, deadline
+        return self.fresh(ros_ns, mono)
+
+    def fresh(self, ros_ns, mono):
+        self.observe(ros_ns)
+        return (self.stamp_ns > self.barrier_ns and
+                0 <= (ros_ns - self.stamp_ns) * 1e-9 <= self.max_age_s and
+                mono <= self.deadline)

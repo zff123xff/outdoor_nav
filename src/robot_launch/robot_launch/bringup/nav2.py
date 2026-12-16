@@ -10,7 +10,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, SetLaunchConfiguration
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, TextSubstitution, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, TextSubstitution, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -393,6 +393,11 @@ def generate_launch_description():
                 # and robot_a/base_link. Dotted keys on THIS node never reach
                 # that sub-node, so they must not be set here.
                 "odom_topic": LaunchConfiguration('odom_topic'),
+                # The real-mode gate validates the original observation stamp.
+                # Ungated simulation and standalone Twist consumers are unchanged.
+                "stamped_navigation_command": ParameterValue(PythonExpression([
+                    "'", LaunchConfiguration("nav_cmd_vel_topic"), "' == 'cmd_vel_nav_raw'"]),
+                    value_type=bool),
                 "use_independent_localization_correction": ParameterValue(
                     LaunchConfiguration('use_independent_localization_correction'), value_type=bool),
             },

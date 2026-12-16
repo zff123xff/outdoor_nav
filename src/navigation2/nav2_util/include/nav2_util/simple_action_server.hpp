@@ -487,6 +487,14 @@ public:
    * @brief Publish feedback to the action server clients
    * @param feedback A feedback object to send to the clients
    */
+  // Capture the exact goal handle on the control owner; a worker must never
+  // resolve current_handle_ later, or old feedback could acquire a new goal UUID.
+  std::shared_ptr<rclcpp_action::ServerGoalHandle<ActionT>> feedback_handle() const
+  {
+    std::lock_guard<std::recursive_mutex> lock(update_mutex_);
+    return server_active_ && is_active(current_handle_) ? current_handle_ : nullptr;
+  }
+
   void publish_feedback(typename std::shared_ptr<typename ActionT::Feedback> feedback)
   {
     if (!is_active(current_handle_)) {

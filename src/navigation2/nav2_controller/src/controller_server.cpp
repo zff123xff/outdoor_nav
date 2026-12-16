@@ -141,6 +141,8 @@ ControllerServer::ControllerServer(const rclcpp::NodeOptions & options)
 
   declare_parameter("failure_tolerance", rclcpp::ParameterValue(0.0));
   declare_parameter("publish_zero_velocity", rclcpp::ParameterValue(true));
+  // Startup-only: real navigation gate consumes a stamped command; simulation retains Twist.
+  declare_parameter("stamped_navigation_command", false);
   // Independent of costmap transform tolerance and controller failure tolerance.
   declare_parameter("navigation_data_timeout", 3.0);
   declare_parameter("max_pose_age", 0.3);
@@ -154,6 +156,7 @@ ControllerServer::ControllerServer(const rclcpp::NodeOptions & options)
 
 ControllerServer::~ControllerServer()
 {
+  feedback_worker_.stop();
   progress_checker_.reset();
   goal_checkers_.clear();
   controllers_.clear();
@@ -315,7 +318,11 @@ ControllerServer::on_configure(const rclcpp_lifecycle::State & /*state*/)
       max_correction_age);
   }
   odom_sub_ = std::make_unique<nav_2d_utils::OdomSubscriber>(node);
-  vel_publisher_ = create_publisher<geometry_msgs::msg::Twist>("cmd_vel", 1);
+  if (get_parameter("stamped_navigation_command").as_bool()) {
+    stamped_vel_publisher_ = create_publisher<geometry_msgs::msg::TwistStamped>("cmd_vel", 1);
+  } else {
+    vel_publisher_ = create_publisher<geometry_msgs::msg::Twist>("cmd_vel", 1);
+  }
 
   // Create the action server that we implement with our followPath method
   action_server_ = std::make_unique<ActionServer>(
@@ -350,7 +357,19 @@ ControllerServer::on_activate(const rclcpp_lifecycle::State & /*state*/)
   for (it = controllers_.begin(); it != controllers_.end(); ++it) {
     it->second->activate();
   }
-  vel_publisher_->on_activate();
+  if (vel_publisher_) vel_publisher_->on_activate();
+  if (stamped_vel_publisher_) stamped_vel_publisher_->on_activate();
+  feedback_worker_.start([this](FeedbackJob job) {
+    static thread_local nav_stage_probe::Window probe_window;
+    nav_stage_probe::Trace probe(probe_window,get_logger(),"CONTROLLER_FEEDBACK_WORKER",100.);
+    probe.arm(job.observation_ns);
+    if (std::chrono::steady_clock::now()-job.captured > std::chrono::milliseconds(300) ||
+      !rclcpp::ok() || !job.handle || !job.handle->is_active() || job.handle->is_canceling()) return;
+    // Bound to the original goal. No SimpleActionServer update mutex across DDS.
+    job.handle->publish_feedback(job.feedback);
+    probe.mark("feedback_dds_publish");
+    probe.complete();
+  });
   action_server_->activate();
 
   auto node = shared_from_this();
@@ -370,9 +389,9 @@ ControllerServer::on_deactivate(const rclcpp_lifecycle::State & /*state*/)
   RCLCPP_INFO(get_logger(), "Deactivating");
 
   action_server_->deactivate();
-  // Stop motion before plugins join their diagnostic workers. Retain the
-  // existing final zero publication after costmap deactivation as well.
+  // Stop motion before joining diagnostic workers.
   publishZeroVelocity();
+  feedback_worker_.stop();
   ControllerMap::iterator it;
   for (it = controllers_.begin(); it != controllers_.end(); ++it) {
     it->second->deactivate();
@@ -388,7 +407,8 @@ ControllerServer::on_deactivate(const rclcpp_lifecycle::State & /*state*/)
   costmap_ros_->deactivate();
 
   publishZeroVelocity();
-  vel_publisher_->on_deactivate();
+  if (vel_publisher_) vel_publisher_->on_deactivate();
+  if (stamped_vel_publisher_) stamped_vel_publisher_->on_deactivate();
   dyn_params_handler_.reset();
 
   // destroy bond connection
@@ -415,10 +435,12 @@ ControllerServer::on_cleanup(const rclcpp_lifecycle::State & /*state*/)
 
 
   // Release any allocated resources
+  feedback_worker_.stop();
   action_server_.reset();
   odom_sub_.reset();
   costmap_thread_.reset();
   vel_publisher_.reset();
+  stamped_vel_publisher_.reset();
   speed_limit_sub_.reset();
   correction_sub_.reset();
   {
@@ -513,6 +535,7 @@ void ControllerServer::computeControl()
       return;
     }
 
+    feedback_worker_.clear();
     setPlannerPath(action_server_->get_current_goal()->path);
     progress_checker_->reset();
 
@@ -790,6 +813,20 @@ void ControllerServer::computeAndPublishVelocity(
       throw nav2_core::PlannerException("Controller produced non-finite velocity");
     }
     probe.mark("command_validate");
+    // The authoritative stamp is the frozen pose observation, not generation
+    // completion, publish time or arrival at the gate.
+    cmd_vel_2d.header.stamp = pose.header.stamp;
+    cmd_vel_2d.header.frame_id = costmap_ros_->getBaseFrameID();
+    feedback->speed = std::hypot(v.linear.x, v.linear.y);
+    if (std::abs(v.linear.x) < 1e-4 && std::abs(v.angular.z) < 1e-4) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "zero_cmd reason=controller_output_zero controller=%s pose=(%.3f,%.3f) "
+        "odom_vx=%.3f odom_wz=%.3f path_points=%zu",
+        current_controller_.c_str(), pose.pose.position.x, pose.pose.position.y,
+        twist.x, twist.theta, current_path_.poses.size());
+    }
+    probe.mark("result_handling");
     check_snapshot("before velocity publication");
     probe.mark("post_snapshot_check");
     if (action_server_->is_cancel_requested() || !action_server_->is_server_active() ||
@@ -799,6 +836,16 @@ void ControllerServer::computeAndPublishVelocity(
       publishZeroVelocity();
       return;
     }
+    // Final freshness check is immediately before the actual synchronous
+    // command publication; no action feedback or logging follows this check.
+    check_snapshot("final velocity publication");
+    probe.mark("final_snapshot_check");
+    publishVelocity(cmd_vel_2d);
+    probe.mark("velocity_publish");
+    // Publication itself can block. Reject the band and send zero on return if
+    // the original snapshot expired; the stamped receiver also rejects it.
+    check_snapshot("after velocity publication");
+    probe.mark("post_publish_check");
     last_valid_cmd_time_ = now();
   } catch (nav2_core::PlannerException & e) {
     reject_computed_command();
@@ -826,30 +873,23 @@ void ControllerServer::computeAndPublishVelocity(
     }
   }
 
-  feedback->speed = std::hypot(cmd_vel_2d.twist.linear.x, cmd_vel_2d.twist.linear.y);
-
-  if (!controller_exception && std::abs(cmd_vel_2d.twist.linear.x) < 1e-4 &&
-    std::abs(cmd_vel_2d.twist.angular.z) < 1e-4)
-  {
-    RCLCPP_WARN_THROTTLE(
-      get_logger(), *get_clock(), 2000,
-      "zero_cmd reason=controller_output_zero controller=%s pose=(%.3f,%.3f) "
-      "odom_vx=%.3f odom_wz=%.3f path_points=%zu",
-      current_controller_.c_str(), pose.pose.position.x, pose.pose.position.y,
-      twist.x, twist.theta, current_path_.poses.size());
-  }
-
   if (controller_exception) {
+    feedback_worker_.clear();
     publishZeroVelocity();
     return;
   }
-  probe.mark("result_handling");
-  action_server_->publish_feedback(feedback);
-  probe.mark("action_feedback_publish");
-
-  RCLCPP_DEBUG(get_logger(), "Publishing velocity at time %.2f", now().seconds());
-  publishVelocity(cmd_vel_2d);
-  probe.mark("velocity_publish");
+  // Diagnostic progress is strictly after motion publication. Capture the
+  // original goal handle and never hold the update mutex across DDS.
+  try {
+    auto handle = action_server_->feedback_handle();
+    if (handle) {
+      FeedbackJob job{std::move(handle), std::move(feedback), std::chrono::steady_clock::now(),
+        rclcpp::Time(pose.header.stamp, get_clock()->get_clock_type()).nanoseconds()};
+      if (feedback_worker_.offer(std::move(job)) == nav_async::LatestWorker<FeedbackJob>::Offer::replaced)
+        ++feedback_replaced_;
+    }
+  } catch (...) { /* Feedback cannot invalidate an otherwise valid motion command. */ }
+  probe.mark("feedback_enqueue");
   probe.complete();
 }
 
@@ -857,6 +897,7 @@ void ControllerServer::updateGlobalPath()
 {
   if (action_server_->is_preempt_requested()) {
     RCLCPP_INFO(get_logger(), "Passing new path to controller.");
+    feedback_worker_.clear();
     auto goal = action_server_->accept_pending_goal();
     if (!goal) {
       throw nav2_core::PlannerException("No pending FollowPath goal after preemption");
@@ -885,8 +926,13 @@ void ControllerServer::updateGlobalPath()
 
 void ControllerServer::publishVelocity(const geometry_msgs::msg::TwistStamped & velocity)
 {
+  if (stamped_vel_publisher_) {
+    if (stamped_vel_publisher_->is_activated() && stamped_vel_publisher_->get_subscription_count() > 0)
+      stamped_vel_publisher_->publish(velocity);
+    return;
+  }
   auto cmd_vel = std::make_unique<geometry_msgs::msg::Twist>(velocity.twist);
-  if (vel_publisher_->is_activated() && vel_publisher_->get_subscription_count() > 0) {
+  if (vel_publisher_ && vel_publisher_->is_activated() && vel_publisher_->get_subscription_count() > 0) {
     vel_publisher_->publish(std::move(cmd_vel));
   }
 }
@@ -925,7 +971,7 @@ bool ControllerServer::isPoseFresh(const geometry_msgs::msg::PoseStamped & pose)
   return stamp.nanoseconds() != 0 &&
          nav2_util::planar_frame_utils::finitePose(pose) &&
          std::isfinite(age) && std::isfinite(max_age) && max_age > 0.0 &&
-         std::abs(age) <= max_age;
+         std::abs(age) <= max_age && (!stamped_vel_publisher_ || age >= 0.);
 }
 
 std::optional<ControllerServer::Correction> ControllerServer::latestCorrection()

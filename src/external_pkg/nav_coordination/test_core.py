@@ -1,7 +1,7 @@
 """Safety decisions without starting ROS or hardware."""
 import unittest
 from types import SimpleNamespace
-from nav_coordination.core import Freshness, TaskLease, VelocityGate, finite_twist
+from nav_coordination.core import Freshness, TaskLease, VelocityGate, finite_twist, StampedCommandFreshness
 
 
 class CoordinationCoreTests(unittest.TestCase):
@@ -40,6 +40,23 @@ class CoordinationCoreTests(unittest.TestCase):
         twist = SimpleNamespace(linear=SimpleNamespace(x=float('nan'), y=0, z=0),
                                 angular=SimpleNamespace(x=0, y=0, z=0))
         self.assertFalse(finite_twist(twist))
+
+    def test_original_stamp_never_renews_on_receive(self):
+        gate = StampedCommandFreshness(.3)
+        self.assertTrue(gate.accept(1000000000, 1100000000, 10.0))
+        self.assertTrue(gate.accept(1000000000, 1200000000, 10.1))
+        self.assertFalse(gate.fresh(1250000000, 10.21))
+        self.assertFalse(gate.accept(1000000000, 1400000000, 10.4))
+
+    def test_stop_and_clock_rollback_fail_closed(self):
+        gate = StampedCommandFreshness(.3)
+        self.assertFalse(gate.accept(2000000000, 1900000000, 10.0))
+        self.assertTrue(gate.accept(2000000000, 2050000000, 10.1))
+        gate.revoke(2100000000)
+        self.assertFalse(gate.accept(2000000000, 2150000000, 10.2))
+        self.assertTrue(gate.accept(2200000000, 2250000000, 10.3))
+        self.assertFalse(gate.fresh(500000000, 10.4))
+        self.assertFalse(gate.accept(2200000000, 510000000, 10.5))
 
 
 if __name__ == '__main__':

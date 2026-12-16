@@ -35,6 +35,7 @@
 #include "nav_2d_utils/odom_subscriber.hpp"
 #include "nav2_util/lifecycle_node.hpp"
 #include "nav2_util/simple_action_server.hpp"
+#include "nav2_util/latest_worker.hpp"
 #include "nav2_util/robot_utils.hpp"
 #include "pluginlib/class_loader.hpp"
 #include "pluginlib/class_list_macros.hpp"
@@ -115,6 +116,14 @@ protected:
 
   // Our action server implements the FollowPath action
   std::unique_ptr<ActionServer> action_server_;
+  struct FeedbackJob {
+    std::shared_ptr<rclcpp_action::ServerGoalHandle<Action>> handle;
+    std::shared_ptr<Action::Feedback> feedback;
+    std::chrono::steady_clock::time_point captured;
+    int64_t observation_ns;
+  };
+  nav_async::LatestWorker<FeedbackJob> feedback_worker_;
+  std::atomic<std::size_t> feedback_replaced_{0};
 
   /**
    * @brief FollowPath action server callback. Handles action server updates and
@@ -244,6 +253,7 @@ protected:
   // Publishers and subscribers
   std::unique_ptr<nav_2d_utils::OdomSubscriber> odom_sub_;
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::Twist>::SharedPtr vel_publisher_;
+  rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::TwistStamped>::SharedPtr stamped_vel_publisher_;
   rclcpp::Subscription<nav2_msgs::msg::SpeedLimit>::SharedPtr speed_limit_sub_;
 
   // Progress Checker Plugin
