@@ -53,6 +53,7 @@
 #include <Python.h>
 #include <so3_math.h>
 #include <rclcpp/rclcpp.hpp>
+#include "nav_stage_probe.hpp"
 #include <Eigen/Core>
 #include <Eigen/Eigenvalues>
 #include "IMU_Processing.hpp"
@@ -2843,8 +2844,12 @@ private:
     }
 
     void scheduled_timer_callback() {
+        static thread_local nav_stage_probe::Window probe_window;
+        nav_stage_probe::Trace probe(probe_window, this->get_logger(), "FAST_LIO_SCHED_TRACE", 100.);
         const auto cycle_begin = SchedulerClock::now();
         auto batch = sensor_inbox_.take();
+        if (!batch.events.empty()) probe.arm();
+        probe.mark("inbox_take");
         if (batch.fault) {
             scheduler_fault("raw sensor ingress queue overflow or previous fault");
             return;
@@ -2875,6 +2880,7 @@ private:
                 }
             }
             const double drain_ms = elapsed_ms(cycle_begin);
+            probe.mark("ingress_drain");
             sched_drain_max_ms_ = std::max(sched_drain_max_ms_, drain_ms);
             if (sensor_inbox_.faulted()) {
                 scheduler_fault("raw ingress overflow before estimation");
@@ -2882,6 +2888,7 @@ private:
             }
             const auto estimate_begin = SchedulerClock::now();
             timer_callback();
+            probe.mark("estimate_inclusive");
             sched_estimate_max_ms_ = std::max(sched_estimate_max_ms_, elapsed_ms(estimate_begin));
             if (sensor_inbox_.faulted()) {
                 scheduler_fault("raw ingress overflow during estimation");
@@ -2897,6 +2904,8 @@ private:
             return;
         }
         sched_cycle_max_ms_ = std::max(sched_cycle_max_ms_, elapsed_ms(cycle_begin));
+        probe.mark("post_estimate");
+        probe.complete();
         const auto now = SchedulerClock::now();
         if (sched_report_time_ == SchedulerClock::time_point{}) sched_report_time_ = now;
         if (now-sched_report_time_ >= std::chrono::seconds(5)) {
@@ -2976,7 +2985,10 @@ private:
 
     void timer_callback()
     {
+        static thread_local nav_stage_probe::Window probe_window;
+        nav_stage_probe::Trace probe(probe_window, this->get_logger(), "FAST_LIO_STAGE_PERF", 100.);
     std::lock_guard<std::mutex> callback_lock(estimator_callback_mutex);
+        probe.mark("estimator_lock");
         // Recovery progress summary runs from the always-alive timer so a stalled
         // phase keeps reporting even when no scan reaches the processing path.
         if (dynamic_clear_->enabled() && (lio_run_state == LioRunState::kWaitingForSync ||
@@ -3020,6 +3032,8 @@ private:
         }
         if(sync_packages(Measures))
         {
+            probe.arm(Measures.lidar_beg_time_ns);
+            probe.mark("watchdog_backlog_sync");
             lidar_frame_diagnostics = LidarFrameDiagnostics{};
             lidar_frame_diagnostics.frame_id = current_raw_lidar_timing.frame_id != 0 ?
                 current_raw_lidar_timing.frame_id : last_counted_frame_id_ + 1;
@@ -3087,8 +3101,10 @@ private:
                 return;
             }
 
+            probe.mark("pre_prediction");
             const ImuProcessOutput imu_output = p_imu->Process(
                 Measures, kf, feats_undistort, p_pre->lidar_type == MID360);
+            probe.mark("imu_predict_undistort");
             const ImuProcessResult imu_result = imu_output.result;
             if (imu_result == ImuProcessResult::kWaitForImu)
             {
@@ -3169,8 +3185,10 @@ private:
             flg_EKF_inited = (Measures.lidar_beg_time - first_lidar_time) < INIT_TIME ? \
                             false : true;
             /*** downsample the feature points in a scan ***/
+            probe.mark("prediction_validation");
             downSizeFilterSurf.setInputCloud(feats_undistort);
             downSizeFilterSurf.filter(*feats_down_body);
+            probe.mark("downsample");
             t1 = omp_get_wtime();
             feats_down_size = feats_down_body->points.size();
             lidar_frame_diagnostics.downsampled_point_count = static_cast<size_t>(feats_down_size);
@@ -3268,7 +3286,9 @@ private:
             point_match_candidate.assign(static_cast<size_t>(feats_down_size), uint8_t{0});
             match_iteration_index = 0;
             match_iteration_diagnostics.clear();
+            probe.mark("match_prepare");
             const bool lidar_update_applied = kf.update_iterated_dyn_share_modified(LASER_POINT_COV, solve_H_time);
+            probe.mark("iterated_update");
             state_point = kf.get_x();
             const auto updated_covariance = kf.get_P();
             lidar_frame_diagnostics.ekf_update_applied = lidar_update_applied;
@@ -3356,6 +3376,7 @@ private:
             geoQuat.w = state_point.rot.coeffs()[3];
 
             double t_update_end = omp_get_wtime();
+            probe.mark("posterior_history_diagnostics");
 
             size_t residual_count = 0;
             double residual_min = std::numeric_limits<double>::quiet_NaN();
@@ -3381,7 +3402,9 @@ private:
 
             // Local-map deletion is destructive. Update the FOV only after a
             // valid LiDAR correction has established a trustworthy pose.
+            probe.mark("residual_diagnostics");
             lasermap_fov_segment();
+            probe.mark("local_map_fov");
 
             /******* Publish odometry *******/
             if (sensor_inbox_.faulted()) {
@@ -3389,13 +3412,16 @@ private:
                 return;
             }
             publish_odometry(pubOdomAftMapped_);
+            probe.mark("odom_publish");
             sched_odom_age_max_ms_ = std::max(sched_odom_age_max_ms_,
                 (this->now()-rclcpp::Time(odomAftMapped.header.stamp, this->get_clock()->get_clock_type())).seconds()*1000.);
             recovery_diag::note_post("ODOM");
 
             /*** add the feature points to map kdtree ***/
             t3 = omp_get_wtime();
+            probe.mark("odom_post");
             map_incremental();
+            probe.mark("map_incremental");
             // Optional independent consumer. Existing insertion and neighbor caches
             // are finished before the consumer may touch the tree.
             if (dynamic_clear_->enabled()) {
@@ -3415,6 +3441,7 @@ private:
                 }
             }
             recovery_diag::note_post("MAP_UPDATE");
+            probe.mark("dynamic_clear");
             t5 = omp_get_wtime();
             // Lightweight successful-frame summary; no additional map queries.
             const auto perf_now = std::chrono::steady_clock::now();
@@ -3436,14 +3463,19 @@ private:
                 scheduler_fault("raw ingress overflow before cloud publication");
                 return;
             }
+            probe.mark("perf_log");
             if (path_en)                         publish_path(pubPath_);
+            probe.mark("path_publish");
             // Keep the authoritative IMU-frame scan on the estimator owner
             // with its original odometry pairing. Only opt-in preview output
             // may be coalesced; no NDT input is moved to the lossy mailbox.
             if (!async_preview_publish_ && scan_pub_en) publish_frame_world(pubLaserCloudFull_);
+            probe.mark("world_publish");
             if (scan_pub_en && scan_body_pub_en) publish_frame_body(pubLaserCloudFull_body_);
+            probe.mark("body_publish");
             if (!async_preview_publish_ && effect_pub_en) publish_effect_world(pubLaserCloudEffect_);
             if (async_preview_publish_) capture_preview();
+            probe.mark("effect_preview");
             // if (map_pub_en) publish_map(pubLaserCloudMap_);
 
             if (diagnostics_enabled) {
@@ -3451,6 +3483,8 @@ private:
                     residual_min, residual_p50, residual_p95, residual_max);
             }
 
+            probe.mark("frame_diagnostics");
+            probe.complete();
             /*** Debug variables ***/
             if (runtime_pos_log)
             {
