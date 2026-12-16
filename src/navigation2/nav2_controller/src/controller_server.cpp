@@ -679,13 +679,15 @@ void ControllerServer::computeControl()
       }
     }
   } catch (nav2_core::PlannerException & e) {
-    RCLCPP_ERROR(this->get_logger(), "%s", e.what());
+    feedback_worker_.clear();
     publishZeroVelocity();
+    RCLCPP_ERROR(this->get_logger(), "%s", e.what());
     action_server_->terminate_current();
     return;
   } catch (std::exception & e) {
-    RCLCPP_ERROR(this->get_logger(), "%s", e.what());
+    feedback_worker_.clear();
     publishZeroVelocity();
+    RCLCPP_ERROR(this->get_logger(), "%s", e.what());
     std::shared_ptr<Action::Result> result = std::make_shared<Action::Result>();
     action_server_->terminate_current(result);
     return;
@@ -696,11 +698,10 @@ void ControllerServer::computeControl()
     action_server_->terminate_current();
     return;
   }
-  RCLCPP_DEBUG(get_logger(), "Controller succeeded, setting result");
-
   if (publish_zero_velocity_) {
     publishZeroVelocity();
   }
+  RCLCPP_DEBUG(get_logger(), "Controller succeeded, setting result");
 
   // TODO(orduno) #861 Handle a pending preemption and set controller name
   feedback_worker_.clear();

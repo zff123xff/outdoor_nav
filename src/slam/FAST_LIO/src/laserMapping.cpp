@@ -403,6 +403,9 @@ inline void set_phase(const char *phase)
   c.phase_enter_wall_ns = now_ns();
 }
 
+// Worker-visible epoch invalidates pending authoritative observations at the
+// actual recovery state transition, even if recovery logging subsequently stalls.
+static std::atomic<uint64_t> body_observation_epoch{0};
 inline void set_run_state(LioRunState next, const char *reason)
 {
   Counters &c = counters();
@@ -411,6 +414,7 @@ inline void set_run_state(LioRunState next, const char *reason)
   const int64_t now = now_ns();
   const double since_fault_ms = c.attempt_start_wall_ns != 0 ? to_ms(now - c.attempt_start_wall_ns) : 0.;
   const double in_state_ms = c.state_enter_wall_ns != 0 ? to_ms(now - c.state_enter_wall_ns) : 0.;
+  body_observation_epoch.fetch_add(1, std::memory_order_release);
   lio_run_state = next;
   c.state_enter_wall_ns = now;
   c.phase_enter_wall_ns = now;
@@ -2843,11 +2847,13 @@ private:
         sensor_msgs::msg::PointCloud2::UniquePtr message;
         SchedulerClock::time_point captured;
         uint64_t generation;
+        uint64_t recovery_epoch;
     };
 
     bool body_fresh(const BodyJob &job) {
         if (sensor_inbox_.faulted() ||
             job.generation != body_generation_.load(std::memory_order_acquire) ||
+            job.recovery_epoch != recovery_diag::body_observation_epoch.load(std::memory_order_acquire) ||
             !rclcpp::ok()) return false;
         const auto stamp = rclcpp::Time(job.message->header.stamp, this->get_clock()->get_clock_type());
         const double age = (this->now() - stamp).seconds();
@@ -2881,7 +2887,8 @@ private:
         pcl::toROSMsg(cloud, *msg);
         msg->header.stamp = odomAftMapped.header.stamp;
         msg->header.frame_id = odomAftMapped.child_frame_id;
-        BodyJob job{std::move(msg), captured, body_generation_.load(std::memory_order_acquire)};
+        BodyJob job{std::move(msg), captured, body_generation_.load(std::memory_order_acquire),
+            recovery_diag::body_observation_epoch.load(std::memory_order_acquire)};
         publish_count -= PUBFRAME_PERIOD;
         if (!body_fresh(job)) { ++body_stale_; return; }
         if (body_worker_.offer(std::move(job)) == nav_async::LatestWorker<BodyJob>::Offer::replaced)
@@ -3542,7 +3549,7 @@ private:
                 if (async_body_publish_) enqueue_body();
                 else publish_frame_body(pubLaserCloudFull_body_);
             }
-            probe.mark("body_publish");
+            probe.mark(async_body_publish_ ? "body_enqueue" : "body_publish");
             if (!async_preview_publish_ && effect_pub_en) publish_effect_world(pubLaserCloudEffect_);
             if (async_preview_publish_) capture_preview();
             probe.mark("effect_preview");
