@@ -69,6 +69,7 @@
 // costmap
 #include "teb_local_planner/lethal_footprint_checker.h"
 #include "teb_local_planner/collision_feedback.h"
+#include "teb_local_planner/collision_horizon.h"
 #include "teb_local_planner/heading_alignment.h"
 #include <chrono>
 #include <costmap_converter_msgs/msg/obstacle_array_msg.hpp>
@@ -272,7 +273,8 @@ protected:
   bool transformGlobalPlan(std::vector<geometry_msgs::msg::PoseStamped>& global_plan,
                            const geometry_msgs::msg::PoseStamped& global_pose,  const nav2_costmap_2d::Costmap2D& costmap,
                            const std::string& global_frame, double max_plan_length, std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan,
-                           int* current_goal_idx = NULL, geometry_msgs::msg::TransformStamped* tf_plan_to_global = NULL);
+                           int* current_goal_idx = NULL, geometry_msgs::msg::TransformStamped* tf_plan_to_global = NULL,
+                           double* next_guide_distance = nullptr);
     
   /**
     * @brief Estimate the orientation of a pose from the global_plan that is treated as a local goal for the local planner.
@@ -340,7 +342,7 @@ protected:
   
   
   void configureOscillationRecovery();
-  void checkCommandSweep(const geometry_msgs::msg::Twist & v, double minimum_horizon = 0.);
+  void checkCommandSweep(const geometry_msgs::msg::Twist & v, double control_period);
   void checkAlignmentRotation(double turn);
   void refreshFootprint();
   void resetHeadingAlignment();
@@ -369,6 +371,7 @@ private:
   PlannerInterfacePtr planner_; //!< Instance of the underlying optimal planner class
   ObstContainer obstacles_; //!< Obstacle vector that should be considered during local trajectory optimization
   CollisionFeedback collision_feedback_;  // serial control/lifecycle owner
+  CollisionHorizon collision_horizon_;  // same serial owner
   std::size_t current_obstacle_count_{0};  // prefix of optimizer input before feedback
   ViaPointContainer via_points_; //!< Container of via-points that should be considered during local trajectory optimization
   TebVisualizationPtr visualization_; //!< Instance of the visualization class (local/global plan, obstacles, ...)
