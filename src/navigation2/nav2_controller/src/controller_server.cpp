@@ -369,6 +369,9 @@ ControllerServer::on_deactivate(const rclcpp_lifecycle::State & /*state*/)
   RCLCPP_INFO(get_logger(), "Deactivating");
 
   action_server_->deactivate();
+  // Stop motion before plugins join their diagnostic workers. Retain the
+  // existing final zero publication after costmap deactivation as well.
+  publishZeroVelocity();
   ControllerMap::iterator it;
   for (it = controllers_.begin(); it != controllers_.end(); ++it) {
     it->second->deactivate();
