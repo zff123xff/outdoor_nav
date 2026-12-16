@@ -82,6 +82,11 @@
             # extrinsic_est_en/T/R are supplied by the active launch from the
             # shared sensor-mount configuration; do not add profile copies.
 
+        scheduler:
+            # Only RViz/world and effect preview clouds may coalesce; leave false
+            # if a recording workflow requires every registered world scan.
+            async_preview_publish: true
+
         publish:
             path_en: true                # true: publish Path
             effect_map_en: false         # true: publish Effects

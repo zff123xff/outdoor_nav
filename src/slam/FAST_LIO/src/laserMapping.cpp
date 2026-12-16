@@ -62,6 +62,10 @@
 #include "recovery_commit.hpp"
 #include "recovery_watchdog.hpp"
 #include "lidar_backlog.hpp"
+#include "scheduler_mailbox.hpp"
+#include <variant>
+#include <type_traits>
+#include <rclcpp/executors/multi_threaded_executor.hpp>
 #include "dynamic_map_clear.hpp"
 #include "runtime_debug_stream.hpp"
 #include <memory>
@@ -102,7 +106,9 @@ double time_diff_lidar_to_imu = 0.0;
 double mid360_sync_wait_timeout_s = 0.5;
 
 mutex mtx_buffer;
-// Lock order: estimator callbacks, then sensor buffers.
+// Lock order: estimator callbacks, then sensor buffers. Both are owned by
+// the default mutually-exclusive callback group. Ingress/preview mailboxes
+// never acquire either mutex and never hold a lock while invoking callbacks.
 std::mutex estimator_callback_mutex;
 condition_variable sig_buffer;
 
@@ -126,7 +132,7 @@ size_t match_rejected_distance_count = 0;
 size_t match_rejected_plane_count = 0;
 size_t match_rejected_residual_count = 0;
 size_t valid_plane_count = 0;
-bool   lidar_pushed, flg_first_scan = true, flg_exit = false, flg_EKF_inited;
+bool   lidar_pushed, flg_first_scan = true, flg_EKF_inited;
 bool   scan_pub_en = false, dense_pub_en = false, scan_body_pub_en = false;
 bool    is_first_lidar = true;
 std::atomic_bool lio_diagnostics_enabled{false};
@@ -564,14 +570,6 @@ inline void note_post(const char *stage)
 
 }  // namespace recovery_diag
 
-void SigHandle(int sig)
-{
-    flg_exit = true;
-    std::cout << "catch sig %d" << sig << std::endl;
-    sig_buffer.notify_all();
-    rclcpp::shutdown();
-}
-
 inline void dump_lio_state_to_log(FILE *fp)  
 {
     V3D rot_ang(Log(state_point.rot.toRotationMatrix()));
@@ -703,13 +701,13 @@ void lasermap_fov_segment()
 void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg) 
 {
     std::lock_guard<std::mutex> callback_lock(estimator_callback_mutex);
-    mtx_buffer.lock();
+    std::unique_lock<std::mutex> buffer_lock(mtx_buffer);
     const bool recovering = lio_run_state == LioRunState::kWaitingForSync ||
         lio_run_state == LioRunState::kRecovering;
     if (lio_run_state == LioRunState::kRecoveryBlocked) {
         // Recovery was reported as impossible for this fault. Keep memory bounded
         // and the estimator frozen; a restart is required to resume.
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         return;
     }
     scan_count ++;
@@ -718,7 +716,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg)
     double preprocess_start_time = omp_get_wtime();
     if (!recovering && !is_first_lidar && cur_stamp_ns < last_timestamp_lidar_ns)
     {
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         RCLCPP_WARN(rclcpp::get_logger("fast_lio.sync"),
             "Drop out-of-order LiDAR frame %.9f earlier than previous %.9f; estimator state is unchanged",
             cur_time, last_timestamp_lidar);
@@ -759,7 +757,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg)
                     pushed == RecoveryScanPushResult::kRejectedOutOfOrder ? "OUT_OF_ORDER" : "INVALID");
             }
         }
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         sig_buffer.notify_all();
         return;
     }
@@ -767,7 +765,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg)
     {
         if (p_pre->mid360_scan_duration_ms < 0.0)
         {
-            mtx_buffer.unlock();
+            buffer_lock.unlock();
             return;
         }
         RawLidarTiming timing;
@@ -790,7 +788,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg)
     last_timestamp_lidar = cur_time;
     last_timestamp_lidar_ns = cur_stamp_ns;
     s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
-    mtx_buffer.unlock();
+    buffer_lock.unlock();
     sig_buffer.notify_all();
 }
 
@@ -799,11 +797,11 @@ bool   timediff_set_flg = false;
 void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg) 
 {
     std::lock_guard<std::mutex> callback_lock(estimator_callback_mutex);
-    mtx_buffer.lock();
+    std::unique_lock<std::mutex> buffer_lock(mtx_buffer);
     const bool recovering = lio_run_state == LioRunState::kWaitingForSync ||
         lio_run_state == LioRunState::kRecovering;
     if (lio_run_state == LioRunState::kRecoveryBlocked) {
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         return;
     }
     const int64_t cur_stamp_ns = rclcpp::Time(msg->header.stamp).nanoseconds();
@@ -812,7 +810,7 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
     scan_count ++;
     if (!recovering && !is_first_lidar && cur_stamp_ns < last_timestamp_lidar_ns)
     {
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         RCLCPP_WARN(rclcpp::get_logger("fast_lio.sync"),
             "Drop out-of-order LiDAR frame %.9f earlier than previous %.9f; estimator state is unchanged",
             cur_time, last_timestamp_lidar);
@@ -845,7 +843,7 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
             }
         }
         s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         sig_buffer.notify_all();
         return;
     }
@@ -892,7 +890,7 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
     time_buffer.push_back(last_timestamp_lidar);
     
     s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
-    mtx_buffer.unlock();
+    buffer_lock.unlock();
     sig_buffer.notify_all();
 }
 
@@ -922,15 +920,15 @@ void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
         return;
     }
 
-    mtx_buffer.lock();
+    std::unique_lock<std::mutex> buffer_lock(mtx_buffer);
     const int64_t timestamp_ns = rclcpp::Time(msg->header.stamp).nanoseconds();
     if (lio_run_state == LioRunState::kRecoveryBlocked) {
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         return;
     }
     if (lio_run_state == LioRunState::kWaitingForSync || lio_run_state == LioRunState::kRecovering) {
         recovery_context.push_imu(msg);
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         sig_buffer.notify_all();
         return;
     }
@@ -938,12 +936,12 @@ void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
         rclcpp::Time(imu_buffer.back()->header.stamp).nanoseconds();
     if (!imu_buffer.empty() && timestamp_ns == buffered_tail_ns)
     {
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         return;  // A duplicate sample must never be integrated twice.
     }
     if (!imu_buffer.empty() && timestamp_ns < buffered_tail_ns)
     {
-        mtx_buffer.unlock();
+        buffer_lock.unlock();
         RCLCPP_WARN(rclcpp::get_logger("fast_lio.imu"),
             "Drop out-of-order IMU sample %.9f earlier than buffered tail %.9f",
             timestamp, static_cast<double>(buffered_tail_ns) * 1e-9);
@@ -953,7 +951,7 @@ void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
     last_timestamp_imu = timestamp;
 
     imu_buffer.push_back(msg);
-    mtx_buffer.unlock();
+    buffer_lock.unlock();
     sig_buffer.notify_all();
 }
 
@@ -2254,6 +2252,7 @@ public:
         this->declare_parameter<bool>("feature_extract_enable", false);
         this->declare_parameter<bool>("runtime_pos_log_enable", false);
         this->declare_parameter<bool>("diagnostics_enabled", false);
+        async_preview_publish_ = this->declare_parameter<bool>("scheduler.async_preview_publish", false);
         this->declare_parameter<double>("sync.mid360_imu_wait_timeout_s", 0.5);
         recovery_quality_config.minimum_frames = this->declare_parameter<int>("recovery.quality.minimum_frames", recovery_quality_config.minimum_frames);
         if (!std::isfinite(recovery_quality_config.minimum_frames) || recovery_quality_config.minimum_frames <= 0) throw std::runtime_error("invalid recovery.quality.minimum_frames");
@@ -2516,15 +2515,30 @@ public:
         dynamic_clear_ = std::make_unique<fast_lio_dynamic_clear::Consumer>(*this, odom_frame_id, debug_stream_.get());
 
         /*** ROS subscribe initialization ***/
+        // The reception group moves raw ROS messages only. The estimator's
+        // default group remains the sole owner of preprocessing, IMU buffers,
+        // recovery transactions, EKF, ikd-Tree and map services.
+        ingress_group_ = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+        rclcpp::SubscriptionOptions ingress_options;
+        ingress_options.callback_group = ingress_group_;
         if (p_pre->lidar_type == AVIA)
         {
-            sub_pcl_livox_ = this->create_subscription<livox_ros_driver2::msg::CustomMsg>(lid_topic, 20, livox_pcl_cbk);
+            sub_pcl_livox_ = this->create_subscription<livox_ros_driver2::msg::CustomMsg>(
+                lid_topic, 20, [this](livox_ros_driver2::msg::CustomMsg::UniquePtr msg) {
+                    sensor_inbox_.push(fast_lio_scheduler::SensorKind::lidar, SensorMessage{std::move(msg)});
+                }, ingress_options);
         }
         else
         {
-            sub_pcl_pc_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS(), standard_pcl_cbk);
+            sub_pcl_pc_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+                lid_topic, rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::PointCloud2::UniquePtr msg) {
+                    sensor_inbox_.push(fast_lio_scheduler::SensorKind::lidar, SensorMessage{std::move(msg)});
+                }, ingress_options);
         }
-        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 500, imu_cbk);
+        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(
+            imu_topic, 500, [this](sensor_msgs::msg::Imu::UniquePtr msg) {
+                sensor_inbox_.push(fast_lio_scheduler::SensorKind::imu, SensorMessage{std::move(msg)});
+            }, ingress_options);
         pubLaserCloudFull_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_registered", 20);
         pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_registered_body", 20);
         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_effected", 20);
@@ -2536,7 +2550,15 @@ public:
 
         //------------------------------------------------------------------------------------------------------
         auto period_ms = std::chrono::milliseconds(static_cast<int64_t>(1000.0 / 100.0));
-        timer_ = rclcpp::create_timer(this, this->get_clock(), period_ms, std::bind(&LaserMappingNode::timer_callback, this));
+        timer_ = rclcpp::create_timer(this, this->get_clock(), period_ms, std::bind(&LaserMappingNode::scheduled_timer_callback, this));
+        if (async_preview_publish_) {
+            preview_group_ = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+            preview_timer_ = this->create_wall_timer(std::chrono::milliseconds(20),
+                std::bind(&LaserMappingNode::preview_timer_callback, this), preview_group_);
+        }
+        RCLCPP_INFO(this->get_logger(),
+            "[LIO_SCHED] ingress and estimator separated; async_preview=%d ingress_lidar_limit=%zu ingress_imu_limit=%zu",
+            async_preview_publish_, kLidarQueueLimit, kImuQueueLimit);
 
         auto map_period_ms = std::chrono::milliseconds(static_cast<int64_t>(1000.0));
         map_pub_timer_ = rclcpp::create_timer(this, this->get_clock(), map_period_ms, std::bind(&LaserMappingNode::map_publish_callback, this));
@@ -2779,6 +2801,176 @@ private:
                 static_cast<unsigned long long>(invalid_covariance_count_),
                 static_cast<unsigned long long>(unknown_failure_count_),
                 static_cast<unsigned long long>(invalid_update_restorations_));
+        }
+    }
+
+    // All three methods below run in the estimator/default callback group,
+    // except preview_timer_callback which consumes a privately owned snapshot.
+    using SensorMessage = std::variant<sensor_msgs::msg::PointCloud2::UniquePtr,
+        livox_ros_driver2::msg::CustomMsg::UniquePtr, sensor_msgs::msg::Imu::UniquePtr>;
+    using SchedulerClock = std::chrono::steady_clock;
+    static constexpr std::size_t kLidarQueueLimit = 20;
+    static constexpr std::size_t kImuQueueLimit = 1000;
+
+    struct PreviewFrame {
+        state_ikfom pose;
+        std_msgs::msg::Header header;
+        PointCloudXYZI::ConstPtr world;
+        PointCloudXYZI::ConstPtr effect;
+        std::size_t effect_count = 0;
+        uint64_t generation = 0;
+    };
+
+    static double elapsed_ms(SchedulerClock::time_point begin) {
+        return std::chrono::duration<double, std::milli>(SchedulerClock::now()-begin).count();
+    }
+
+    void invalidate_preview() {
+        if (!async_preview_publish_) return;
+        preview_generation_.fetch_add(1, std::memory_order_release);
+        preview_mailbox_.take();  // destroy pending preview outside its mutex
+    }
+
+    void scheduler_fault(const char *reason) {
+        sensor_inbox_.fail();
+        sensor_inbox_.take();
+        if (!scheduler_fault_reported_) {
+            scheduler_fault_reported_ = true;
+            invalidate_preview();
+            RCLCPP_FATAL(this->get_logger(),
+                "[LIO_SCHED_FAULT] %s; stop odometry and cloud output; restart required", reason);
+        }
+    }
+
+    void scheduled_timer_callback() {
+        const auto cycle_begin = SchedulerClock::now();
+        auto batch = sensor_inbox_.take();
+        if (batch.fault) {
+            scheduler_fault("raw sensor ingress queue overflow or previous fault");
+            return;
+        }
+        sched_lidar_peak_ = std::max(sched_lidar_peak_, batch.lidar);
+        sched_imu_peak_ = std::max(sched_imu_peak_, batch.imu);
+        try {
+            for (auto & event : batch.events) {
+                if (sensor_inbox_.faulted()) {
+                    scheduler_fault("raw ingress overflow during batch");
+                    return;
+                }
+                sched_wait_max_ms_ = std::max(sched_wait_max_ms_, elapsed_ms(event.received));
+                std::visit([](auto && msg) {
+                    using Message = std::decay_t<decltype(msg)>;
+                    if constexpr (std::is_same_v<Message, sensor_msgs::msg::PointCloud2::UniquePtr>)
+                        standard_pcl_cbk(std::move(msg));
+                    else if constexpr (std::is_same_v<Message, livox_ros_driver2::msg::CustomMsg::UniquePtr>)
+                        livox_pcl_cbk(std::move(msg));
+                    else
+                        imu_cbk(std::move(msg));
+                }, std::move(event.payload));
+                // Normal estimator queues are distinct from the raw mailbox.
+                // Never discard uncommitted IMU merely to satisfy a queue cap.
+                if (lidar_buffer.size() > kLidarQueueLimit || imu_buffer.size() > kImuQueueLimit) {
+                    scheduler_fault("estimator sensor buffer limit exceeded");
+                    return;
+                }
+            }
+            const double drain_ms = elapsed_ms(cycle_begin);
+            sched_drain_max_ms_ = std::max(sched_drain_max_ms_, drain_ms);
+            if (sensor_inbox_.faulted()) {
+                scheduler_fault("raw ingress overflow before estimation");
+                return;
+            }
+            const auto estimate_begin = SchedulerClock::now();
+            timer_callback();
+            sched_estimate_max_ms_ = std::max(sched_estimate_max_ms_, elapsed_ms(estimate_begin));
+            if (sensor_inbox_.faulted()) {
+                scheduler_fault("raw ingress overflow during estimation");
+                return;
+            }
+            if (lio_run_state != LioRunState::kRunning) invalidate_preview();
+        } catch (const std::exception &e) {
+            RCLCPP_ERROR(this->get_logger(), "[LIO_SCHED_EXCEPTION] %s", e.what());
+            scheduler_fault("exception in estimator-owned callback");
+            return;
+        } catch (...) {
+            scheduler_fault("unknown exception in estimator-owned callback");
+            return;
+        }
+        sched_cycle_max_ms_ = std::max(sched_cycle_max_ms_, elapsed_ms(cycle_begin));
+        const auto now = SchedulerClock::now();
+        if (sched_report_time_ == SchedulerClock::time_point{}) sched_report_time_ = now;
+        if (now-sched_report_time_ >= std::chrono::seconds(5)) {
+            RCLCPP_INFO(this->get_logger(),
+                "[FAST_LIO_SCHED] ingress_lidar_peak=%zu ingress_imu_peak=%zu "
+                "ingress_wait_max_ms=%.2f drain_max_ms=%.2f estimate_max_ms=%.2f cycle_max_ms=%.2f "
+                "odom_publish_age_max_ms=%.2f preview_replaced=%zu",
+                sched_lidar_peak_, sched_imu_peak_, sched_wait_max_ms_, sched_drain_max_ms_,
+                sched_estimate_max_ms_, sched_cycle_max_ms_, sched_odom_age_max_ms_, sched_preview_replaced_);
+            sched_lidar_peak_ = sched_imu_peak_ = sched_preview_replaced_ = 0;
+            sched_wait_max_ms_ = sched_drain_max_ms_ = sched_estimate_max_ms_ =
+                sched_cycle_max_ms_ = sched_odom_age_max_ms_ = 0.;
+            sched_report_time_ = now;
+        }
+    }
+
+    void capture_preview() {
+        if (!scan_pub_en && !effect_pub_en) return;
+        // No alias to estimator-owned PCL storage or mutable transform state
+        // may escape this callback. Copy while the estimator owns the frame.
+        auto frame = std::make_unique<PreviewFrame>();
+        frame->pose = state_point;
+        frame->header.stamp = get_ros_time(lidar_end_time);
+        frame->header.frame_id = odom_frame_id;
+        frame->generation = preview_generation_.load(std::memory_order_acquire);
+        if (scan_pub_en) {
+            const auto &source = dense_pub_en ? feats_undistort : feats_down_body;
+            frame->world = PointCloudXYZI::ConstPtr(new PointCloudXYZI(*source));
+            publish_count -= PUBFRAME_PERIOD;
+        }
+        if (effect_pub_en) {
+            frame->effect = PointCloudXYZI::ConstPtr(new PointCloudXYZI(*laserCloudOri));
+            frame->effect_count = static_cast<std::size_t>(effct_feat_num);
+            if (frame->effect_count > frame->effect->size())
+                throw std::runtime_error("invalid preview effective point count");
+        }
+        if (preview_mailbox_.put(std::move(frame))) ++sched_preview_replaced_;
+    }
+
+    void preview_timer_callback() {
+        auto job = preview_mailbox_.take();
+        if (!job || sensor_inbox_.faulted()) return;
+        const auto &frame = **job;
+        const auto valid = [&] {
+            return !sensor_inbox_.faulted() &&
+                frame.generation == preview_generation_.load(std::memory_order_acquire);
+        };
+        const auto publish = [&](const PointCloudXYZI &source, std::size_t size,
+            const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr &publisher) {
+            if (!valid()) return;
+            PointCloudXYZI cloud(size, 1);
+            const auto &s = frame.pose;
+            for (std::size_t i=0; i<size; ++i) {
+                const auto &p = source.points[i];
+                auto &q = cloud.points[i];
+                const V3D local(p.x, p.y, p.z);
+                const V3D global(s.rot * (s.offset_R_L_I*local + s.offset_T_L_I) + s.pos);
+                q.x=global(0); q.y=global(1); q.z=global(2); q.intensity=p.intensity;
+            }
+            sensor_msgs::msg::PointCloud2 msg;
+            pcl::toROSMsg(cloud, msg);
+            msg.header = frame.header;
+            // Preview is non-authoritative. The generation check discards
+            // queued old snapshots; a publication already in flight can finish
+            // with its ORIGINAL observation timestamp, never a freshened one.
+            if (valid()) publisher->publish(msg);
+        };
+        try {
+            if (frame.world) publish(*frame.world, frame.world->size(), pubLaserCloudFull_);
+            if (frame.effect) publish(*frame.effect, frame.effect_count, pubLaserCloudEffect_);
+        } catch (const std::exception &e) {
+            RCLCPP_WARN(this->get_logger(), "[LIO_PREVIEW_EXCEPTION] %s", e.what());
+        } catch (...) {
+            RCLCPP_WARN(this->get_logger(), "[LIO_PREVIEW_EXCEPTION] unknown exception");
         }
     }
 
@@ -3192,7 +3384,13 @@ private:
             lasermap_fov_segment();
 
             /******* Publish odometry *******/
+            if (sensor_inbox_.faulted()) {
+                scheduler_fault("raw ingress overflow before odometry publication");
+                return;
+            }
             publish_odometry(pubOdomAftMapped_);
+            sched_odom_age_max_ms_ = std::max(sched_odom_age_max_ms_,
+                (this->now()-rclcpp::Time(odomAftMapped.header.stamp, this->get_clock()->get_clock_type())).seconds()*1000.);
             recovery_diag::note_post("ODOM");
 
             /*** add the feature points to map kdtree ***/
@@ -3234,10 +3432,18 @@ private:
             }
             
             /******* Publish points *******/
+            if (sensor_inbox_.faulted()) {
+                scheduler_fault("raw ingress overflow before cloud publication");
+                return;
+            }
             if (path_en)                         publish_path(pubPath_);
-            if (scan_pub_en)      publish_frame_world(pubLaserCloudFull_);
+            // Keep the authoritative IMU-frame scan on the estimator owner
+            // with its original odometry pairing. Only opt-in preview output
+            // may be coalesced; no NDT input is moved to the lossy mailbox.
+            if (!async_preview_publish_ && scan_pub_en) publish_frame_world(pubLaserCloudFull_);
             if (scan_pub_en && scan_body_pub_en) publish_frame_body(pubLaserCloudFull_body_);
-            if (effect_pub_en) publish_effect_world(pubLaserCloudEffect_);
+            if (!async_preview_publish_ && effect_pub_en) publish_effect_world(pubLaserCloudEffect_);
+            if (async_preview_publish_) capture_preview();
             // if (map_pub_en) publish_map(pubLaserCloudMap_);
 
             if (diagnostics_enabled) {
@@ -3280,6 +3486,7 @@ private:
     void map_publish_callback()
     {
         std::lock_guard<std::mutex> callback_lock(estimator_callback_mutex);
+        if (sensor_inbox_.faulted()) return;
         if (map_pub_en && lio_run_state != LioRunState::kWaitingForSync &&
             lio_run_state != LioRunState::kRecovering &&
             lio_run_state != LioRunState::kRecoveryBlocked)
@@ -3288,6 +3495,12 @@ private:
 
     void map_save_callback(std_srvs::srv::Trigger::Request::ConstSharedPtr req, std_srvs::srv::Trigger::Response::SharedPtr res)
     {
+        std::lock_guard<std::mutex> callback_lock(estimator_callback_mutex);
+        if (sensor_inbox_.faulted()) {
+            res->success = false;
+            res->message = "Sensor scheduler fault; restart required.";
+            return;
+        }
         RCLCPP_INFO(this->get_logger(), "Saving map to %s...", map_file_path.c_str());
         if (pcd_save_en)
         {
@@ -3325,6 +3538,18 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_pcl_pc_;
     rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_pcl_livox_;
 
+    // Owner-only diagnostics and preview configuration; mailboxes are the
+    // only shared data between callback groups.
+    fast_lio_scheduler::SensorInbox<SensorMessage> sensor_inbox_{kLidarQueueLimit, kImuQueueLimit};
+    fast_lio_scheduler::LatestPreview<std::unique_ptr<PreviewFrame>> preview_mailbox_;
+    std::atomic<uint64_t> preview_generation_{0};
+    bool async_preview_publish_ = false, scheduler_fault_reported_ = false;
+    std::size_t sched_lidar_peak_ = 0, sched_imu_peak_ = 0, sched_preview_replaced_ = 0;
+    double sched_wait_max_ms_ = 0., sched_drain_max_ms_ = 0., sched_estimate_max_ms_ = 0.,
+        sched_cycle_max_ms_ = 0., sched_odom_age_max_ms_ = 0.;
+    SchedulerClock::time_point sched_report_time_{};
+    rclcpp::CallbackGroup::SharedPtr ingress_group_, preview_group_;
+    rclcpp::TimerBase::SharedPtr preview_timer_;
     rclcpp::TimerBase::SharedPtr timer_;
     rclcpp::TimerBase::SharedPtr map_pub_timer_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr map_save_srv_;
@@ -3363,9 +3588,15 @@ int main(int argc, char** argv)
 {
     rclcpp::init(argc, argv);
 
-    signal(SIGINT, SigHandle);
-
-    rclcpp::spin(std::make_shared<LaserMappingNode>());
+    // ROS's normal shutdown handler wakes and joins executor workers.
+    // Do not call mutex/condition-variable operations from a signal handler.
+    {
+        auto node = std::make_shared<LaserMappingNode>();
+        rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 3);
+        executor.add_node(node);
+        executor.spin();
+        executor.remove_node(node);
+    }
 
     if (rclcpp::ok())
         rclcpp::shutdown();
