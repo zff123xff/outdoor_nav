@@ -366,7 +366,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     alignment_last_wz_ = 0.;
     last_cmd_ = geometry_msgs::msg::Twist{};
     rejected_command_pending_ = false;
-    RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000, "[TEB_REJECTED_COMMAND_RESET] discarded unexecuted band");
+    NAV_ASYNC_INFO_THROTTLE(logger_, *clock_, 1000, "[TEB_REJECTED_COMMAND_RESET] discarded unexecuted band");
   }
 
   // Update for the current goal checker's state
@@ -437,7 +437,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
         alignment_last_wz_ = 0.;
         alignment_motion_gate_.reset();
         alignment_last_tick_ = cycle_start;
-        RCLCPP_INFO(logger_, "[TEB_HEADING_ALIGN] enter turn_deg=%.1f", turn * 180. / heading_alignment::pi);
+        NAV_ASYNC_INFO(logger_, "[TEB_HEADING_ALIGN] enter turn_deg=%.1f", turn * 180. / heading_alignment::pi);
       }
       refreshFootprint();
       alignment_last_turn_ = turn;
@@ -464,14 +464,14 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
         alignment_motion_gate_.reset();
         alignment_last_wz_ = 0.;
         last_cmd_ = geometry_msgs::msg::Twist{};
-        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+        NAV_ASYNC_WARN_THROTTLE(logger_, *clock_, 1000,
           "[TEB_HEADING_ALIGN_BLOCKED] turn_deg=%.1f wz=%.3f",
           turn * 180. / heading_alignment::pi, wz);
         throw;
       }
       alignment_last_wz_ = wz;
       last_cmd_ = cmd_vel.twist;
-      RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+      NAV_ASYNC_INFO_THROTTLE(logger_, *clock_, 1000,
         "[TEB_HEADING_ALIGN] active turn_deg=%.1f vx=0.000 wz=%.3f "
         "phase=%s speed=%.3f filtered_speed=%.3f waiting_translation=%d waiting_rotation=%d",
         turn * 180. / heading_alignment::pi, wz, can_turn ? "turning" : "settling",
@@ -485,7 +485,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
       refreshFootprint();
       checkCommandSweep(cmd_vel.twist);
       last_cmd_ = cmd_vel.twist;
-      RCLCPP_INFO(logger_, "[TEB_HEADING_ALIGN] exit; restart TEB with current heading");
+      NAV_ASYNC_INFO(logger_, "[TEB_HEADING_ALIGN] exit; restart TEB with current heading");
       return cmd_vel; // one zero-command cycle before fresh TEB optimization
     }
   }
@@ -588,7 +588,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
 
     // Reset everything to start again with the initialization of new trajectories.
     planner_->clearPlanner();
-    RCLCPP_WARN_THROTTLE(logger_, *(clock_), 1, "TebLocalPlannerROS: the trajectory has diverged. Resetting planner...");
+    NAV_ASYNC_WARN_THROTTLE(logger_, *(clock_), 1, "TebLocalPlannerROS: the trajectory has diverged. Resetting planner...");
     last_cmd_ = cmd_vel.twist;
     throw nav2_core::PlannerException(
       std::string("TebLocalPlannerROS: velocity command invalid (hasDiverged). Resetting planner...")
@@ -624,7 +624,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
         else in_feedback_input=true;
       }
       const bool inserted=collision_feedback_.remember(cell);
-      RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+      NAV_ASYNC_WARN_THROTTLE(logger_, *clock_, 1000,
         "[TEB_COLLISION_FEEDBACK] cell_world=(%.3f,%.3f) in_optimizer_input=%d in_observation_input=%d in_feedback_input=%d new=%d retained=%zu",
         cell.x, cell.y, in_observation_input || in_feedback_input,
         in_observation_input, in_feedback_input, inserted, collision_feedback_.size());
@@ -694,11 +694,11 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   } catch (...) {}  // visualization is diagnostic only
   
   probe.mark("visual_stage");
-  RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+  NAV_ASYNC_INFO_THROTTLE(logger_, *clock_, 1000,
     "[TEB_STAGE_PERF] obstacle_ms=%.2f plan_ms=%.2f candidate_ms=%.2f feasibility_ms=%.2f feasibility_lock_ms=%.2f command_ms=%.2f visualize_ms=%.2f",
     obstacle_ms, plan_ms, candidate_ms, feasibility_ms, feasibility_lock_ms,
     command_ms, perf_elapsed(perf_start));
-  RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+  NAV_ASYNC_INFO_THROTTLE(logger_, *clock_, 1000,
     "[TEB_CYCLE] obstacles=%zu guide_poses=%zu elapsed_ms=%.2f vx=%.3f wz=%.3f",
     obstacles_.size(), transformed_plan.size(),
     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cycle_start).count(),
@@ -764,7 +764,7 @@ void TebLocalPlannerROS::checkAlignmentRotation(double turn)
     p.theta = robot_pose_.theta() + angle;
     if (!costmap_model_->isFree(p, footprint_spec_)) {
       planner_->clearPlanner();
-      RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+      NAV_ASYNC_WARN_THROTTLE(logger_, *clock_, 1000,
         "[TEB_ALIGNMENT_ROTATION_BLOCKED] angle_deg=%.2f pose=(%.3f,%.3f,%.3f)",
         angle * 180. / heading_alignment::pi, p.x, p.y, p.theta);
       throw nav2_core::PlannerException("TEB alignment rotation footprint collision");
@@ -802,7 +802,7 @@ void TebLocalPlannerROS::checkCommandSweep(
     for (int i = 0; i <= n; ++i) {
       if (!costmap_model_->isFree(p, footprint_spec_)) {
         planner_->clearPlanner();
-        RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+        NAV_ASYNC_WARN_THROTTLE(logger_, *clock_, 1000,
           "[TEB_COMMAND_BLOCKED] t=%.3f pose=(%.3f,%.3f,%.3f)", i * dt, p.x, p.y, p.theta);
         throw nav2_core::PlannerException("TEB command footprint collision");
       }
@@ -918,7 +918,7 @@ void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
       Eigen::Vector2d(p.first,p.second),half,feedback)));
   }
   probe.mark("allocate_obstacles");
-  RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
+  NAV_ASYNC_INFO_THROTTLE(logger_, *clock_, 1000,
     "[TEB_COSTMAP_PERF] current_only=%d scan_stamp_ns=%lld hit_cells=%zu obstacles=%zu feedback_added=%zu feedback_retained=%zu feedback_removed=%zu lock_ms=%.2f total_ms=%.2f",
     current_only, static_cast<long long>(stamp_ns), hit_cells, obstacles_.size(), feedback_added, collision_feedback_.size(), feedback_removed, lock_ms,
     std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
@@ -975,7 +975,7 @@ bool TebLocalPlannerROS::transformGlobalPlan(std::vector<geometry_msgs::msg::Pos
         rclcpp::Duration::from_seconds(0.0));
     }
   } catch (const tf2::TransformException & ex) {
-    RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000, "[TEB_TF] %s", ex.what());
+    NAV_ASYNC_WARN_THROTTLE(logger_, *clock_, 1000, "[TEB_TF] %s", ex.what());
     return false;
   }
   nav_msgs::msg::Path input, guide;

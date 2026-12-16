@@ -2573,6 +2573,7 @@ public:
 
         map_save_srv_ = this->create_service<std_srvs::srv::Trigger>("map_save", std::bind(&LaserMappingNode::map_save_callback, this, std::placeholders::_1, std::placeholders::_2));
 
+        (void)nav_async::Diagnostics::instance();
         if (async_body_publish_) {
             body_worker_.start([this](BodyJob job) { publish_body_job(std::move(job)); });
         }
@@ -2974,7 +2975,7 @@ private:
         const auto now = SchedulerClock::now();
         if (sched_report_time_ == SchedulerClock::time_point{}) sched_report_time_ = now;
         if (now-sched_report_time_ >= std::chrono::seconds(5)) {
-            RCLCPP_INFO(this->get_logger(),
+            NAV_ASYNC_INFO(this->get_logger(),
                 "[FAST_LIO_SCHED] ingress_lidar_peak=%zu ingress_imu_peak=%zu "
                 "ingress_wait_max_ms=%.2f drain_max_ms=%.2f estimate_max_ms=%.2f cycle_max_ms=%.2f "
                 "odom_publish_age_max_ms=%.2f preview_replaced=%zu body_replaced_total=%zu body_stale_total=%zu body_errors_total=%zu",
@@ -3091,7 +3092,7 @@ private:
                 lidar_imu_wait_active = false;
                 // Skipped scans cannot contribute dynamic-clearing evidence.
                 if (dynamic_clear_->enabled()) dynamic_clear_->invalidate();
-                RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                NAV_ASYNC_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                     "[LIO_BACKLOG] skipped_scans=%zu remaining=%zu; IMU queue preserved",
                     skip, lidar_buffer.size());
             }
@@ -3517,7 +3518,7 @@ private:
             perf_map_ms_ += (t5 - t3) * 1000.0;
             const double perf_elapsed_s = std::chrono::duration<double>(perf_now - perf_start_).count();
             if (perf_elapsed_s >= 5.0) {
-                RCLCPP_INFO(this->get_logger(),
+                NAV_ASYNC_INFO(this->get_logger(),
                     "[FAST_LIO_PERF] success_frames=%zu success_hz=%.2f update_mean_ms=%.3f map_mean_ms=%.3f valid_matches=%d",
                     perf_frames_, perf_frames_ / perf_elapsed_s, perf_match_ms_ / perf_frames_,
                     perf_map_ms_ / perf_frames_, effct_feat_num);

@@ -504,6 +504,7 @@ class Backend : public rclcpp::Node {
         ray_max_length_ <= evidence_voxel_size_ * (ray_step_ratio_ + ray_endpoint_margin_ratio_) ||
         ray_max_length_ * std::numeric_limits<double>::epsilon() >= evidence_voxel_size_ * ray_step_ratio_)
       throw std::invalid_argument("ray_max_length must allow a representable step before the endpoint margin");
+    (void)nav_async::Diagnostics::instance();
     stats_.enabled = declare_parameter<bool>("performance_statistics_enabled", false);
     const double period = positive("performance_statistics_period_s", 5.0);
     if (period < 0.1 || period > 86400)
@@ -1067,7 +1068,7 @@ class Backend : public rclcpp::Node {
     catch (const std::exception &e) { RCLCPP_WARN(get_logger(), "Odom rejected: %s", e.what()); return; }
     const auto odom_stamp = stamp_ns(m.header.stamp);
     if (mode_ == "localization" && !localization_stamp_fresh(odom_stamp)) {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+      NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
           "[MATCH_INPUT_DROPPED] reason=odom_stamp_not_fresh stamp=%lld",
           static_cast<long long>(odom_stamp));
       return;
@@ -1100,7 +1101,7 @@ class Backend : public rclcpp::Node {
     //     m.width * m.height);
     const auto key = stamp_ns(m.header.stamp);
     if (mode_ == "localization" && !localization_stamp_fresh(key)) {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+      NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
           "[MATCH_INPUT_DROPPED] reason=cloud_stamp_not_fresh stamp=%lld",
           static_cast<long long>(key));
       return;
@@ -1133,7 +1134,7 @@ class Backend : public rclcpp::Node {
     // A pair can expire while waiting for its counterpart. Do not spend
     // dynamic-detector copying or worker capacity on it in localization mode.
     if (mode_ == "localization" && !localization_stamp_fresh(key)) {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+      NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
           "[MATCH_INPUT_DROPPED] reason=stale_before_enqueue stamp=%lld",
           static_cast<long long>(key));
       return;
@@ -1163,7 +1164,7 @@ class Backend : public rclcpp::Node {
     }
     if (dropped_now > 0) {
       stats_.count(BackendStatistics::Event::WorkerQueueDrop, dropped_now);
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+      NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
           "[MATCH_INPUT_DROPPED] reason=freshness_queue_capacity dropped_now=%zu dropped_total=%zu",
           dropped_now, dropped_total);
     }
@@ -1342,7 +1343,7 @@ class Backend : public rclcpp::Node {
     // Check again after queueing, before allocating and converting the cloud.
     // The locked check below still guards freshness and monotonicity at use.
     if (!localization_stamp_fresh(item.stamp)) {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+      NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
           "[MATCH_INPUT_DROPPED] reason=stale_before_conversion stamp=%lld",
           static_cast<long long>(item.stamp));
       return;
@@ -1372,7 +1373,7 @@ class Backend : public rclcpp::Node {
           item.request_generation != relocation_generation_.load() || worker_stopping_.load()) return;
       if (!localization_stamp_fresh(item.stamp) ||
           (last_localization_pair_stamp_ && item.stamp <= *last_localization_pair_stamp_)) {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+        NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
             "[MATCH_INPUT_DROPPED] reason=stale_or_nonmonotonic_pair stamp=%lld",
             static_cast<long long>(item.stamp));
         return;

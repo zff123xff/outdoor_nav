@@ -168,6 +168,7 @@ ControllerServer::on_configure(const rclcpp_lifecycle::State & /*state*/)
 {
   auto node = shared_from_this();
 
+  (void)nav_async::Diagnostics::instance();
   RCLCPP_INFO(get_logger(), "Configuring controller interface");
 
   get_parameter("progress_checker_plugin", progress_checker_id_);
@@ -557,7 +558,7 @@ void ControllerServer::computeControl()
       }
 
       if (action_server_->is_cancel_requested()) {
-        RCLCPP_INFO(get_logger(), "Goal was canceled. Stopping the robot.");
+        NAV_ASYNC_INFO(get_logger(), "Goal was canceled. Stopping the robot.");
         feedback_worker_.clear();
         publishZeroVelocity();
         action_server_->terminate_all();
@@ -595,7 +596,7 @@ void ControllerServer::computeControl()
       if (!costmap_current || !pose_available || !correction_available || !guide_available) {
         if (!waiting_for_navigation_data) {
           navigation_data_lost_at = std::chrono::steady_clock::now();
-          RCLCPP_WARN(get_logger(),
+          NAV_ASYNC_WARN(get_logger(),
             "zero_cmd reason=navigation_data_unavailable costmap_current=%d pose_available=%d "
             "guide_available=%d correction_available=%d local_frame=%s path_frame=%s detail=%s",
             costmap_current, pose_available, guide_available, correction_available,
@@ -617,7 +618,7 @@ void ControllerServer::computeControl()
         continue;
       }
       if (waiting_for_navigation_data) {
-        RCLCPP_INFO(get_logger(),
+        NAV_ASYNC_INFO(get_logger(),
           "Navigation data recovered; preserving progress and valid-command timers.");
         waiting_for_navigation_data = false;
       }
@@ -633,10 +634,10 @@ void ControllerServer::computeControl()
         projected->setProjectedGuide(guide, reset_band);
         if (reset_band) {
           goal_checkers_[current_goal_checker_]->reset();
-          RCLCPP_INFO(get_logger(), "[CONTROL_CORRECTION_RESET] new localization epoch or correction jump");
+          NAV_ASYNC_INFO(get_logger(), "[CONTROL_CORRECTION_RESET] new localization epoch or correction jump");
         }
         last_applied_correction = correction;
-        RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+        NAV_ASYNC_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
           "[CONTROL_DATA_AGES] odom_pose_age_ms=%.1f correction_observation_age_ms=%.1f epoch=%llu",
           (now() - rclcpp::Time(pose.header.stamp, get_clock()->get_clock_type())).seconds() * 1000.,
           (now() - rclcpp::Time(correction->correction.header.stamp,
@@ -652,7 +653,7 @@ void ControllerServer::computeControl()
         isGoalReached(pose, guide, twist))
       {
         if (!correction || correctionStillValid(*correction, pose)) {
-          RCLCPP_INFO(get_logger(), "Reached the goal!");
+          NAV_ASYNC_INFO(get_logger(), "Reached the goal!");
           break;
         }
         // Do not retain a stateful goal checker's latch across revocation.
@@ -671,7 +672,7 @@ void ControllerServer::computeControl()
       if (!loop_rate.sleep()) {
         const auto elapsed_ms = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - cycle_start).count();
-        RCLCPP_WARN_THROTTLE(
+        NAV_ASYNC_WARN_THROTTLE(
           get_logger(), *get_clock(), 2000,
           "Control loop missed %.1fHz target: cycle=%.1fms budget=%.1fms",
           controller_frequency_, elapsed_ms, 1000.0 / controller_frequency_);
@@ -784,7 +785,7 @@ void ControllerServer::computeAndPublishVelocity(
           const char * reason = !pose_fresh ?
             (map_current ? "pose_stale" : "pose_stale_and_costmap_not_current") :
             (!map_current ? "costmap_not_current" : "localization_correction_invalid_or_changed");
-          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+          NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
             "[CONTROL_SNAPSHOT_EXPIRED] stage=%s reason=%s controller=%s "
             "pose_age_before_ms=%.1f pose_age_now_ms=%.1f max_pose_age_ms=%.1f "
             "elapsed_ms=%.1f costmap_current=%d pose_fresh=%d correction_fresh=%d",
@@ -821,7 +822,7 @@ void ControllerServer::computeAndPublishVelocity(
     cmd_vel_2d.header.frame_id = costmap_ros_->getBaseFrameID();
     feedback->speed = std::hypot(v.linear.x, v.linear.y);
     if (std::abs(v.linear.x) < 1e-4 && std::abs(v.angular.z) < 1e-4) {
-      RCLCPP_WARN_THROTTLE(
+      NAV_ASYNC_WARN_THROTTLE(
         get_logger(), *get_clock(), 2000,
         "zero_cmd reason=controller_output_zero controller=%s pose=(%.3f,%.3f) "
         "odom_vx=%.3f odom_wz=%.3f path_points=%zu",
@@ -853,7 +854,7 @@ void ControllerServer::computeAndPublishVelocity(
     reject_computed_command();
     if (failure_tolerance_ > 0 || failure_tolerance_ == -1.0) {
       controller_exception = true;
-      RCLCPP_WARN_THROTTLE(
+      NAV_ASYNC_WARN_THROTTLE(
         get_logger(), *get_clock(), 2000,
         "zero_cmd reason=controller_exception detail=%s", e.what());
       cmd_vel_2d.twist.angular.x = 0;
@@ -892,13 +893,16 @@ void ControllerServer::computeAndPublishVelocity(
     }
   } catch (...) { /* Feedback cannot invalidate an otherwise valid motion command. */ }
   probe.mark("feedback_enqueue");
+  NAV_ASYNC_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
+    "[CONTROLLER_FEEDBACK_QUEUE] replaced_total=%zu errors_total=%zu",
+    feedback_replaced_.load(), feedback_worker_.errors());
   probe.complete();
 }
 
 void ControllerServer::updateGlobalPath()
 {
   if (action_server_->is_preempt_requested()) {
-    RCLCPP_INFO(get_logger(), "Passing new path to controller.");
+    NAV_ASYNC_INFO(get_logger(), "Passing new path to controller.");
     feedback_worker_.clear();
     auto goal = action_server_->accept_pending_goal();
     if (!goal) {
@@ -997,7 +1001,7 @@ bool ControllerServer::isCorrectionFresh(const Correction & correction)
     correction_snapshot::fresh(correction.valid, obs, deadline, now().nanoseconds(),
       get_parameter("max_global_correction_age").as_double());
   if (!fresh) {
-    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+    NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
       "[CONTROL_CORRECTION_UNAVAILABLE] valid=%d observation_ns=%lld deadline_ns=%lld now_ns=%lld",
       correction.valid, static_cast<long long>(obs), static_cast<long long>(deadline),
       static_cast<long long>(now().nanoseconds()));
@@ -1030,7 +1034,7 @@ bool ControllerServer::getRobotPose(geometry_msgs::msg::PoseStamped & pose)
       rclcpp::Duration::from_seconds(0.0));
     const rclcpp::Time stamp(common.header.stamp, clock_type);
     if (stamp.nanoseconds() == 0) {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+      NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
         "pose_unavailable reason=%s query_frame=%s base_frame=%s",
         independent_correction_ ? "zero_local_stamp" : "zero_common_stamp",
         path_frame.c_str(), base_frame.c_str());
@@ -1047,7 +1051,7 @@ bool ControllerServer::getRobotPose(geometry_msgs::msg::PoseStamped & pose)
     current_pose.pose.position.z = local_from_base.transform.translation.z;
     current_pose.pose.orientation = local_from_base.transform.rotation;
   } catch (const tf2::TransformException & e) {
-    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+    NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
       "pose_unavailable reason=%s query_frame=%s local_frame=%s "
       "base_frame=%s detail=%s",
       independent_correction_ ? "local_tf_lookup_failed" : "common_tf_lookup_failed",
@@ -1059,7 +1063,7 @@ bool ControllerServer::getRobotPose(geometry_msgs::msg::PoseStamped & pose)
   const double max_pose_age = get_parameter("max_pose_age").as_double();
   if (!isPoseFresh(current_pose))
   {
-    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+    NAV_ASYNC_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
       "pose_unavailable reason=%s age=%.3fs max_age=%.3fs "
       "pose_stamp=%.3f now=%.3f query_frame=%s local_frame=%s",
       independent_correction_ ? "invalid_or_stale_local_tf" : "invalid_or_stale_common_tf",

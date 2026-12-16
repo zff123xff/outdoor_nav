@@ -156,7 +156,7 @@ class OnlineDynamicDetector {
     const auto t=Clock::now();
     if(last_log_!=Clock::time_point{}&&t-last_log_<std::chrono::seconds(2)) return;
     last_log_=t;
-    RCLCPP_INFO(node_.get_logger(),
+    NAV_ASYNC_INFO(node_.get_logger(),
       "[ONLINE_DYNAMIC] status=%s processed=%zu skipped=%zu offered=%zu replaced=%zu rejected=%zu hits=%zu frees=%zu rays=%zu tracked=%zu disappeared=%zu appeared=%zu published=%zu elapsed_ms=%.2f samples=%zu mean_ms=%.2f max_ms=%.2f budget_exceeded=%zu",
       reason,static_cast<size_t>(processed_),static_cast<size_t>(skipped_),
       static_cast<size_t>(offered_.load()),static_cast<size_t>(replaced_.load()),static_cast<size_t>(rejected_.load()),

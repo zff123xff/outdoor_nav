@@ -261,7 +261,7 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
     weight_multiplier *= cfg_->optim.weight_adapt_factor;
   }
   probe.mark("optimizer_other");
-  RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+  NAV_ASYNC_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
     "[TEB_OPT_PERF] poses_max=%d edges_max=%zu outer=%d inner=%d resize_ms=%.2f graph_ms=%.2f solve_ms=%.2f cost_clear_ms=%.2f",
     max_poses, max_edges, iterations_outerloop, iterations_innerloop,
     resize_ms, graph_ms, solve_ms, cost_clear_ms);
@@ -625,7 +625,7 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
         create_edge(i, obst.get());
       ++iter_obstacle;
   }
-  RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+  NAV_ASYNC_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
     "[TEB_ASSOC_PERF] indexed=%d poses=%d obstacles=%zu exact_calls=%zu full_pairs=%zu elapsed_ms=%.2f",
     indexed, teb_.sizePoses(), obstacles_->size(), exact_calls, full_pairs,
     std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-association_start).count());
@@ -671,7 +671,7 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
     const segment_sampling::Pose a{pa.x(),pa.y(),pa.theta()}, b{pb.x(),pb.y(),pb.theta()};
     const int n=segment_sampling::intervals(a,b,radius,step);
     if (n<0) {
-      RCLCPP_WARN_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
+      NAV_ASYNC_WARN_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
         "[TEB_SEGMENT_INVALID] segment=%d step=%.3f",i,step);
       return false; // Never silently undersample an invalid segment.
     }
@@ -728,7 +728,7 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
       ++edges;
     }
   }
-  RCLCPP_INFO_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
+  NAV_ASYNC_INFO_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
     "[TEB_SEGMENT_PERF] segments=%zu samples=%zu candidates=%zu exact_calls=%zu edges=%zu elapsed_ms=%.2f relevant=%zu contacts=%zu feedback_only=%zu ordinary=%zu pruned=%zu",
     segments,samples,pairs,exact_calls,edges,
     std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),
@@ -1442,7 +1442,7 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
 {
   if (failure) *failure = LethalFootprintChecker::Failure{};
   if (teb().sizePoses() < 2) {
-    RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+    NAV_ASYNC_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
       "[TEB_TRAJECTORY_BLOCKED] reason=empty_or_short_trajectory poses=%d", teb().sizePoses());
     return false;
   }
@@ -1464,7 +1464,7 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
       LethalFootprintChecker::Failure hit;
       if (costmap_model->isFree(p, footprint_spec, &hit)) {return true;}
       if (failure) *failure = hit;
-      RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+      NAV_ASYNC_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
         "[TEB_TRAJECTORY_BLOCKED] reason=%s index=%d fraction=%.3f pose=(%.3f,%.3f,%.3f) "
         "cell=(%d,%d) cell_world=(%.3f,%.3f) distance_from_start=%.3f poses=%d",
         hit.reason, i, fraction, p.x, p.y, p.theta, hit.cell_x, hit.cell_y,
@@ -1482,7 +1482,7 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
             closest_alpha=association.alpha;
           }
         }
-        RCLCPP_WARN_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
+        NAV_ASYNC_WARN_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
           "[TEB_SEGMENT_COLLISION] cell_world=(%.3f,%.3f) segment=%d fraction=%.3f cell_edges=%zu segment_edges=%zu graph_alpha=%.3f",
           hit.world_x,hit.world_y,i,fraction,cell_edges,segment_edges,closest_alpha);
       }
@@ -1509,7 +1509,7 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
       const double sweep = delta_dist.norm() + circumscribed_radius * std::abs(delta_rot);
       const double step_size = costmap_model->resolution() * 0.5;
       if (!std::isfinite(sweep) || !(step_size > 0.) || sweep / step_size > 100000.) {
-        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+        NAV_ASYNC_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
           "[TEB_TRAJECTORY_BLOCKED] reason=invalid_sweep index=%d sweep=%.3f", i, sweep);
         return false;
       }

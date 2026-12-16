@@ -2,6 +2,7 @@
 // Identical package-local copies: no new inter-package dependencies.
 #pragma once
 #include <rclcpp/rclcpp.hpp>
+#include "async_diagnostic.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -92,7 +93,7 @@ public:
         append("%s%s:%.2f/%.2f(%u)",i?",":"",s.name,s.wall,s.cpu,s.calls);
       }
       w=Window{};w.last=end.wall;
-      RCLCPP_INFO(logger_,"%s",buf);
+      NAV_ASYNC_INFO(logger_,"%s",buf);
     } catch(...) {} // diagnostics must not mask the original failure
   }
 private:
