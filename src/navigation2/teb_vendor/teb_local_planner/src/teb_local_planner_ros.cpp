@@ -659,8 +659,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   const double command_ms = perf_elapsed(perf_start);
   const auto & v = cmd_vel.twist;
 
-  // a feasible solution should be found, reset counter
-  // store last command (for recovery analysis etc.)
+  // Store the last command for oscillation detection and recovery.
   last_cmd_ = cmd_vel.twist;
   
   // Now visualize everything    

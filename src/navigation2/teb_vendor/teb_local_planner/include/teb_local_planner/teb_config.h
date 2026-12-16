@@ -214,7 +214,7 @@ public:
     double max_ratio_detours_duration_best_duration; //!< Detours are discarted if their execution time / the execution time of the best teb is > this
   } hcp;
 
-  //! Recovery/backup related parameters
+  //! Recovery-related parameters
   struct Recovery
   {
     bool oscillation_recovery; //!< Try to detect and resolve oscillations between multiple solutions in the same equivalence class (robot frequently switches between left/right/forward/backwards)
