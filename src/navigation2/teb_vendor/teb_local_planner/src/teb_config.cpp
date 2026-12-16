@@ -585,7 +585,7 @@ rcl_interfaces::msg::SetParametersResult
         hcp.selection_dropping_probability = parameter.as_double();
       }
       // Recovery
-      } else if (name == node_name + ".oscillation_v_eps") {
+      else if (name == node_name + ".oscillation_v_eps") {
         recovery.oscillation_v_eps = parameter.as_double();
       } else if (name == node_name + ".oscillation_omega_eps") {
         recovery.oscillation_omega_eps = parameter.as_double();
