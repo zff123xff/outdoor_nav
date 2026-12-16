@@ -73,6 +73,71 @@ private:
   double target_{0.};
 };
 
+struct MotionConfig
+{
+  double stop_speed{0.05};       // m/s
+  double resume_stop_speed{0.15}; // filtered m/s, while turning
+  double hard_stop_speed{0.25};  // instantaneous m/s
+  double filter_tau{0.15};       // s
+  double settle_time{0.15};      // s
+  double opposite_yaw_rate{0.05}; // rad/s
+  double max_sample_gap{0.20};   // s
+
+  bool valid() const {
+    return std::isfinite(stop_speed) && std::isfinite(resume_stop_speed) &&
+      std::isfinite(hard_stop_speed) && std::isfinite(filter_tau) &&
+      std::isfinite(settle_time) && std::isfinite(opposite_yaw_rate) &&
+      std::isfinite(max_sample_gap) && stop_speed > 0. &&
+      resume_stop_speed > stop_speed && hard_stop_speed >= resume_stop_speed &&
+      filter_tau > 0. && settle_time > 0. && opposite_yaw_rate > 0. &&
+      max_sample_gap > 0.;
+  }
+};
+
+class MotionGate
+{
+public:
+  void reset() {turning_=false; initialized_=false; filtered_=0.; settled_=0.;}
+  bool turning() const {return turning_;}
+  double filteredSpeed() const {return filtered_;}
+  // A raw hard limit and opposing yaw always override the filter.
+  // Stop confirmation accumulates only while both raw and filtered speeds
+  // are below the entry threshold. A missing/late cycle requires re-confirmation.
+  bool update(double speed, double yaw_rate, double turn, double dt, const MotionConfig &c)
+  {
+    if (!c.valid() || !std::isfinite(speed) || speed < 0. ||
+        !std::isfinite(yaw_rate) || !std::isfinite(turn) || turn == 0. ||
+        !std::isfinite(dt) || dt < 0.) {reset(); return false;}
+    if (dt > c.max_sample_gap) {reset(); dt=0.;}
+    if (!initialized_) {filtered_=speed; initialized_=true; dt=0.;}
+    else {filtered_ += -std::expm1(-dt/c.filter_tau)*(speed-filtered_);}
+    const bool opposing = yaw_rate*turn < 0. && std::abs(yaw_rate) > c.opposite_yaw_rate;
+    if (speed >= c.hard_stop_speed || opposing ||
+        (turning_ && filtered_ >= c.resume_stop_speed)) {
+      turning_=false; settled_=0.; return false;
+    }
+    if (!turning_) {
+      if (speed <= c.stop_speed && filtered_ <= c.stop_speed) {
+        settled_ += dt;
+        if (settled_ >= c.settle_time) turning_=true;
+      } else {settled_=0.;}
+    }
+    return turning_;
+  }
+private:
+  bool turning_{false}, initialized_{false};
+  double filtered_{0.}, settled_{0.};
+};
+
+// Bound adjacent corner displacement by half a costmap cell, independent
+// of the proposed angular velocity. Include both endpoint orientations.
+inline double rotationSampleCount(double turn, double radius, double resolution)
+{
+  if (!std::isfinite(turn) || !std::isfinite(radius) || radius <= 0. ||
+      !std::isfinite(resolution) || resolution <= 0.) return -1.;
+  return std::max(1., std::ceil(std::abs(turn)*radius/(0.5*resolution)));
+}
+
 // Proportional rate, angular limit, braking envelope and a per-cycle ramp.
 // The previous value is the last proposed alignment command, not an actuator
 // feedback guarantee. The caller must independently check every command.

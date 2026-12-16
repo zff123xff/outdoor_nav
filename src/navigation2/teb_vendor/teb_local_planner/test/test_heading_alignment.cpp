@@ -117,3 +117,47 @@ TEST(PathProgress, CrossingTieRetainsEarliestProgress)
   EXPECT_EQ(m->index, 0u);
   EXPECT_NEAR(m->fraction, .5, 1e-12);
 }
+
+TEST(HeadingAlignment, MotionGateHysteresisAndHardStop)
+{
+  MotionConfig c;
+  MotionGate g;
+  ASSERT_TRUE(c.valid());
+  EXPECT_FALSE(g.update(.0,0.,1.,0.,c));
+  EXPECT_FALSE(g.update(.0,0.,1.,.05,c));
+  EXPECT_FALSE(g.update(.0,0.,1.,.05,c));
+  EXPECT_TRUE(g.update(.0,0.,1.,.06,c));
+  EXPECT_TRUE(g.update(.12,0.,1.,.05,c));
+  EXPECT_TRUE(g.update(.12,0.,1.,.05,c));
+  EXPECT_FALSE(g.update(.25,0.,1.,.05,c));
+  EXPECT_FALSE(g.update(0.,0.,1.,.05,c));
+  g.reset();
+  EXPECT_FALSE(g.update(0.,0.,1.,.05,c));
+  EXPECT_TRUE(g.update(0.,0.,1.,.16,c));
+  EXPECT_FALSE(g.update(0.,-.06,1.,.05,c));
+}
+
+TEST(HeadingAlignment, SustainedDriftAndControlGapRequireReconfirmation)
+{
+  MotionConfig c;
+  MotionGate g;
+  g.update(0.,0.,-1.,0.,c);
+  ASSERT_TRUE(g.update(0.,0.,-1.,.16,c));
+  for (int i=0;i<10;++i) g.update(.20,0.,-1.,.05,c);
+  EXPECT_FALSE(g.turning());
+  g.reset();
+  g.update(0.,0.,-1.,0.,c);
+  ASSERT_TRUE(g.update(0.,0.,-1.,.16,c));
+  EXPECT_FALSE(g.update(0.,0.,-1.,.21,c));
+  c.resume_stop_speed=c.stop_speed;
+  EXPECT_FALSE(c.valid());
+  EXPECT_FALSE(g.update(0.,0.,-1.,.16,c));
+}
+
+TEST(HeadingAlignment, AngleSweepIndependentOfSpeed)
+{
+  EXPECT_EQ(rotationSampleCount(pi/2.,.5,.1),16.);
+  EXPECT_EQ(rotationSampleCount(-pi/2.,.5,.1),16.);
+  EXPECT_EQ(rotationSampleCount(0.,.5,.1),1.);
+  EXPECT_LT(rotationSampleCount(pi,.5,0.),0.);
+}

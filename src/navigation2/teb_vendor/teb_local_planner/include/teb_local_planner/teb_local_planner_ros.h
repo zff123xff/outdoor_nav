@@ -337,6 +337,7 @@ protected:
   
   void configureBackupModes(std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan,  int& goal_idx);
   void checkCommandSweep(const geometry_msgs::msg::Twist & v, double minimum_horizon = 0.);
+  void checkAlignmentRotation(double turn);
   void refreshFootprint();
   void resetHeadingAlignment();
   
@@ -402,6 +403,9 @@ private:
   double heading_alignment_exit_angle_{heading_alignment::pi / 9.};
   double heading_alignment_lookahead_{0.6};
   heading_alignment::State heading_alignment_;
+  heading_alignment::MotionConfig alignment_motion_config_;
+  heading_alignment::MotionGate alignment_motion_gate_;
+  double alignment_last_turn_{0.};
   double alignment_last_wz_{0.};
   std::chrono::steady_clock::time_point alignment_last_tick_{};
   bool initialized_; //!< Keeps track about the correct initialization of this class
