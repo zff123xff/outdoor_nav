@@ -129,6 +129,8 @@ public:
   //! Obstacle related parameters
   struct Obstacles
   {
+    bool segment_obstacle_constraints{false}; //!< Startup-only sampled binary obstacle edges
+    double segment_sample_step{0.}; //!< Runtime half-grid step, supplied by controller
     double min_obstacle_dist; //!< Minimum desired separation from obstacles
     double inflation_dist; //!< buffer zone around obstacles with non-zero penalty costs (should be larger than min_obstacle_dist in order to take effect)
     double dynamic_obstacle_inflation_dist; //!< Buffer zone around predicted locations of dynamic obstacles with non-zero penalty costs (should be larger than min_obstacle_dist in order to take effect)

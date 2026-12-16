@@ -141,6 +141,19 @@ void TebLocalPlannerROS::initialize(nav2_util::LifecycleNode::SharedPtr node)
       throw nav2_core::PlannerException("TEB requires lethal costmap obstacles and no external dynamic obstacles");
     }
     
+    // Establish the costmap-owned padded polygon before creating planners.
+    costmap_ = costmap_ros_->getCostmap();
+    costmap_model_ = std::make_shared<LethalFootprintChecker>(costmap_);
+    cfg_->map_frame = costmap_ros_->getGlobalFrameID();
+    footprint_spec_ = costmap_ros_->getRobotFootprint();
+    nav2_costmap_2d::calculateMinAndMaxDistances(footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius);
+    if (cfg_->obstacles.segment_obstacle_constraints) {
+      if (cfg_->obstacles.legacy_obstacle_association)
+        throw nav2_core::PlannerException("Segment obstacle constraints require non-legacy association");
+      refreshFootprint();
+      RCLCPP_INFO(logger_, "TEB segment obstacles enabled; padded costmap footprint, sample_step=%.3f",
+        cfg_->obstacles.segment_sample_step);
+    }
     // reserve some memory for obstacles
     obstacles_.reserve(500);
         
@@ -156,16 +169,7 @@ void TebLocalPlannerROS::initialize(nav2_util::LifecycleNode::SharedPtr node)
       RCLCPP_INFO(logger_, "Parallel planning in distinctive topologies disabled.");
     }
     
-    // init other variables
-    costmap_ = costmap_ros_->getCostmap(); // locking should be done in MoveBase.
-    
-    costmap_model_ = std::make_shared<LethalFootprintChecker>(costmap_);
-    cfg_->map_frame = costmap_ros_->getGlobalFrameID();
     RCLCPP_INFO(logger_, "TEB: direct lethal-cell obstacles, unknown cells allowed");
-
-    // Get footprint of the robot and minimum and maximum distance from the center of the robot to its footprint vertices.
-    footprint_spec_ = costmap_ros_->getRobotFootprint();
-    nav2_costmap_2d::calculateMinAndMaxDistances(footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius);
 
     // Add callback for dynamic parameters
     dyn_params_handler = node->add_on_set_parameters_callback(
@@ -537,6 +541,8 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   const double obstacle_ms = perf_elapsed(perf_start);
   perf_start = std::chrono::steady_clock::now();
 
+  // Snapshot the same padded footprint used by the hard checker before optimization.
+  if (cfg_->obstacles.segment_obstacle_constraints) refreshFootprint();
   // Now perform the actual planning
 //   bool success = planner_->plan(robot_pose_, robot_goal_, robot_vel_, cfg_->goal_tolerance.free_goal_vel); // straight line init
   bool success = planner_->plan(transformed_plan, &robot_vel_, cfg_->goal_tolerance.free_goal_vel);
@@ -695,13 +701,31 @@ void TebLocalPlannerROS::resetHeadingAlignment()
 
 void TebLocalPlannerROS::refreshFootprint()
 {
-  if(cfg_->robot.is_footprint_dynamic)
+  if(cfg_->robot.is_footprint_dynamic || cfg_->obstacles.segment_obstacle_constraints)
   {
     // Update footprint of the robot and minimum and maximum distance from the center of the robot to its footprint vertices.
     std::vector<geometry_msgs::msg::Point> updated_footprint_spec_ = costmap_ros_->getRobotFootprint();
     if (updated_footprint_spec_ != footprint_spec_) {
       footprint_spec_ = updated_footprint_spec_;
       nav2_costmap_2d::calculateMinAndMaxDistances(footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius);
+    }
+    if (cfg_->obstacles.segment_obstacle_constraints) {
+      std::vector<lethal_geometry::Point> geometry;
+      Point2dContainer vertices;
+      geometry.reserve(footprint_spec_.size());
+      vertices.reserve(footprint_spec_.size());
+      for (const auto &p:footprint_spec_) {
+        geometry.push_back({p.x,p.y});
+        vertices.emplace_back(p.x,p.y);
+      }
+      cfg_->obstacles.segment_sample_step=0.5*costmap_model_->resolution();
+      if (!lethal_geometry::convex(geometry) ||
+          !std::isfinite(cfg_->obstacles.segment_sample_step) ||
+          !(cfg_->obstacles.segment_sample_step>0.))
+        throw nav2_core::PlannerException("TEB invalid padded costmap footprint or segment resolution");
+      // No active graph at this point; both unary and binary edges use this
+      // exact padded polygon. Hard checks may refresh it again after solve.
+      cfg_->robot_model=std::make_shared<PolygonRobotFootprint>(vertices);
     }
   }
 }

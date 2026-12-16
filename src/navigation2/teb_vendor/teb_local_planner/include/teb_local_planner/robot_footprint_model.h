@@ -561,8 +561,8 @@ public:
    */
   void setVertices(const Point2dContainer& vertices) {vertices_ = vertices;}
 
-  // A conservative bound around the physical optimizer polygon, not the
-  // padded hard-check footprint. Invalid geometry disables broad phase.
+  // A conservative bound around the actual optimizer polygon (padded in
+  // segment-constraint mode). Invalid geometry disables broad phase.
   double associationRadius() const
   {
     if (vertices_.size() < 3) return -1.;

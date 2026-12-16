@@ -93,6 +93,7 @@ void TebConfig::declareParameters(const nav2_util::LifecycleNode::SharedPtr nh, 
   declare_parameter_if_not_declared(nh, name + "." + "include_costmap_obstacles", rclcpp::ParameterValue(obstacles.include_costmap_obstacles));
   declare_parameter_if_not_declared(nh, name + "." + "costmap_obstacles_behind_robot_dist", rclcpp::ParameterValue(obstacles.costmap_obstacles_behind_robot_dist));
   declare_parameter_if_not_declared(nh, name + "." + "obstacle_poses_affected", rclcpp::ParameterValue(obstacles.obstacle_poses_affected));
+  declare_parameter_if_not_declared(nh, name + "." + "segment_obstacle_constraints", rclcpp::ParameterValue(obstacles.segment_obstacle_constraints));
   declare_parameter_if_not_declared(nh, name + "." + "legacy_obstacle_association", rclcpp::ParameterValue(obstacles.legacy_obstacle_association));
   declare_parameter_if_not_declared(nh, name + "." + "obstacle_association_force_inclusion_factor", rclcpp::ParameterValue(obstacles.obstacle_association_force_inclusion_factor));
   declare_parameter_if_not_declared(nh, name + "." + "obstacle_association_cutoff_factor", rclcpp::ParameterValue(obstacles.obstacle_association_cutoff_factor));
@@ -220,6 +221,7 @@ void TebConfig::loadRosParamFromNodeHandle(const nav2_util::LifecycleNode::Share
   nh->get_parameter_or(name + "." + "include_costmap_obstacles", obstacles.include_costmap_obstacles, obstacles.include_costmap_obstacles);
   nh->get_parameter_or(name + "." + "costmap_obstacles_behind_robot_dist", obstacles.costmap_obstacles_behind_robot_dist, obstacles.costmap_obstacles_behind_robot_dist);
   nh->get_parameter_or(name + "." + "obstacle_poses_affected", obstacles.obstacle_poses_affected, obstacles.obstacle_poses_affected);
+  nh->get_parameter_or(name + "." + "segment_obstacle_constraints", obstacles.segment_obstacle_constraints, obstacles.segment_obstacle_constraints);
   nh->get_parameter_or(name + "." + "legacy_obstacle_association", obstacles.legacy_obstacle_association, obstacles.legacy_obstacle_association);
   nh->get_parameter_or(name + "." + "obstacle_association_force_inclusion_factor", obstacles.obstacle_association_force_inclusion_factor, obstacles.obstacle_association_force_inclusion_factor);
   nh->get_parameter_or(name + "." + "obstacle_association_cutoff_factor", obstacles.obstacle_association_cutoff_factor, obstacles.obstacle_association_cutoff_factor);
@@ -434,6 +436,18 @@ rcl_interfaces::msg::SetParametersResult
   auto result = rcl_interfaces::msg::SetParametersResult();
   std::lock_guard<std::mutex> l(config_mutex_);
 
+  // Reject startup-only switches before applying any other parameter.
+  for (const auto &parameter : parameters) {
+    const auto &name=parameter.get_name();
+    if (name==node_name+".segment_obstacle_constraints" ||
+        (obstacles.segment_obstacle_constraints &&
+         (name.rfind(node_name+".footprint_model.",0)==0 ||
+          name==node_name+".legacy_obstacle_association"))) {
+      result.successful=false;
+      result.reason="Segment obstacle configuration is startup-only; padded costmap owns footprint";
+      return result;
+    }
+  }
   bool reload_footprint = false;
   
   for (auto parameter : parameters) {

@@ -42,6 +42,7 @@
 #include "teb_local_planner/optimal_planner.h"
 #include "teb_local_planner/grid_cell_obstacle.h"
 #include "teb_local_planner/obstacle_candidates.h"
+#include "teb_local_planner/g2o_types/edge_segment_obstacle.h"
 #include <chrono>
 #include <typeinfo>
 
@@ -154,6 +155,7 @@ void TebOptimalPlanner::registerG2OTypes()
   factory->registerType("EDGE_KINEMATICS_CARLIKE", std::make_shared<g2o::HyperGraphElementCreator<EdgeKinematicsCarlike>>());
   factory->registerType("EDGE_OBSTACLE", std::make_shared<g2o::HyperGraphElementCreator<EdgeObstacle>>());
   factory->registerType("EDGE_INFLATED_OBSTACLE", std::make_shared<g2o::HyperGraphElementCreator<EdgeInflatedObstacle>>());
+  factory->registerType("EDGE_SEGMENT_OBSTACLE", std::make_shared<g2o::HyperGraphElementCreator<EdgeSegmentObstacle>>());
   factory->registerType("EDGE_DYNAMIC_OBSTACLE", std::make_shared<g2o::HyperGraphElementCreator<EdgeDynamicObstacle>>());
   factory->registerType("EDGE_VIA_POINT", std::make_shared<g2o::HyperGraphElementCreator<EdgeViaPoint>>());
   factory->registerType("EDGE_PREFER_ROTDIR", std::make_shared<g2o::HyperGraphElementCreator<EdgePreferRotDir>>());
@@ -365,6 +367,9 @@ bool TebOptimalPlanner::buildGraph(double weight_multiplier)
     AddEdgesObstaclesLegacy(weight_multiplier);
   else
     AddEdgesObstacles(weight_multiplier);
+
+  if (cfg_->obstacles.segment_obstacle_constraints && !AddEdgesSegmentObstacles(weight_multiplier))
+    return false;
 
   if (cfg_->obstacles.include_dynamic_obstacles)
     AddEdgesDynamicObstacles();
@@ -613,6 +618,85 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
     std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-association_start).count());
 }
 
+
+bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
+{
+  const auto start=std::chrono::steady_clock::now();
+  const auto *polygon=dynamic_cast<const PolygonRobotFootprint*>(cfg_->robot_model.get());
+  const double radius=polygon ? polygon->associationRadius() : -1.;
+  const double step=cfg_->obstacles.segment_sample_step;
+  if (!obstacles_ || !(radius>0.) || !std::isfinite(radius) ||
+      !(step>0.) || !std::isfinite(step)) return false;
+  if (cfg_->optim.weight_obstacle==0. || weight_multiplier==0.) return true;
+  const double minimum=cfg_->obstacles.min_obstacle_dist;
+  // Include a one-sample association buffer for solver motion. Do not use
+  // this as an additional residual clearance or change the unary weights.
+  const double reach=std::max({0.,minimum+cfg_->optim.penalty_epsilon,
+    cfg_->obstacles.inflation_dist,minimum*cfg_->obstacles.obstacle_association_force_inclusion_factor})+step;
+  if (!std::isfinite(reach)) return false;
+  obstacle_candidates::Index index;
+  std::vector<obstacle_candidates::Center> centers;
+  centers.reserve(obstacles_->size());
+  double max_cell_radius=0.;
+  for (std::size_t j=0;j<obstacles_->size();++j) {
+    const auto *cell=dynamic_cast<const GridCellObstacle*>((*obstacles_)[j].get());
+    if (!cell || !std::isfinite(cell->halfExtent()) || !(cell->halfExtent()>0.))
+      return false; // This integration supports live lethal squares only.
+    const auto &p=cell->getCentroid();
+    centers.push_back({p.x(),p.y(),j});
+    max_cell_radius=std::max(max_cell_radius,std::sqrt(2.)*cell->halfExtent());
+  }
+  if (!index.build(std::move(centers))) return false;
+  Eigen::Matrix<double,2,2> information=Eigen::Matrix<double,2,2>::Zero();
+  information(0,0)=cfg_->optim.weight_obstacle*weight_multiplier;
+  information(1,1)=cfg_->optim.weight_inflation;
+  std::vector<std::size_t> candidates;
+  std::size_t segments=0, samples=0, pairs=0, exact_calls=0, edges=0;
+  for (int i=0;i+1<teb_.sizePoses();++i) {
+    const auto &pa=teb_.Pose(i), &pb=teb_.Pose(i+1);
+    const segment_sampling::Pose a{pa.x(),pa.y(),pa.theta()}, b{pb.x(),pb.y(),pb.theta()};
+    const int n=segment_sampling::intervals(a,b,radius,step);
+    if (n<0) {
+      RCLCPP_WARN_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
+        "[TEB_SEGMENT_INVALID] segment=%d step=%.3f",i,step);
+      return false; // Never silently undersample an invalid segment.
+    }
+    if (n==1) continue;
+    ++segments;
+    samples+=static_cast<std::size_t>(n-1);
+    const double half_span=0.5*std::max(std::abs(b.x-a.x),std::abs(b.y-a.y));
+    index.query(a.x+0.5*(b.x-a.x),a.y+0.5*(b.y-a.y),
+      half_span+radius+max_cell_radius+reach,candidates);
+    for (const auto j:candidates) {
+      ++pairs;
+      const auto *cell=static_cast<const GridCellObstacle*>((*obstacles_)[j].get());
+      const auto &center=cell->getCentroid();
+      const double limit=radius+std::sqrt(2.)*cell->halfExtent()+reach;
+      const auto worst=segment_sampling::worstInterior(a,b,n,[&](segment_sampling::Pose p) {
+        if (std::hypot(p.x-center.x(),p.y-center.y())>limit)
+          return std::numeric_limits<double>::infinity();
+        ++exact_calls;
+        return polygon->calculateDistance(PoseSE2(p.x,p.y,p.theta),cell);
+      });
+      if (std::isnan(worst.distance)) return false;
+      if (!(worst.distance<=reach)) continue;
+      // One most violated interior sample per segment/obstacle, regardless
+      // of sampling density. Freeze alpha for LM, rebuild next outer loop.
+      auto *edge=new EdgeSegmentObstacle;
+      edge->setVertex(0,teb_.PoseVertex(i));
+      edge->setVertex(1,teb_.PoseVertex(i+1));
+      edge->setInformation(information);
+      edge->setParameters(*cfg_,polygon,cell,worst.alpha);
+      if (!optimizer_->addEdge(edge)) {delete edge; return false;}
+      ++edges;
+    }
+  }
+  RCLCPP_INFO_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
+    "[TEB_SEGMENT_PERF] segments=%zu samples=%zu candidates=%zu exact_calls=%zu edges=%zu elapsed_ms=%.2f",
+    segments,samples,pairs,exact_calls,edges,
+    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+  return true;
+}
 
 void TebOptimalPlanner::AddEdgesObstaclesLegacy(double weight_multiplier)
 {
@@ -1112,7 +1196,7 @@ void TebOptimalPlanner::computeCurrentCost(double obst_cost_scale, double viapoi
   {
     // here the graph is build again, for time efficiency make sure to call this function 
     // between buildGraph and Optimize (deleted), but it depends on the application
-    buildGraph();	
+    if (!buildGraph()) {clearGraph(); cost_=HUGE_VAL; return;}
     optimizer_->initializeOptimization();
   }
   else
@@ -1139,6 +1223,7 @@ void TebOptimalPlanner::computeCurrentCost(double obst_cost_scale, double viapoi
 
     if (dynamic_cast<EdgeObstacle*>(*it) != nullptr
         || dynamic_cast<EdgeInflatedObstacle*>(*it) != nullptr
+        || dynamic_cast<EdgeSegmentObstacle*>(*it) != nullptr
         || dynamic_cast<EdgeDynamicObstacle*>(*it) != nullptr)
     {
       cur_cost *= obst_cost_scale;

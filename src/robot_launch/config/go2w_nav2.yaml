@@ -96,8 +96,8 @@ controller_server:
       control_look_ahead_poses: 1
       allow_init_with_backwards_motion: false
       free_goal_vel: false
-      # Physical footprint, not inflated geometry. Hard checks use the
-      # costmap footprint with its measured 0.05 m padding.
+      # Physical footprint fallback. Segment mode uses the actual padded
+      # costmap footprint for both optimization and hard checks.
       footprint_model:
         type: "polygon"
         vertices: "[[0.35, 0.215], [0.35, -0.215], [-0.35, -0.215], [-0.35, 0.215]]"
@@ -111,7 +111,8 @@ controller_server:
       # Only live lethal costmap cells participate in obstacle optimization.
       include_costmap_obstacles: true
       include_dynamic_obstacles: false
-      min_obstacle_dist: 0.20
+      segment_obstacle_constraints: true  # half-grid sampling, binary edges
+      min_obstacle_dist: 0.20  # extra clearance outside padded footprint
       inflation_dist: 0.35  # TEB soft distance penalty, NOT costmap inflation
       weight_obstacle: 300.0
       weight_inflation: 1.0
