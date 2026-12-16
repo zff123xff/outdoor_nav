@@ -40,6 +40,7 @@
 #include <tf2_ros/buffer_interface.h>
 
 #include "teb_local_planner/optimal_planner.h"
+#include "nav_stage_probe.hpp"
 #include "teb_local_planner/grid_cell_obstacle.h"
 #include "teb_local_planner/obstacle_candidates.h"
 #include "teb_local_planner/g2o_types/edge_segment_obstacle.h"
@@ -194,6 +195,9 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
   if (cfg_->optim.optimization_activate==false) 
     return false;
   
+  static thread_local nav_stage_probe::Window probe_window;
+  nav_stage_probe::Trace probe(probe_window,node_->get_logger(),"TEB_OPT_TRACE",80.);
+  probe.arm();
   bool success = false;
   optimized_ = false;
   
@@ -223,10 +227,12 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
     }
 
     resize_ms += elapsed(stage);
+    probe.mark("resize");
     max_poses = std::max(max_poses, teb_.sizePoses());
     stage = PerfClock::now();
     success = buildGraph(weight_multiplier);
     graph_ms += elapsed(stage);
+    probe.mark("build_graph");
     max_edges = std::max(max_edges, optimizer_->edges().size());
     if (!success) 
     {
@@ -236,6 +242,7 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
     stage = PerfClock::now();
     success = optimizeGraph(iterations_innerloop, false);
     solve_ms += elapsed(stage);
+    probe.mark("solve_graph");
     if (!success) 
     {
         clearGraph();
@@ -250,12 +257,16 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
     clearGraph();
     
     cost_clear_ms += elapsed(stage);
+    probe.mark("cost_clear");
     weight_multiplier *= cfg_->optim.weight_adapt_factor;
   }
+  probe.mark("optimizer_other");
   RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
     "[TEB_OPT_PERF] poses_max=%d edges_max=%zu outer=%d inner=%d resize_ms=%.2f graph_ms=%.2f solve_ms=%.2f cost_clear_ms=%.2f",
     max_poses, max_edges, iterations_outerloop, iterations_innerloop,
     resize_ms, graph_ms, solve_ms, cost_clear_ms);
+  probe.mark("existing_opt_log");
+  probe.complete();
 
   return true;
 }
