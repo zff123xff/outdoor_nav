@@ -16,6 +16,9 @@
 #define NAV2_CONTROLLER__CONTROLLER_SERVER_HPP_
 
 #include <cmath>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <thread>

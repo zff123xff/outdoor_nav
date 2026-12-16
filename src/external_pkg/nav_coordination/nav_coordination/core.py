@@ -106,40 +106,49 @@ def finite_twist(msg):
 class StampedCommandFreshness:
     """Original observation deadline in ROS time AND monotonic elapsed time.
 
-    Stop/revocation establishes a barrier so a delayed old nonzero command
-    cannot become new motion after a stop. Equal stamps never renew lifetime.
+    A real stop/revocation sets a barrier. An invalid delayed nonzero packet
+    must not advance that barrier, or normal sensor lag could prevent recovery.
     """
     max_age_s: float = 0.30
     last_ros_ns: int = 0
     barrier_ns: int = 0
     stamp_ns: int = 0
     deadline: float = 0.0
+    active: bool = False
 
     def observe(self, ros_ns):
         if ros_ns <= 0 or (self.last_ros_ns and ros_ns < self.last_ros_ns):
             self.stamp_ns, self.deadline, self.barrier_ns = 0, 0.0, max(0, ros_ns)
+            self.active = False
         self.last_ros_ns = ros_ns
+
+    def invalidate(self):
+        self.active = False
 
     def revoke(self, ros_ns):
         self.observe(ros_ns)
         self.barrier_ns = max(self.barrier_ns, ros_ns)
-        self.stamp_ns, self.deadline = 0, 0.0
+        self.invalidate()
 
     def accept(self, stamp_ns, ros_ns, mono):
         self.observe(ros_ns)
         age = (ros_ns - stamp_ns) * 1e-9
         if (stamp_ns <= max(0, self.barrier_ns) or stamp_ns < self.stamp_ns or
                 not 0 <= age <= self.max_age_s):
-            self.revoke(ros_ns)
+            self.invalidate()
             return False
         deadline = mono + self.max_age_s - age
         if stamp_ns == self.stamp_ns:
+            if not self.active:
+                return False
             deadline = min(deadline, self.deadline)
-        self.stamp_ns, self.deadline = stamp_ns, deadline
+        self.stamp_ns, self.deadline, self.active = stamp_ns, deadline, True
         return self.fresh(ros_ns, mono)
 
     def fresh(self, ros_ns, mono):
         self.observe(ros_ns)
-        return (self.stamp_ns > self.barrier_ns and
+        if not (self.active and self.stamp_ns > self.barrier_ns and
                 0 <= (ros_ns - self.stamp_ns) * 1e-9 <= self.max_age_s and
-                mono <= self.deadline)
+                mono <= self.deadline):
+            self.invalidate()
+        return self.active

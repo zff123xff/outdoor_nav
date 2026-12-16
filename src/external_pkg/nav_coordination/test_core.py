@@ -48,6 +48,16 @@ class CoordinationCoreTests(unittest.TestCase):
         self.assertFalse(gate.fresh(1250000000, 10.21))
         self.assertFalse(gate.accept(1000000000, 1400000000, 10.4))
 
+    def test_old_packet_does_not_extend_stop_barrier(self):
+        gate = StampedCommandFreshness(.3)
+        gate.revoke(2000000000)
+        self.assertFalse(gate.accept(1950000000, 2100000000, 10.0))
+        self.assertEqual(gate.barrier_ns, 2000000000)
+        self.assertTrue(gate.accept(2050000000, 2150000000, 10.05))
+        self.assertFalse(gate.accept(2040000000, 2160000000, 10.06))
+        self.assertFalse(gate.accept(2050000000, 2170000000, 10.07))
+        self.assertTrue(gate.accept(2150000000, 2250000000, 10.15))
+
     def test_stop_and_clock_rollback_fail_closed(self):
         gate = StampedCommandFreshness(.3)
         self.assertFalse(gate.accept(2000000000, 1900000000, 10.0))

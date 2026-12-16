@@ -558,8 +558,9 @@ void ControllerServer::computeControl()
 
       if (action_server_->is_cancel_requested()) {
         RCLCPP_INFO(get_logger(), "Goal was canceled. Stopping the robot.");
-        action_server_->terminate_all();
+        feedback_worker_.clear();
         publishZeroVelocity();
+        action_server_->terminate_all();
         return;
       }
 
@@ -701,6 +702,7 @@ void ControllerServer::computeControl()
   }
 
   // TODO(orduno) #861 Handle a pending preemption and set controller name
+  feedback_worker_.clear();
   action_server_->succeeded_current();
 }
 

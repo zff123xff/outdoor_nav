@@ -62,10 +62,15 @@ class NavigationVelocityGate(Node):
                     command.angular.x, command.angular.y, command.angular.z)):
             self.revoke()
             return
-        if (not msg.header.frame_id or
-                not self.policy.allowed(now, now, self.ready_at, self.ready, self.lease_at, self.active) or
-                not self.source.accept(stamp_ns, ros_ns, now)):
+        if not self.policy.allowed(now, now, self.ready_at, self.ready, self.lease_at, self.active):
             self.revoke()
+            return
+        if (not msg.header.frame_id or not 0 <= msg.header.stamp.nanosec < 1000000000 or
+                not self.source.accept(stamp_ns, ros_ns, now)):
+            # Do not move the stop barrier for each old nonzero packet.
+            self.source.invalidate()
+            self.command_at = None
+            self.publisher.publish(Twist())
             return
         self.command, self.command_at = command, now
 
