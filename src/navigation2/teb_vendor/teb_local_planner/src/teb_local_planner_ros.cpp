@@ -38,6 +38,7 @@
 
 #include "teb_local_planner/teb_local_planner_ros.h"
 #include "teb_local_planner/grid_cell_obstacle.h"
+#include "teb_local_planner/path_progress.h"
 
 //#include <tf_conversions/tf_eigen.h>
 #include <chrono>
@@ -229,6 +230,7 @@ void TebLocalPlannerROS::setPlan(const nav_msgs::msg::Path & orig_global_plan)
 
   source_plan_size_ = orig_global_plan.poses.size();
   projected_full_count_ = 0;
+  progress_fraction_ = -1.;  // New source plan: reacquire along the route.
   if (source_plan_size_ != 0) {
     mission_endpoint_ = orig_global_plan.poses.back();
     mission_endpoint_.header = orig_global_plan.header;
@@ -263,6 +265,9 @@ void TebLocalPlannerROS::setProjectedGuide(const nav_msgs::msg::Path & guide, bo
   if (!reset_band && projected_full_count_ == guide.poses.size() &&
       global_plan_.size() <= projected_full_count_) {
     pruned = projected_full_count_ - global_plan_.size();
+  }
+  if (reset_band || projected_full_count_ != guide.poses.size()) {
+    progress_fraction_ = -1.;
   }
   if (reset_band) {
     planner_->clearPlanner();
@@ -340,10 +345,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   // Get robot velocity
   robot_vel_ = velocity;
   
-  // prune global plan to cut off parts of the past (spatially before the robot)
-  pruneGlobalPlan(robot_pose, global_plan_, cfg_->trajectory.global_plan_prune_distance);
-
-  // Transform global plan to the frame of interest (w.r.t. the local costmap)
+  // Match once in the planning frame, advance progress, and extract the forward guide.
   std::vector<geometry_msgs::msg::PoseStamped> transformed_plan;
   int goal_idx;
   geometry_msgs::msg::TransformStamped tf_plan_to_global;
@@ -754,57 +756,9 @@ void TebLocalPlannerROS::updateViaPointsContainer(const std::vector<geometry_msg
 //}
       
       
-bool TebLocalPlannerROS::pruneGlobalPlan(const geometry_msgs::msg::PoseStamped& global_pose, std::vector<geometry_msgs::msg::PoseStamped>& global_plan, double dist_behind_robot)
-{
-  if (global_plan.empty())
-    return true;
-  
-  try
-  {
-    // transform robot pose into the plan frame (we do not wait here, since pruning not crucial, if missed a few times)
-    //geometry_msgs::msg::TransformStamped global_to_plan_transform = tf_->lookupTransform(global_plan.front().header.frame_id, global_pose.header.frame_id, tf2::timeFromSec(0));
-    geometry_msgs::msg::PoseStamped robot = global_pose;
-    if (global_pose.header.frame_id != global_plan.front().header.frame_id) {
-      robot = tf_->transform(global_pose, global_plan.front().header.frame_id);
-    }
-
-    //robot.setData( global_to_plan_transform * global_pose );
-    
-    double dist_thresh_sq = dist_behind_robot*dist_behind_robot;
-    
-    // iterate plan until a pose close the robot is found
-    std::vector<geometry_msgs::msg::PoseStamped>::iterator it = global_plan.begin();
-    std::vector<geometry_msgs::msg::PoseStamped>::iterator erase_end = it;
-    while (it != global_plan.end())
-    {
-      double dx = robot.pose.position.x - it->pose.position.x;
-      double dy = robot.pose.position.y - it->pose.position.y;
-      double dist_sq = dx * dx + dy * dy;
-      if (dist_sq < dist_thresh_sq)
-      {
-         erase_end = it;
-         break;
-      }
-      ++it;
-    }
-    if (erase_end == global_plan.end())
-      return false;
-    
-    if (erase_end != global_plan.begin())
-      global_plan.erase(global_plan.begin(), erase_end);
-  }
-  catch (const tf2::TransformException& ex)
-  {
-    RCLCPP_DEBUG(logger_, "Cannot prune path since no transform is available: %s\n", ex.what());
-    return false;
-  }
-  return true;
-}
-      
-
-bool TebLocalPlannerROS::transformGlobalPlan(const std::vector<geometry_msgs::msg::PoseStamped>& global_plan,
+bool TebLocalPlannerROS::transformGlobalPlan(std::vector<geometry_msgs::msg::PoseStamped>& global_plan,
                   const geometry_msgs::msg::PoseStamped& global_pose, const nav2_costmap_2d::Costmap2D& costmap, const std::string& global_frame, double max_plan_length,
-                  std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan, int* current_goal_idx, geometry_msgs::msg::TransformStamped* tf_plan_to_global) const
+                  std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan, int* current_goal_idx, geometry_msgs::msg::TransformStamped* tf_plan_to_global)
 {
   transformed_plan.clear();
   if (global_plan.empty() || global_pose.header.frame_id != global_frame) {return false;}
@@ -836,36 +790,66 @@ bool TebLocalPlannerROS::transformGlobalPlan(const std::vector<geometry_msgs::ms
       input, tf, global_frame, global_pose.pose.position.z, stamp, guide)) {return false;}
 
   const double rx = global_pose.pose.position.x, ry = global_pose.pose.position.y;
-  size_t first = 0;
-  double best = std::numeric_limits<double>::infinity();
-  for (size_t i = 0; i < guide.poses.size(); ++i) {
-    const auto & p = guide.poses[i].pose.position;
-    const double d = std::hypot(p.x-rx, p.y-ry);
-    if (best < 0.25 && d > best + 0.1) {break;}
-    if (d < best) {best = d; first = i;}
+  // The full guide is searched only on a new plan or correction reset.
+  // Otherwise limit forward arc-length advancement to avoid jumping across
+  // nearby branches and preserve the fractional progress on the first segment.
+  const bool reacquire = progress_fraction_ < 0.;
+  const double advance = cfg_->trajectory.global_plan_prune_distance;
+  if (!std::isfinite(advance) || !(advance > 0.)) {return false;}
+  const auto match = path_progress::nearest(guide.poses.size(),
+    [&](std::size_t i) {return guide.poses[i].pose.position;}, rx, ry,
+    reacquire ? 0. : progress_fraction_,
+    reacquire ? std::numeric_limits<double>::infinity() : advance);
+  if (!match) {return false;}
+  const size_t first = match->index;
+  const double best = match->distance;
+  auto anchor = guide.poses[first];
+  if (match->fraction > 0. && first + 1 < guide.poses.size()) {
+    const auto & next = guide.poses[first+1].pose.position;
+    auto & p = anchor.pose.position;
+    const double f = match->fraction;
+    const double yaw = std::atan2(next.y-p.y, next.x-p.x);
+    p.x += f*(next.x-p.x);
+    p.y += f*(next.y-p.y);
+    p.z += f*(next.z-p.z);
+    tf2::Quaternion q; q.setRPY(0., 0., yaw);
+    anchor.pose.orientation = tf2::toMsg(q);
   }
   double length = best;
   size_t last = first;
   {
     std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
     const double map_radius = 0.5 * std::min(costmap.getSizeInMetersX(), costmap.getSizeInMetersY());
+    unsigned int mx, my;
     if (!std::isfinite(best) || best >= 0.85 * map_radius ||
-        (max_plan_length > 0. && best > max_plan_length)) {return false;}
-    for (size_t i = first; i < guide.poses.size(); ++i) {
+        (max_plan_length > 0. && best > max_plan_length) ||
+        !costmap.worldToMap(anchor.pose.position.x, anchor.pose.position.y, mx, my)) {
+      return false;
+    }
+    // The interpolated anchor replaces (not inserts before) its segment's
+    // start vertex, preserving the one-to-one endpoint index arithmetic.
+    transformed_plan.push_back(anchor);
+    for (size_t i = first + 1; i < guide.poses.size(); ++i) {
       const auto & p = guide.poses[i].pose.position;
-      if (i > first) {
-        const auto & prev = guide.poses[i-1].pose.position;
-        length += std::hypot(p.x-prev.x, p.y-prev.y);
-      }
-      unsigned int mx, my;
+      const auto & prev = transformed_plan.back().pose.position;
+      length += std::hypot(p.x-prev.x, p.y-prev.y);
       if (!costmap.worldToMap(p.x,p.y,mx,my) ||
-          (max_plan_length > 0. && length > max_plan_length && i > first)) {break;}
+          (max_plan_length > 0. && length > max_plan_length)) {break;}
       transformed_plan.push_back(guide.poses[i]);
       last = i;
     }
   }
-  if (transformed_plan.empty()) {return false;}
-  if (current_goal_idx) {*current_goal_idx = static_cast<int>(last);}
+  // A synthetic anchor alone is not a valid new local target.
+  if (transformed_plan.size() == 1 && first + 1 < guide.poses.size()) {return false;}
+  // Commit only after a valid local guide was constructed. Retain the actual
+  // source vertex, not the synthetic anchor, so reprojection is exact.
+  global_plan.erase(global_plan.begin(), global_plan.begin() + first);
+  progress_fraction_ = match->fraction;
+  if (current_goal_idx) {*current_goal_idx = static_cast<int>(last-first);}
+  RCLCPP_DEBUG_THROTTLE(logger_, *clock_, 1000,
+    "[TEB_PATH_MATCH] source_index=%zu fraction=%.3f distance=%.3f guide_poses=%zu reacquire=%d",
+    source_plan_size_ - global_plan.size(), progress_fraction_, best,
+    transformed_plan.size(), reacquire);
   if (tf_plan_to_global) {*tf_plan_to_global = tf;}
   return true;
 }

@@ -249,30 +249,13 @@ protected:
     */
   void customViaPointsCB(const nav_msgs::msg::Path::ConstSharedPtr via_points_msg);
 
-   /**
-    * @brief Prune global plan such that already passed poses are cut off
-    * 
-    * The pose of the robot is transformed into the frame of the global plan by taking the most recent tf transform.
-    * If no valid transformation can be found, the method returns \c false.
-    * The global plan is pruned until the distance to the robot is at least \c dist_behind_robot.
-    * If no pose within the specified treshold \c dist_behind_robot can be found,
-    * nothing will be pruned and the method returns \c false.
-    * @remarks Do not choose \c dist_behind_robot too small (not smaller the cellsize of the map), otherwise nothing will be pruned.
-    * @param global_pose The global pose of the robot
-    * @param[in,out] global_plan The plan to be transformed
-    * @param dist_behind_robot Distance behind the robot that should be kept [meters]
-    * @return \c true if the plan is pruned, \c false in case of a transform exception or if no pose cannot be found inside the threshold
-    */
-  bool pruneGlobalPlan(const geometry_msgs::msg::PoseStamped& global_pose,
-                       std::vector<geometry_msgs::msg::PoseStamped>& global_plan, double dist_behind_robot=1);
-  
   /**
     * @brief  Transforms the global plan of the robot from the planner frame to the local frame (modified).
     * 
     * The method replaces transformGlobalPlan as defined in base_local_planner/goal_functions.h 
     * such that the index of the current goal pose is returned as well as 
     * the transformation between the global plan and the planning frame.
-    * @param global_plan The plan to be transformed
+    * @param[in,out] global_plan The retained source guide; advanced only after a valid match
     * @param global_pose The global pose of the robot
     * @param costmap A reference to the costmap being used so the window size for transforming can be computed
     * @param global_frame The frame to transform the plan to
@@ -282,10 +265,10 @@ protected:
     * @param[out] tf_plan_to_global Transformation between the global plan and the global planning frame
     * @return \c true if the global plan is transformed, \c false otherwise
     */
-  bool transformGlobalPlan(const std::vector<geometry_msgs::msg::PoseStamped>& global_plan,
+  bool transformGlobalPlan(std::vector<geometry_msgs::msg::PoseStamped>& global_plan,
                            const geometry_msgs::msg::PoseStamped& global_pose,  const nav2_costmap_2d::Costmap2D& costmap,
                            const std::string& global_frame, double max_plan_length, std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan,
-                           int* current_goal_idx = NULL, geometry_msgs::msg::TransformStamped* tf_plan_to_global = NULL) const;
+                           int* current_goal_idx = NULL, geometry_msgs::msg::TransformStamped* tf_plan_to_global = NULL);
     
   /**
     * @brief Estimate the orientation of a pose from the global_plan that is treated as a local goal for the local planner.
@@ -388,6 +371,7 @@ private:
   geometry_msgs::msg::PoseStamped mission_endpoint_;
   size_t source_plan_size_{0};
   size_t projected_full_count_{0};
+  double progress_fraction_{-1.};  //!< Fraction of retained first segment; negative means reacquire.
   std::vector<geometry_msgs::msg::PoseStamped> global_plan_; //!< Store the current global plan
   
 

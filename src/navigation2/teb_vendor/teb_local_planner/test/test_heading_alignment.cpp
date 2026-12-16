@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <vector>
 #include "teb_local_planner/heading_alignment.h"
+#include "teb_local_planner/path_progress.h"
 
 using namespace teb_local_planner::heading_alignment;
 
@@ -53,4 +54,66 @@ TEST(HeadingAlignment, CommandRampAndLimit)
   EXPECT_LT(angularCommand(-1.,0.,.4,.2,.05),0.);
   EXPECT_EQ(angularCommand(0.,w,.4,.2,.05),0.);
   EXPECT_EQ(angularCommand(1.,w,0.,.2,.05),0.);
+}
+
+TEST(PathProgress, SegmentProjectionAndMonotonicFraction)
+{
+  struct Point {double x,y;};
+  const std::vector<Point> p{{0.,0.},{2.,0.},{4.,0.}};
+  auto get = [&](std::size_t i) {return p[i];};
+  using teb_local_planner::path_progress::nearest;
+  auto m = nearest(p.size(), get, 1.5, .2, 0., 10.);
+  ASSERT_TRUE(m);
+  EXPECT_EQ(m->index, 0u);
+  EXPECT_NEAR(m->fraction, .75, 1e-12);
+  EXPECT_NEAR(m->distance, .2, 1e-12);
+  m = nearest(p.size(), get, 1., 0., .75, 1.);
+  ASSERT_TRUE(m);
+  EXPECT_NEAR(m->fraction, .75, 1e-12);
+  m = nearest(p.size(), get, 4., 0., .75, 1.);
+  ASSERT_TRUE(m);
+  EXPECT_EQ(m->index, 1u);
+  EXPECT_NEAR(m->fraction, .25, 1e-12);
+}
+
+TEST(PathProgress, NearbyReturnBranchDoesNotJumpDuringTracking)
+{
+  struct Point {double x,y;};
+  const std::vector<Point> p{{0.,0.},{3.,0.},{3.,.1},{0.,.1}};
+  auto get = [&](std::size_t i) {return p[i];};
+  using teb_local_planner::path_progress::nearest;
+  auto m = nearest(p.size(), get, .5, .09, 0., 1.);
+  ASSERT_TRUE(m);
+  EXPECT_EQ(m->index, 0u);
+  EXPECT_NEAR(m->fraction, .5/3., 1e-12);
+  m = nearest(p.size(), get, .5, .09, 0., 10.);
+  ASSERT_TRUE(m);
+  EXPECT_EQ(m->index, 2u);
+}
+
+TEST(PathProgress, DegenerateAndFinalSegments)
+{
+  struct Point {double x,y;};
+  const std::vector<Point> p{{0.,0.},{0.,0.},{1.,0.}};
+  auto get = [&](std::size_t i) {return p[i];};
+  using teb_local_planner::path_progress::nearest;
+  auto m = nearest(p.size(), get, 1., 0., 0., 10.);
+  ASSERT_TRUE(m);
+  EXPECT_EQ(m->index, 2u);
+  EXPECT_EQ(m->fraction, 0.);
+  m = nearest(1, get, .1, .2, 0., 1.);
+  ASSERT_TRUE(m);
+  EXPECT_EQ(m->index, 0u);
+  EXPECT_FALSE(nearest(0, get, 0., 0., 0., 1.));
+}
+
+TEST(PathProgress, CrossingTieRetainsEarliestProgress)
+{
+  struct Point {double x,y;};
+  const std::vector<Point> p{{-1.,-1.},{1.,1.},{-1.,1.},{1.,-1.}};
+  auto get = [&](std::size_t i) {return p[i];};
+  const auto m = teb_local_planner::path_progress::nearest(p.size(), get, 0., 0., 0., 10.);
+  ASSERT_TRUE(m);
+  EXPECT_EQ(m->index, 0u);
+  EXPECT_NEAR(m->fraction, .5, 1e-12);
 }
