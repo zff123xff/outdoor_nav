@@ -561,6 +561,15 @@ public:
    */
   void setVertices(const Point2dContainer& vertices) {vertices_ = vertices;}
 
+  // Build once per virtual sample during segment association, then reuse
+  // for every candidate square instead of transforming/allocating per pair.
+  Point2dContainer worldPolygon(const PoseSE2 &pose) const
+  {
+    Point2dContainer result(vertices_.size());
+    transformToWorld(pose,result);
+    return result;
+  }
+
   // A conservative bound around the actual optimizer polygon (padded in
   // segment-constraint mode). Invalid geometry disables broad phase.
   double associationRadius() const

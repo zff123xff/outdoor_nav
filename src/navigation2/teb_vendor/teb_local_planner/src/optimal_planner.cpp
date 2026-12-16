@@ -357,6 +357,7 @@ bool TebOptimalPlanner::buildGraph(double weight_multiplier)
     return false;
   }
 
+  last_segment_associations_.clear();
   optimizer_->setComputeBatchStatistics(cfg_->recovery.divergence_detection_enable);
   
   // add TEB vertices
@@ -667,18 +668,27 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
     const double half_span=0.5*std::max(std::abs(b.x-a.x),std::abs(b.y-a.y));
     index.query(a.x+0.5*(b.x-a.x),a.y+0.5*(b.y-a.y),
       half_span+radius+max_cell_radius+reach,candidates);
+    struct Sample {segment_sampling::Pose pose; double alpha; Point2dContainer footprint;};
+    std::vector<Sample> interior;
+    interior.reserve(static_cast<std::size_t>(n-1));
+    for (int k=1;k<n;++k) {
+      const double alpha=static_cast<double>(k)/n;
+      const auto p=segment_sampling::interpolate(a,b,alpha);
+      interior.push_back({p,alpha,polygon->worldPolygon(PoseSE2(p.x,p.y,p.theta))});
+    }
     for (const auto j:candidates) {
       ++pairs;
       const auto *cell=static_cast<const GridCellObstacle*>((*obstacles_)[j].get());
       const auto &center=cell->getCentroid();
       const double limit=radius+std::sqrt(2.)*cell->halfExtent()+reach;
-      const auto worst=segment_sampling::worstInterior(a,b,n,[&](segment_sampling::Pose p) {
-        if (std::hypot(p.x-center.x(),p.y-center.y())>limit)
-          return std::numeric_limits<double>::infinity();
+      segment_sampling::WorstSample worst;
+      for (const auto &sample:interior) {
+        if (std::hypot(sample.pose.x-center.x(),sample.pose.y-center.y())>limit) continue;
         ++exact_calls;
-        return polygon->calculateDistance(PoseSE2(p.x,p.y,p.theta),cell);
-      });
-      if (std::isnan(worst.distance)) return false;
+        const double d=cell->getMinimumDistance(sample.footprint);
+        if (!std::isfinite(d)) return false;
+        if (d<worst.distance) worst={sample.alpha,d};
+      }
       if (!(worst.distance<=reach)) continue;
       // One most violated interior sample per segment/obstacle, regardless
       // of sampling density. Freeze alpha for LM, rebuild next outer loop.
@@ -688,6 +698,7 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
       edge->setInformation(information);
       edge->setParameters(*cfg_,polygon,cell,worst.alpha);
       if (!optimizer_->addEdge(edge)) {delete edge; return false;}
+      last_segment_associations_.push_back({i,center.x(),center.y(),worst.alpha});
       ++edges;
     }
   }
@@ -1432,6 +1443,22 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
         hit.reason, i, fraction, p.x, p.y, p.theta, hit.cell_x, hit.cell_y,
         hit.world_x, hit.world_y, std::hypot(p.x-teb().Pose(0).x(), p.y-teb().Pose(0).y()),
         teb().sizePoses());
+      if (cfg_->obstacles.segment_obstacle_constraints && hit.cell_x>=0 && hit.cell_y>=0) {
+        std::size_t cell_edges=0, segment_edges=0;
+        double closest_alpha=-1.;
+        for (const auto &association:last_segment_associations_) {
+          if (std::abs(association.x-hit.world_x)>1e-6 ||
+              std::abs(association.y-hit.world_y)>1e-6) continue;
+          ++cell_edges;
+          if (association.segment==i) {
+            ++segment_edges;
+            closest_alpha=association.alpha;
+          }
+        }
+        RCLCPP_WARN_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
+          "[TEB_SEGMENT_COLLISION] cell_world=(%.3f,%.3f) segment=%d fraction=%.3f cell_edges=%zu segment_edges=%zu graph_alpha=%.3f",
+          hit.world_x,hit.world_y,i,fraction,cell_edges,segment_edges,closest_alpha);
+      }
       return false;
     };
   for (int i=0; i <= look_ahead_idx; ++i)
@@ -1449,8 +1476,8 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
     // (if obstacles are pushing two consecutive poses away, the center between two consecutive poses might coincide with the obstacle ;-)!
     if (i<look_ahead_idx)
     {
-      double delta_rot = g2o::normalize_theta(g2o::normalize_theta(teb().Pose(i+1).theta()) -
-                                              g2o::normalize_theta(teb().Pose(i).theta()));
+      // Identical shortest-angle branch (including the pi tie) to segment sampling.
+      double delta_rot = segment_sampling::delta(teb().Pose(i).theta(),teb().Pose(i+1).theta());
       Eigen::Vector2d delta_dist = teb().Pose(i+1).position()-teb().Pose(i).position();
       const double sweep = delta_dist.norm() + circumscribed_radius * std::abs(delta_rot);
       const double step_size = costmap_model->resolution() * 0.5;

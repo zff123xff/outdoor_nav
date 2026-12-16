@@ -706,6 +706,9 @@ protected:
   ObstContainer* obstacles_; //!< Store obstacles that are relevant for planning
   const ViaPointContainer* via_points_; //!< Store via points for planning
   std::vector<ObstContainer> obstacles_per_vertex_; //!< Store the obstacles associated with the n-1 initial vertices
+  // Value-only audit of actual binary edges in the last graph before LM.
+  struct SegmentAssociation {int segment; double x,y,alpha;};
+  std::vector<SegmentAssociation> last_segment_associations_;
   
   double cost_; //!< Store cost value of the current hyper-graph
   RotType prefer_rotdir_; //!< Store whether to prefer a specific initial rotation in optimization (might be activated in case the robot oscillates)
