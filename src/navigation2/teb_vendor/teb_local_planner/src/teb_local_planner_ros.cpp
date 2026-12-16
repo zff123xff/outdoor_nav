@@ -74,7 +74,7 @@ namespace teb_local_planner
 
 TebLocalPlannerROS::TebLocalPlannerROS() 
     : costmap_ros_(nullptr), tf_(nullptr), cfg_(new TebConfig()), costmap_model_(nullptr),
-                                           custom_via_points_active_(false), no_infeasible_plans_(0),
+                                           custom_via_points_active_(false),
                                            last_preferred_rotdir_(RotType::none), initialized_(false)
 {
 }
@@ -189,8 +189,7 @@ void TebLocalPlannerROS::initialize(nav2_util::LifecycleNode::SharedPtr node)
     // set initialized flag
     initialized_ = true;
 
-    // This should be called since to prevent different time sources exception
-    time_last_infeasible_plan_ = clock_->now();
+    // Initialize the oscillation recovery timer using the node clock.
     time_last_oscillation_ = clock_->now();
     RCLCPP_DEBUG(logger_, "teb_local_planner plugin initialized.");
   }
@@ -298,8 +297,6 @@ void TebLocalPlannerROS::setProjectedGuide(const nav_msgs::msg::Path & guide, bo
     failure_detector_.clear();
     last_preferred_rotdir_ = RotType::none;
     planner_->setPreferredTurningDir(RotType::none);
-    no_infeasible_plans_ = 0;
-    horizon_recovery_active_ = false;
   }
   projected_full_count_ = guide.poses.size();
   global_plan_.assign(guide.poses.begin() + std::min(pruned, guide.poses.size() - 1),
@@ -425,8 +422,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
         failure_detector_.clear();
         last_preferred_rotdir_ = RotType::none;
         planner_->setPreferredTurningDir(RotType::none);
-        no_infeasible_plans_ = 0;
-        horizon_recovery_active_ = false;
         alignment_last_wz_ = 0.;
         alignment_motion_gate_.reset();
         alignment_last_tick_ = cycle_start;
@@ -475,8 +470,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
       resetHeadingAlignment();
       planner_->clearPlanner();
       failure_detector_.clear();
-      no_infeasible_plans_ = 0;
-      horizon_recovery_active_ = false;
       refreshFootprint();
       checkCommandSweep(cmd_vel.twist);
       last_cmd_ = cmd_vel.twist;
@@ -485,8 +478,9 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     }
   }
 
-  // Shorten the guide first, then rebuild its via points.
-  configureBackupModes(transformed_plan, goal_idx);
+  // Keep the complete transformed guide. The local horizon is controlled only
+  // by max_global_plan_lookahead_dist; failures never truncate this guide.
+  configureOscillationRecovery();
   if (!custom_via_points_active_)
     updateViaPointsContainer(transformed_plan, cfg_->trajectory.global_plan_viapoint_sep);
     
@@ -562,9 +556,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   if (!success)
   {
     planner_->clearPlanner(); // force reinitialization for next time
-    
-    ++no_infeasible_plans_; // increase number of infeasible solutions in a row
-    time_last_infeasible_plan_ = clock_->now();
     last_cmd_ = cmd_vel.twist;
     
     throw nav2_core::PlannerException(
@@ -580,9 +571,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     // Reset everything to start again with the initialization of new trajectories.
     planner_->clearPlanner();
     RCLCPP_WARN_THROTTLE(logger_, *(clock_), 1, "TebLocalPlannerROS: the trajectory has diverged. Resetting planner...");
-
-    ++no_infeasible_plans_; // increase number of infeasible solutions in a row
-    time_last_infeasible_plan_ = clock_->now();
     last_cmd_ = cmd_vel.twist;
     throw nav2_core::PlannerException(
       std::string("TebLocalPlannerROS: velocity command invalid (hasDiverged). Resetting planner...")
@@ -626,9 +614,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
    
     // now we reset everything to start again with the initialization of new trajectories.
     planner_->clearPlanner();
-
-    ++no_infeasible_plans_; // increase number of infeasible solutions in a row
-    time_last_infeasible_plan_ = clock_->now();
     last_cmd_ = cmd_vel.twist;
     
     throw nav2_core::PlannerException(
@@ -642,8 +627,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   if (!planner_->getVelocityCommand(cmd_vel.twist.linear.x, cmd_vel.twist.linear.y, cmd_vel.twist.angular.z, cfg_->trajectory.control_look_ahead_poses))
   {
     planner_->clearPlanner();
-    ++no_infeasible_plans_; // increase number of infeasible solutions in a row
-    time_last_infeasible_plan_ = clock_->now();
     last_cmd_ = cmd_vel.twist;
     
     throw nav2_core::PlannerException(
@@ -666,10 +649,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
       cmd_vel.twist.linear.x = cmd_vel.twist.linear.y = cmd_vel.twist.angular.z = 0;
       last_cmd_ = cmd_vel.twist;
       planner_->clearPlanner();
-
-      ++no_infeasible_plans_; // increase number of infeasible solutions in a row
-      time_last_infeasible_plan_ = clock_->now();
-      
       throw nav2_core::PlannerException(
         std::string("TebLocalPlannerROS: Resulting steering angle is not finite. Resetting planner...")
       );
@@ -681,8 +660,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   const auto & v = cmd_vel.twist;
 
   // a feasible solution should be found, reset counter
-  no_infeasible_plans_ = 0;
-  
   // store last command (for recovery analysis etc.)
   last_cmd_ = cmd_vel.twist;
   
@@ -1134,44 +1111,10 @@ void TebLocalPlannerROS::validateFootprints(double opt_inscribed_radius, double 
    
    
    
-void TebLocalPlannerROS::configureBackupModes(std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan,  int& goal_idx)
+void TebLocalPlannerROS::configureOscillationRecovery()
 {
-    rclcpp::Time current_time = clock_->now();
-    
-    // The returned goal_idx is an index into the retained global_plan_,
-    // not into transformed_plan. Reduce the LOCAL pose count and subtract
-    // exactly the number removed from the global index. This can temporarily
-    // shorten even a guide containing the mission goal; the server's actual
-    // mission goal and goal checker are unchanged.
-    if (cfg_->recovery.shrink_horizon_backup &&
-        transformed_plan.size() > 2 &&
-        (no_infeasible_plans_ > 0 ||
-         (current_time - time_last_infeasible_plan_).seconds() <
-           cfg_->recovery.shrink_horizon_min_duration))
-    {
-        // Do not shrink on initial startup merely because the timer is new.
-        if (no_infeasible_plans_ > 0 || horizon_recovery_active_) {
-          horizon_recovery_active_ = true;
-          const size_t n = transformed_plan.size();
-          const size_t keep = std::max<size_t>(2, no_infeasible_plans_ > 9 ? (n+3)/4 : (n+1)/2);
-          const int removed = static_cast<int>(n - keep);
-          if (removed > 0 && goal_idx >= removed) {
-            transformed_plan.resize(keep);
-            goal_idx -= removed;
-            RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
-              "[TEB_HORIZON_SHRINK] poses=%zu->%zu goal_idx=%d failures=%d",
-              n, keep, goal_idx, no_infeasible_plans_);
-          }
-        }
-    }
+    // Detect and resolve oscillations independently of planning horizon.
 
-    if (no_infeasible_plans_ == 0 &&
-        (current_time - time_last_infeasible_plan_).seconds() >=
-          cfg_->recovery.shrink_horizon_min_duration) {
-      horizon_recovery_active_ = false;
-    }
-
-    // detect and resolve oscillations
     if (cfg_->recovery.oscillation_recovery)
     {
         double max_vel_theta;

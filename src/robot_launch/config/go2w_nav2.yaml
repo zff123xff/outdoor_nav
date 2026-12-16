@@ -113,9 +113,9 @@ controller_server:
       include_dynamic_obstacles: false
       min_obstacle_dist: 0.20
       inflation_dist: 0.35  # TEB soft distance penalty, NOT costmap inflation
-      weight_obstacle: 100.0
-      weight_inflation: 0.2
-      weight_viapoint: 5.0
+      weight_obstacle: 300.0
+      weight_inflation: 1.0
+      weight_viapoint: 1.0
       weight_kinematics_nh: 1000.0
       weight_kinematics_forward_drive: 100.0
       weight_optimaltime: 1.0
@@ -128,7 +128,7 @@ controller_server:
       selection_cost_hysteresis: 1.0
       switching_blocking_period: 0.5
       roadmap_graph_samples: 15
-      shrink_horizon_backup: true
+      # No failure-driven horizon truncation; max_global_plan_lookahead_dist controls the full guide.
       oscillation_recovery: true
       publish_feedback: false
     FollowTarget:

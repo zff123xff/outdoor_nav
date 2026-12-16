@@ -339,7 +339,7 @@ protected:
   void validateFootprints(double opt_inscribed_radius, double costmap_inscribed_radius, double min_obst_dist);
   
   
-  void configureBackupModes(std::vector<geometry_msgs::msg::PoseStamped>& transformed_plan,  int& goal_idx);
+  void configureOscillationRecovery();
   void checkCommandSweep(const geometry_msgs::msg::Twist & v, double minimum_horizon = 0.);
   void checkAlignmentRotation(double turn);
   void refreshFootprint();
@@ -391,9 +391,6 @@ private:
   PoseSE2 robot_pose_; //!< Store current robot pose
   PoseSE2 robot_goal_; //!< Store current robot goal
   geometry_msgs::msg::Twist robot_vel_; //!< Store current robot translational and angular velocity (vx, vy, omega)
-  rclcpp::Time time_last_infeasible_plan_; //!< Store at which time stamp the last infeasible plan was detected
-  int no_infeasible_plans_; //!< Store how many times in a row the planner failed to find a feasible plan.
-  bool horizon_recovery_active_{false};
   rclcpp::Time time_last_oscillation_; //!< Store at which time stamp the last oscillation was detected
   RotType last_preferred_rotdir_; //!< Store recent preferred turning direction
   geometry_msgs::msg::Twist last_cmd_; //!< Store the last control command generated in computeVelocityCommands()

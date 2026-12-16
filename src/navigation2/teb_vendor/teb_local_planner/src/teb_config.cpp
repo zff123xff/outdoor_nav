@@ -155,8 +155,6 @@ void TebConfig::declareParameters(const nav2_util::LifecycleNode::SharedPtr nh, 
   declare_parameter_if_not_declared(nh, name + "." + "selection_dropping_probability", rclcpp::ParameterValue(hcp.selection_dropping_probability));
 
   // Recovery
-  declare_parameter_if_not_declared(nh, name + "." + "shrink_horizon_backup", rclcpp::ParameterValue(recovery.shrink_horizon_backup));
-  declare_parameter_if_not_declared(nh, name + "." + "shrink_horizon_min_duration", rclcpp::ParameterValue(recovery.shrink_horizon_min_duration));
   declare_parameter_if_not_declared(nh, name + "." + "oscillation_recovery", rclcpp::ParameterValue(recovery.oscillation_recovery));
   declare_parameter_if_not_declared(nh, name + "." + "oscillation_v_eps", rclcpp::ParameterValue(recovery.oscillation_v_eps));
   declare_parameter_if_not_declared(nh, name + "." + "oscillation_omega_eps", rclcpp::ParameterValue(recovery.oscillation_omega_eps));
@@ -284,8 +282,6 @@ void TebConfig::loadRosParamFromNodeHandle(const nav2_util::LifecycleNode::Share
   nh->get_parameter_or(name + "." + "selection_dropping_probability", hcp.selection_dropping_probability, hcp.selection_dropping_probability);
 
   // Recovery
-  nh->get_parameter_or(name + "." + "shrink_horizon_backup", recovery.shrink_horizon_backup, recovery.shrink_horizon_backup);
-  nh->get_parameter_or(name + "." + "shrink_horizon_min_duration", recovery.shrink_horizon_min_duration, recovery.shrink_horizon_min_duration);
   nh->get_parameter_or(name + "." + "oscillation_recovery", recovery.oscillation_recovery, recovery.oscillation_recovery);
   nh->get_parameter_or(name + "." + "oscillation_v_eps", recovery.oscillation_v_eps, recovery.oscillation_v_eps);
   nh->get_parameter_or(name + "." + "oscillation_omega_eps", recovery.oscillation_omega_eps, recovery.oscillation_omega_eps);
@@ -589,8 +585,6 @@ rcl_interfaces::msg::SetParametersResult
         hcp.selection_dropping_probability = parameter.as_double();
       }
       // Recovery
-      else if (name == node_name + ".shrink_horizon_min_duration") {
-        recovery.shrink_horizon_min_duration = parameter.as_double();
       } else if (name == node_name + ".oscillation_v_eps") {
         recovery.oscillation_v_eps = parameter.as_double();
       } else if (name == node_name + ".oscillation_omega_eps") {
@@ -717,9 +711,7 @@ rcl_interfaces::msg::SetParametersResult
         hcp.delete_detours_backwards = parameter.as_bool();
       }
       // Recovery
-      else if (name == node_name + ".shrink_horizon_backup") {
-        recovery.shrink_horizon_backup = parameter.as_bool();
-      } else if (name == node_name + ".oscillation_recovery") {
+      else if (name == node_name + ".oscillation_recovery") {
         recovery.oscillation_recovery = parameter.as_bool();
       } else if (name == node_name + ".divergence_detection_enable") {
         recovery.divergence_detection_enable = parameter.as_bool();

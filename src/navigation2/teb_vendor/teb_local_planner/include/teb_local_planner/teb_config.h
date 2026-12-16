@@ -217,8 +217,6 @@ public:
   //! Recovery/backup related parameters
   struct Recovery
   {
-    bool shrink_horizon_backup; //!< Allows the planner to shrink the horizon temporary (50%) in case of automatically detected issues.
-    double shrink_horizon_min_duration; //!< Specify minimum duration for the reduced horizon in case an infeasible trajectory is detected.
     bool oscillation_recovery; //!< Try to detect and resolve oscillations between multiple solutions in the same equivalence class (robot frequently switches between left/right/forward/backwards)
     double oscillation_v_eps; //!< Threshold for the average normalized linear velocity: if oscillation_v_eps and oscillation_omega_eps are not exceeded both, a possible oscillation is detected
     double oscillation_omega_eps; //!< Threshold for the average normalized angular velocity: if oscillation_v_eps and oscillation_omega_eps are not exceeded both, a possible oscillation is detected
@@ -372,8 +370,6 @@ public:
 
     // Recovery
 
-    recovery.shrink_horizon_backup = true;
-    recovery.shrink_horizon_min_duration = 10;
     recovery.oscillation_recovery = true;
     recovery.oscillation_v_eps = 0.1;
     recovery.oscillation_omega_eps = 0.1;
