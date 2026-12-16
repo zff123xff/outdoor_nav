@@ -1314,8 +1314,10 @@ void TebOptimalPlanner::getFullTrajectory(std::vector<teb_msgs::msg::TrajectoryP
 
 
 bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_model, const std::vector<geometry_msgs::msg::Point>& footprint_spec,
-                                             double inscribed_radius, double circumscribed_radius, int look_ahead_idx, double feasibility_check_lookahead_distance)
+                                             double inscribed_radius, double circumscribed_radius, int look_ahead_idx, double feasibility_check_lookahead_distance,
+                                             LethalFootprintChecker::Failure * failure)
 {
+  if (failure) *failure = LethalFootprintChecker::Failure{};
   if (teb().sizePoses() < 2) {
     RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
       "[TEB_TRAJECTORY_BLOCKED] reason=empty_or_short_trajectory poses=%d", teb().sizePoses());
@@ -1338,6 +1340,7 @@ bool TebOptimalPlanner::isTrajectoryFeasible(LethalFootprintChecker* costmap_mod
   const auto free_sample = [&](const geometry_msgs::msg::Pose2D & p, int i, double fraction) {
       LethalFootprintChecker::Failure hit;
       if (costmap_model->isFree(p, footprint_spec, &hit)) {return true;}
+      if (failure) *failure = hit;
       RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
         "[TEB_TRAJECTORY_BLOCKED] reason=%s index=%d fraction=%.3f pose=(%.3f,%.3f,%.3f) "
         "cell=(%d,%d) cell_world=(%.3f,%.3f) distance_from_start=%.3f poses=%d",

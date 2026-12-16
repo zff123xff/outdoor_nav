@@ -515,7 +515,8 @@ public:
    *         any obstacle in the costmap, \c false otherwise.
    */
   virtual bool isTrajectoryFeasible(LethalFootprintChecker* costmap_model, const std::vector<geometry_msgs::msg::Point>& footprint_spec, double inscribed_radius = 0.0,
-          double circumscribed_radius=0.0, int look_ahead_idx=-1, double feasibility_check_lookahead_distance=-1);
+          double circumscribed_radius=0.0, int look_ahead_idx=-1, double feasibility_check_lookahead_distance=-1,
+          LethalFootprintChecker::Failure * failure=nullptr);
   
   /**
    * @brief Check whether the footprint of the robot at the pose touches an obstacle or not.

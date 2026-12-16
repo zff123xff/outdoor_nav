@@ -68,6 +68,7 @@
 
 // costmap
 #include "teb_local_planner/lethal_footprint_checker.h"
+#include "teb_local_planner/collision_feedback.h"
 #include "teb_local_planner/heading_alignment.h"
 #include <chrono>
 #include <costmap_converter_msgs/msg/obstacle_array_msg.hpp>
@@ -367,6 +368,8 @@ private:
   // internal objects (memory management owned)
   PlannerInterfacePtr planner_; //!< Instance of the underlying optimal planner class
   ObstContainer obstacles_; //!< Obstacle vector that should be considered during local trajectory optimization
+  CollisionFeedback collision_feedback_;  // serial control/lifecycle owner
+  std::size_t current_obstacle_count_{0};  // prefix of optimizer input before feedback
   ViaPointContainer via_points_; //!< Container of via-points that should be considered during local trajectory optimization
   TebVisualizationPtr visualization_; //!< Instance of the visualization class (local/global plan, obstacles, ...)
   std::shared_ptr<LethalFootprintChecker> costmap_model_;

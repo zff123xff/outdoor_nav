@@ -245,6 +245,7 @@ void TebLocalPlannerROS::setPlan(const nav_msgs::msg::Path & orig_global_plan)
         tf2::getYaw(old_goal.pose.orientation) - tf2::getYaw(new_goal.pose.orientation))) > 0.20);
   }
   if (new_endpoint) {
+    collision_feedback_.clear();
     if (heading_alignment_.active()) {planner_->clearPlanner();}
     resetHeadingAlignment();
   }
@@ -291,6 +292,7 @@ void TebLocalPlannerROS::setProjectedGuide(const nav_msgs::msg::Path & guide, bo
     progress_fraction_ = -1.;
   }
   if (reset_band) {
+    collision_feedback_.clear();
     planner_->clearPlanner();
     resetHeadingAlignment();
     failure_detector_.clear();
@@ -593,15 +595,33 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   refreshFootprint();
 
   bool feasible;
+  LethalFootprintChecker::Failure collision;
   double feasibility_lock_ms = 0.;
   {
   const auto lock_start = std::chrono::steady_clock::now();
   std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
   feasibility_lock_ms = perf_elapsed(lock_start);
-  feasible = planner_->isTrajectoryFeasible(costmap_model_.get(), footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius, cfg_->trajectory.feasibility_check_no_poses, cfg_->trajectory.feasibility_check_lookahead_distance);
+  feasible = planner_->isTrajectoryFeasible(costmap_model_.get(), footprint_spec_, robot_inscribed_radius_, robot_circumscribed_radius, cfg_->trajectory.feasibility_check_no_poses, cfg_->trajectory.feasibility_check_lookahead_distance, &collision);
   }
   if (!feasible)
   {
+    // The hard checker returns the real blocking lethal cell. Membership
+    // in optimizer input is not proof that a particular g2o edge existed.
+    if (collision.cell_x >= 0 && collision.cell_y >= 0) {
+      const CollisionFeedback::Cell cell{collision.world_x, collision.world_y};
+      bool in_observation_input=false, in_feedback_input=false;
+      for (std::size_t j=0;j<obstacles_.size();++j) {
+        const auto &p=obstacles_[j]->getCentroid();
+        if (!CollisionFeedback::same(cell, {p.x(),p.y()})) continue;
+        if (j<current_obstacle_count_) in_observation_input=true;
+        else in_feedback_input=true;
+      }
+      const bool inserted=collision_feedback_.remember(cell);
+      RCLCPP_WARN_THROTTLE(logger_, *clock_, 1000,
+        "[TEB_COLLISION_FEEDBACK] cell_world=(%.3f,%.3f) in_optimizer_input=%d in_observation_input=%d in_feedback_input=%d new=%d retained=%zu",
+        cell.x, cell.y, in_observation_input || in_feedback_input,
+        in_observation_input, in_feedback_input, inserted, collision_feedback_.size());
+    }
     cmd_vel.twist.linear.x = cmd_vel.twist.linear.y = cmd_vel.twist.angular.z = 0;
    
     // now we reset everything to start again with the initialization of new trajectories.
@@ -789,7 +809,7 @@ void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
   const auto start = std::chrono::steady_clock::now();
   double lock_ms = 0., half = 0.;
   std::vector<std::pair<double,double>> centers;
-  std::size_t hit_cells=0;
+  std::size_t hit_cells=0, feedback_added=0, feedback_removed=0;
   int64_t stamp_ns=0;
   bool current_only=false;
   {
@@ -836,14 +856,36 @@ void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
         }
       }
     }
+    current_obstacle_count_=centers.size();
+    // Revalidate only previously blocking world cells, never scan history.
+    const auto before=collision_feedback_.size();
+    collision_feedback_.retain([&](CollisionFeedback::Cell &cell) {
+      unsigned int mx,my;
+      if (!costmap_->worldToMap(cell.x,cell.y,mx,my) ||
+          costmap_->getCost(mx,my)!=nav2_costmap_2d::LETHAL_OBSTACLE) return false;
+      costmap_->mapToWorld(mx,my,cell.x,cell.y);
+      return true;
+    });
+    feedback_removed=before-collision_feedback_.size();
+    if (current_only) {
+      for (std::size_t i=0;i<collision_feedback_.size();++i) {
+        const auto &cell=collision_feedback_[i];
+        if (std::any_of(centers.begin(), centers.end(), [&](const auto &p) {
+            return CollisionFeedback::same(cell, {p.first,p.second});
+          })) continue;
+        const auto n=centers.size();
+        add(cell.x,cell.y);
+        feedback_added += centers.size()-n;
+      }
+    }
   }
   // Allocate optimizer obstacles outside the master grid mutex.
   obstacles_.reserve(centers.size());
   for (const auto &p:centers)
     obstacles_.push_back(ObstaclePtr(new GridCellObstacle(Eigen::Vector2d(p.first,p.second),half)));
   RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
-    "[TEB_COSTMAP_PERF] current_only=%d scan_stamp_ns=%lld hit_cells=%zu obstacles=%zu lock_ms=%.2f total_ms=%.2f",
-    current_only, static_cast<long long>(stamp_ns), hit_cells, obstacles_.size(), lock_ms,
+    "[TEB_COSTMAP_PERF] current_only=%d scan_stamp_ns=%lld hit_cells=%zu obstacles=%zu feedback_added=%zu feedback_retained=%zu feedback_removed=%zu lock_ms=%.2f total_ms=%.2f",
+    current_only, static_cast<long long>(stamp_ns), hit_cells, obstacles_.size(), feedback_added, collision_feedback_.size(), feedback_removed, lock_ms,
     std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 
@@ -1233,6 +1275,7 @@ void TebLocalPlannerROS::activate() {
   return;
 }
 void TebLocalPlannerROS::deactivate() {
+  collision_feedback_.clear();
   resetHeadingAlignment();
   visualization_->on_deactivate();
   if (planner_) {planner_->clearPlanner();}
@@ -1240,6 +1283,8 @@ void TebLocalPlannerROS::deactivate() {
   return;
 }
 void TebLocalPlannerROS::cleanup() {
+  collision_feedback_.clear();
+  current_obstacle_count_=0;
   resetHeadingAlignment();
   rejected_command_pending_ = false;
   if (visualization_) {visualization_->on_cleanup();}
