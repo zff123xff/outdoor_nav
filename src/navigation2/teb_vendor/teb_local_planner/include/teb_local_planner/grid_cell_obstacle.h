@@ -10,9 +10,10 @@ namespace teb_local_planner
 class GridCellObstacle : public PointObstacle
 {
 public:
-  GridCellObstacle(const Eigen::Vector2d & center, double half)
-  : PointObstacle(center), half_(half) {}
+  GridCellObstacle(const Eigen::Vector2d & center, double half, bool collision_feedback=false)
+  : PointObstacle(center), half_(half), collision_feedback_(collision_feedback) {}
   double halfExtent() const noexcept {return half_;}
+  bool wasCollisionFeedback() const noexcept {return collision_feedback_;}
   using PointObstacle::getMinimumDistance;
   double getMinimumDistance(const Point2dContainer & polygon) const override
   {
@@ -25,5 +26,6 @@ public:
   }
 private:
   double half_;
+  bool collision_feedback_;
 };
 }  // namespace teb_local_planner

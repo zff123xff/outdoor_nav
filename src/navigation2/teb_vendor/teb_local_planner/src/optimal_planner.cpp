@@ -43,6 +43,7 @@
 #include "teb_local_planner/grid_cell_obstacle.h"
 #include "teb_local_planner/obstacle_candidates.h"
 #include "teb_local_planner/g2o_types/edge_segment_obstacle.h"
+#include "teb_local_planner/segment_association.h"
 #include <chrono>
 #include <typeinfo>
 
@@ -653,6 +654,7 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
   information(1,1)=cfg_->optim.weight_inflation;
   std::vector<std::size_t> candidates;
   std::size_t segments=0, samples=0, pairs=0, exact_calls=0, edges=0;
+  std::size_t relevant=0, contacts=0, feedback_only=0;
   for (int i=0;i+1<teb_.sizePoses();++i) {
     const auto &pa=teb_.Pose(i), &pb=teb_.Pose(i+1);
     const segment_sampling::Pose a{pa.x(),pa.y(),pa.theta()}, b{pb.x(),pb.y(),pb.theta()};
@@ -676,6 +678,7 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
       const auto p=segment_sampling::interpolate(a,b,alpha);
       interior.push_back({p,alpha,polygon->worldPolygon(PoseSE2(p.x,p.y,p.theta))});
     }
+    segment_association::Selection selection;
     for (const auto j:candidates) {
       ++pairs;
       const auto *cell=static_cast<const GridCellObstacle*>((*obstacles_)[j].get());
@@ -690,22 +693,35 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
         if (d<worst.distance) worst={sample.alpha,d};
       }
       if (!(worst.distance<=reach)) continue;
-      // One most violated interior sample per segment/obstacle, regardless
-      // of sampling density. Freeze alpha for LM, rebuild next outer loop.
+      const auto pose=segment_sampling::interpolate(a,b,worst.alpha);
+      // Bearing is a redundancy heuristic, not an exact residual gradient.
+      const double bearing=segment_sampling::wrap(
+        std::atan2(center.y()-pose.y,center.x()-pose.x)-pose.theta);
+      selection.add({j,worst.alpha,worst.distance,bearing,cell->wasCollisionFeedback()});
+    }
+    relevant+=selection.relevant();
+    contacts+=selection.contacts();
+    feedback_only+=selection.feedbackOnly();
+    for (const auto &chosen:selection.selected()) {
+      const auto *cell=static_cast<const GridCellObstacle*>((*obstacles_)[chosen.index].get());
+      const auto &center=cell->getCentroid();
+      // Preserve the exact residual and frozen alpha. Only ordinary
+      // non-contact associations are reduced; all hard checks remain.
       auto *edge=new EdgeSegmentObstacle;
       edge->setVertex(0,teb_.PoseVertex(i));
       edge->setVertex(1,teb_.PoseVertex(i+1));
       edge->setInformation(information);
-      edge->setParameters(*cfg_,polygon,cell,worst.alpha);
+      edge->setParameters(*cfg_,polygon,cell,chosen.alpha);
       if (!optimizer_->addEdge(edge)) {delete edge; return false;}
-      last_segment_associations_.push_back({i,center.x(),center.y(),worst.alpha});
+      last_segment_associations_.push_back({i,center.x(),center.y(),chosen.alpha});
       ++edges;
     }
   }
   RCLCPP_INFO_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
-    "[TEB_SEGMENT_PERF] segments=%zu samples=%zu candidates=%zu exact_calls=%zu edges=%zu elapsed_ms=%.2f",
+    "[TEB_SEGMENT_PERF] segments=%zu samples=%zu candidates=%zu exact_calls=%zu edges=%zu elapsed_ms=%.2f relevant=%zu contacts=%zu feedback_only=%zu ordinary=%zu pruned=%zu",
     segments,samples,pairs,exact_calls,edges,
-    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),
+    relevant,contacts,feedback_only,edges-contacts-feedback_only,relevant-edges);
   return true;
 }
 

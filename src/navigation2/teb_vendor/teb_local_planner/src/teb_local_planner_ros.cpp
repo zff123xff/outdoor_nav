@@ -881,8 +881,19 @@ void TebLocalPlannerROS::updateObstacleContainerWithCostmap()
   }
   // Allocate optimizer obstacles outside the master grid mutex.
   obstacles_.reserve(centers.size());
-  for (const auto &p:centers)
-    obstacles_.push_back(ObstaclePtr(new GridCellObstacle(Eigen::Vector2d(p.first,p.second),half)));
+  for (const auto &p:centers) {
+    // Tag revalidated blocking cells even when the current scan already
+    // supplied them. Input ordering and deduplication remain unchanged.
+    bool feedback=false;
+    for (std::size_t i=0;i<collision_feedback_.size();++i) {
+      if (CollisionFeedback::same(collision_feedback_[i],{p.first,p.second})) {
+        feedback=true;
+        break;
+      }
+    }
+    obstacles_.push_back(ObstaclePtr(new GridCellObstacle(
+      Eigen::Vector2d(p.first,p.second),half,feedback)));
+  }
   RCLCPP_INFO_THROTTLE(logger_, *clock_, 1000,
     "[TEB_COSTMAP_PERF] current_only=%d scan_stamp_ns=%lld hit_cells=%zu obstacles=%zu feedback_added=%zu feedback_retained=%zu feedback_removed=%zu lock_ms=%.2f total_ms=%.2f",
     current_only, static_cast<long long>(stamp_ns), hit_cells, obstacles_.size(), feedback_added, collision_feedback_.size(), feedback_removed, lock_ms,
