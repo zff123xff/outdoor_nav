@@ -105,6 +105,10 @@ class Manager(Node):
         self.started_ns = 0
         self.ready = False
         self.ready_at = 0.
+        self.initial_pending = False
+        self.initial_seen = False
+        self.initial_stamp = 0
+        self.backend_state = ""
         self.costmap = None
         self.costmap_at = 0.
         self.task_state = 'idle'
@@ -130,6 +134,10 @@ class Manager(Node):
         self.preview_pub = self.create_publisher(PointCloud2, 'operator/preview_cloud', LATCHED)
         self.status_pub = self.create_publisher(String, 'operator/status', LATCHED)
         self.create_subscription(Bool, 'navigation/localization_ready', self.on_ready, LATCHED)
+        self.create_subscription(String, 'backend_status', self.on_backend,
+                                 QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
+                                            durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(PoseWithCovarianceStamped, 'amcl_pose', self.on_amcl, LATCHED)
         self.create_subscription(OccupancyGrid, 'global_costmap/costmap',
                                  self.on_costmap, qos_profile_sensor_data)
         self.tf = Buffer()
@@ -140,6 +148,21 @@ class Manager(Node):
     def on_ready(self, msg):
         self.ready, self.ready_at = bool(msg.data), time.monotonic()
 
+    def on_backend(self, msg):
+        self.backend_state = msg.data
+        if self.source == 'pcd' and self.initial_pending:
+            if msg.data == 'relocalization_in_progress':
+                self.initial_seen = True
+            elif msg.data == 'localization_committed' and self.initial_seen:
+                self.initial_pending = False
+                self.ready = False
+
+    def on_amcl(self, msg):
+        if (self.source == 'grid' and self.initial_pending and msg.header.frame_id == self.frame
+                and Time.from_msg(msg.header.stamp).nanoseconds > self.initial_stamp):
+            self.initial_pending = False
+            self.ready = False
+
     def on_costmap(self, msg):
         self.costmap, self.costmap_at = msg, time.monotonic()
 
@@ -147,13 +170,14 @@ class Manager(Node):
         return self.proc is not None and self.proc.poll() is None
 
     def fresh_pose(self):
-        if not self.running() or not self.ready or time.monotonic() - self.ready_at > .5:
+        if (not self.running() or not self.ready or self.initial_pending
+                or time.monotonic() - self.ready_at > .5):
             return None
         try:
             transform = self.tf.lookup_transform(self.frame, self.ns + '/base_link', Time())
             stamp = Time.from_msg(transform.header.stamp).nanoseconds
             age = (self.get_clock().now().nanoseconds - stamp) / 1e9
-            if stamp >= self.started_ns and -.2 <= age <= 1.0:
+            if stamp >= max(self.started_ns, self.initial_stamp) and -.2 <= age <= 1.0:
                 return transform
         except Exception:
             pass
@@ -164,6 +188,7 @@ class Manager(Node):
                     map_write_enabled=self.edit, mode=self.mode, running=self.running(),
                     map_directory=self.active_map, map_source=self.source,
                     localization_ready=self.fresh_pose() is not None,
+                    initial_pose_pending=self.initial_pending, backend_state=self.backend_state,
                     task_id=self.task_id, task_state=self.task_state, message=self.task_message,
                     progress=self.progress, save_state=self.save_state,
                     stopping=self.stopping_at is not None,
@@ -180,7 +205,8 @@ class Manager(Node):
             raise ValueError('Operator control/motion is disabled by robot-side launch policy')
 
     def require_idle(self):
-        if self.task_state in BUSY or self.saving or self.stopping_at is not None or self.stop_requested:
+        if (self.task_state in BUSY or self.handle is not None or self.param_future is not None
+                or self.saving or self.stopping_at is not None or self.stop_requested):
             raise ValueError('A task, save or stop operation is still pending')
 
     def require_running(self):
@@ -258,6 +284,10 @@ class Manager(Node):
                 cmd.append('map_path:=' + str(expected_map))
         self.ready, self.ready_at, self.costmap = False, 0., None
         self.started_ns = self.get_clock().now().nanoseconds
+        self.initial_pending = expected_map is not None
+        self.initial_seen = False
+        self.initial_stamp = self.started_ns if self.initial_pending else 0
+        self.backend_state = ''
         self.proc = subprocess.Popen(cmd, cwd=self.workspace, stdin=subprocess.DEVNULL,
                                      start_new_session=True)
         self.mode, self.active_map, self.source, self.expected_map = mode, active_map, source, expected_map
@@ -340,6 +370,9 @@ class Manager(Node):
                     raise ValueError('Initial pose subscriber is unavailable')
                 msg.header.stamp = self.get_clock().now().to_msg()
                 self.ready = False
+                self.initial_pending = True
+                self.initial_seen = False
+                self.initial_stamp = Time.from_msg(msg.header.stamp).nanoseconds
                 self.initial_pub.publish(msg)
                 self.finish('idle', 'Initial pose published; wait for localization readiness')
             self.check_map(args, publish)
@@ -446,11 +479,16 @@ class Manager(Node):
                     return
                 self.handle = handle
                 self.task_state, self.task_message = 'active', 'Action accepted'
-                handle.get_result_async().add_done_callback(self.completed)
+                try:
+                    handle.get_result_async().add_done_callback(self.completed)
+                except Exception as exc:
+                    self.task_message = 'Action accepted but result monitoring failed; stop owned stack: ' + str(exc)
                 if self.cancel_requested or self.stopping_at is not None:
                     self.cancel()
             except Exception as exc:
-                self.finish('error', str(exc))
+                # An unknown acceptance response must not authorize a second goal.
+                self.task_state = 'sending' if self.handle is None else 'active'
+                self.task_message = 'Action acceptance/result uncertain; stop owned stack: ' + str(exc)
         future.add_done_callback(accepted)
 
     def feedback(self, msg):
@@ -554,6 +592,9 @@ class Manager(Node):
                 self.proc = None
                 self.mode = self.source = self.active_map = ''
                 self.expected_map = None
+                self.initial_pending = False
+                self.initial_seen = False
+                self.initial_stamp = 0
                 self.ready = False
                 self.stopping_at = None
                 self.stop_requested = False

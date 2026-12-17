@@ -76,6 +76,7 @@ function initPanel(context: PanelExtensionContext): () => void {
   };
   const connection = rows(root);
   const ns = field(connection, "命名空间", state.namespace ?? "robot_1");
+  let activeNs = ns.value;
   const statusText = element("pre", "等待机器人状态");
   const resultText = element("pre", "");
   root.append(statusText, resultText);
@@ -90,8 +91,8 @@ function initPanel(context: PanelExtensionContext): () => void {
   let dirty = false;
   let maps: MapInfo[] = [];
   const enabledButtons: Array<{ button: HTMLButtonElement; enabled: () => boolean }> = [];
-  const connected = (): boolean => status != undefined && Date.now() - statusAt < 2000;
-  const service = (): string => "/" + ns.value + "/operator/command";
+  const connected = (): boolean => ns.value === activeNs && status != undefined && Date.now() - statusAt < 2000;
+  const service = (): string => "/" + activeNs + "/operator/command";
   const say = (message: string): void => { resultText.textContent = message; };
   function refreshButtons(): void {
     for (const { button, enabled } of enabledButtons) button.disabled = pending || !enabled();
@@ -111,7 +112,7 @@ function initPanel(context: PanelExtensionContext): () => void {
   }
   async function rpc(operation: string, args: Dict = {}): Promise<Dict> {
     if (!context.callService) throw new Error("当前数据源不支持 Service");
-    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(ns.value)) throw new Error("命名空间无效");
+    if (ns.value !== activeNs || !/^[A-Za-z][A-Za-z0-9_]*$/.test(activeNs)) throw new Error("请先确认切换命名空间");
     if (pending) throw new Error("已有请求尚未返回");
     pending = true; refreshButtons();
     try {
@@ -146,11 +147,18 @@ function initPanel(context: PanelExtensionContext): () => void {
 
   function subscribe(): void {
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(ns.value)) throw new Error("无效 namespace");
+    if (dirty) throw new Error("请先保存或丢弃地图编辑");
+    activeNs = ns.value;
     status = undefined; statusAt = 0;
-    context.saveState({ namespace: ns.value });
-    context.subscribe([{ topic: "/" + ns.value + "/operator/status" }]);
+    grid = undefined; cells = new Uint8Array(); mask = new Uint8Array(); undo = [];
+    maps = []; directory.replaceChildren(); pcd.value = ""; tomogram.replaceChildren();
+    canvas.width = 1; canvas.height = 1; selection = undefined;
+    confirmed.checked = false;
+    context.saveState({ namespace: activeNs });
+    context.subscribe([{ topic: "/" + activeNs + "/operator/status" }]);
     refreshButtons();
   }
+  ns.oninput = refreshButtons;
   button(connection, "切换", () => { subscribe(); });
   button(connection, "刷新状态", async () => {
     status = await rpc("status") as unknown as Status; statusAt = Date.now(); refreshButtons();
@@ -184,7 +192,7 @@ function initPanel(context: PanelExtensionContext): () => void {
     directory.value = maps.some(m => m.directory === selectedName) ? selectedName : "";
     updateMapChoices(); refreshButtons();
   }
-  directory.onchange = () => { updateMapChoices(); refreshButtons(); };
+  directory.onchange = () => { updateMapChoices(); confirmed.checked = false; refreshButtons(); };
   button(c, "刷新地图列表", refreshMaps, connected);
   button(c, "发布静态 PCD 预览", async () => {
     await rpc("preview_pcd", { directory: directory.value, pcd: pcd.value });
@@ -216,6 +224,10 @@ function initPanel(context: PanelExtensionContext): () => void {
   const altitude = field(t, "海拔 (m)", "", "number");
   const confirmed = field(t, "已确认现场安全与坐标正确", "", "checkbox");
   confirmed.onchange = refreshButtons;
+  for (const input of [x, y, z, yaw, length, width, latitude, longitude, altitude]) {
+    input.oninput = () => { confirmed.checked = false; refreshButtons(); };
+  }
+  mode.onchange = () => { confirmed.checked = false; refreshButtons(); };
   const val = (input: HTMLInputElement): number => {
     if (input.value.trim() === "" || !Number.isFinite(Number(input.value))) throw new Error("坐标字段无效");
     return Number(input.value);
@@ -252,8 +264,9 @@ function initPanel(context: PanelExtensionContext): () => void {
   const canvas = element("canvas");
   canvas.style.cssText = "display:block;max-width:100%;width:100%;height:auto;image-rendering:pixelated;touch-action:none;cursor:crosshair;background:#555";
   editor.append(canvas);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas 2D unavailable");
+  const context2d = canvas.getContext("2d");
+  if (!context2d) throw new Error("Canvas 2D unavailable");
+  const ctx: CanvasRenderingContext2D = context2d;
   let frameRequest = 0;
   let start: Pixel | undefined;
   let last: Pixel | undefined;
@@ -389,7 +402,7 @@ function initPanel(context: PanelExtensionContext): () => void {
   context.onRender = (renderState, done) => {
     try {
       for (const event of renderState.currentFrame ?? []) {
-        if (event.topic !== "/" + ns.value + "/operator/status") continue;
+        if (event.topic !== "/" + activeNs + "/operator/status") continue;
         const message = event.message as { data?: string };
         if (typeof message.data === "string") {
           status = JSON.parse(message.data) as Status;

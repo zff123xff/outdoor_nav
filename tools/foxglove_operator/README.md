@@ -53,7 +53,9 @@ npm run local-install
 Restart Foxglove if needed and add the Outdoor Navigation Operator
 custom panel. Local extension installation may depend on Foxglove account
 permissions/developer-seat policy. The repository does not contain a
-precompiled .foxe or a version-verified imported layout.
+precompiled .foxe. A native-panel starter layout is provided as
+layouts/robot_1.json; import it, then add the custom operator panel. Its
+compatibility has not been verified against the installed desktop version.
 
 Recommended layout: custom operator panel on the left, native 3D on the
 right (fixed frame robot_1/map), native Plot and Log below. Enable
@@ -140,5 +142,5 @@ stopped, then restart manager. No automatic reconnect/resend of goals.
 
 Known limitations: ROS/Humble compilation, extension build and
 runtime on the target robot must be verified. No boot-service change,
-no automatic replacement of Qt map_editor, no imported layout yet,
+no automatic replacement of Qt map_editor, starter layout not desktop-validated,
 no road network editor or 3D keepout enforcement.
