@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped, PoseStamped
 from nav_msgs.msg import OccupancyGrid
 from nav2_msgs.action import NavigateToPose, FollowPath, ComputePathToPose
 from rcl_interfaces.srv import GetParameters
@@ -29,6 +29,7 @@ from task_interfaces.action import AreaSearch
 from tf2_ros import Buffer, TransformListener
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from typed_api import TypedAPI
+from map_preview import MapPreview
 from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES
 
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
@@ -145,6 +146,7 @@ class Manager(Node):
                                  self.on_costmap, qos_profile_sensor_data)
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
+        self.map_preview = MapPreview(self)
         self.api = TypedAPI(self)
         self.create_timer(.2, self.tick)
 
@@ -198,7 +200,9 @@ class Manager(Node):
                     task_id=self.task_id, task_state=self.task_state, message=self.task_message,
                     progress=self.progress, save_state=self.save_state,
                     stopping=self.stopping_at is not None,
-                    external_nodes=self.external_navigation())
+                    external_nodes=self.external_navigation(),
+                    preview_directory=self.map_preview.directory,
+                    preview_pcd=self.map_preview.file)
 
     def initial_pose_ready_for_publish(self):
         endpoints = self.get_subscriptions_info_by_topic('/' + self.ns + '/initialpose')
@@ -304,6 +308,7 @@ class Manager(Node):
                 expected_map = pcd.resolve()
                 active_map, source = directory.relative_to(self.root).as_posix(), 'pcd'
                 cmd.append('map_path:=' + str(expected_map))
+        self.map_preview.on_start(expected_map if source == 'pcd' else None)
         self.ready, self.ready_at, self.costmap = False, 0., None
         self.started_ns = self.get_clock().now().nanoseconds
         self.initial_pending = expected_map is not None
@@ -639,6 +644,7 @@ class Manager(Node):
             self.log_pub.publish(String(data=json.dumps({'level': 'error' if self.task_state in ('error', 'aborted') else 'info', 'message': self.last_log})))
 
     def close(self):
+        self.map_preview.close()
         if self.running():
             for sig, timeout in ((signal.SIGINT, 5), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
                 try:
