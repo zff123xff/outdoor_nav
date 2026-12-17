@@ -135,22 +135,16 @@
       "activeTabIdx": 0,
       "tabs": [
         {
-          "title": "导航监控",
+          "title": "地图与路径",
+          "layout": "3D!3uzxvs8"
+        },
+        {
+          "title": "速度曲线",
           "layout": {
             "direction": "column",
-            "first": {
-              "direction": "row",
-              "first": "3D!3uzxvs8",
-              "second": {
-                "direction": "column",
-                "first": "Plot!3lz7g3g",
-                "second": "Plot!2pxzknd",
-                "splitPercentage": 50
-              },
-              "splitPercentage": 60
-            },
-            "second": "RawMessages!managerstatus",
-            "splitPercentage": 80
+            "first": "Plot!3lz7g3g",
+            "second": "Plot!2pxzknd",
+            "splitPercentage": 50
           }
         },
         {
@@ -163,8 +157,13 @@
               "second": "RawMessages!localization",
               "splitPercentage": 50
             },
-            "second": "RawMessages!managerlog",
-            "splitPercentage": 50
+            "second": {
+              "direction": "column",
+              "first": "RawMessages!managerstatus",
+              "second": "RawMessages!managerlog",
+              "splitPercentage": 50
+            },
+            "splitPercentage": 40
           }
         }
       ]
@@ -183,7 +182,7 @@
     "direction": "row",
     "first": "outdoor-nav-studio.outdoor-nav-studio!3cbv5gt",
     "second": "Tab!3ssda00",
-    "splitPercentage": 36.19904007096505
+    "splitPercentage": 32
   },
   "globalVariables": {},
   "playbackConfig": {
