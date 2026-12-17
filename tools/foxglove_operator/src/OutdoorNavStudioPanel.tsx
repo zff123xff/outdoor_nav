@@ -262,6 +262,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   };
   const selectDirectory=(directory:string)=>{
     setMapDirectory(directory);setBrowseDir(directory);setPcdPath("");setTomogramPath("");
+    if(tab==="navigation"&&mode==="lidar_mapping")setOldPcdPath("");
     setMessage("已选择地图目录："+directory);
   };
   const selectPcd=(file:string)=>{
@@ -594,8 +595,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
 
   const openDirectory=(directory:string)=>void runBusy("读取项目目录",async()=>refreshDirectory(directory));
   const parentDirectory=browseDir===browseRoot?browseRoot:(browseDir.split("/").slice(0,-1).join("/")||".");
-  const fileBrowser=<details style={{marginBottom:8}}>
-    <summary>项目文件管理器 · {mapDirectory}</summary>
+  const fileBrowser=<div style={{...styles.panel,marginBottom:8}}>
+    <strong>项目文件管理器</strong>
     <div style={styles.muted}>机器人项目目录 / {browseDir==="."?"":browseDir}</div>
     <div style={styles.row}>
       <button style={styles.button} disabled={busy||!fresh} onClick={()=>openDirectory(browseRoot)}>项目根目录</button>
@@ -620,7 +621,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     </div>
     <div style={styles.muted}>所选：{pcdPath||mapDirectory}{tomogramPath&&" · "+tomogramPath}</div>
     {tab==="navigation"&&<div style={styles.muted}>运行 PCD：{String(status.active_pcd||"无")} · 预览：{String(status.preview_pcd||"无")}</div>}
-  </details>;
+  </div>;
 
   return <div className="outdoor-nav-studio-root" style={styles.root}>
     <style>{".outdoor-nav-studio-root button:disabled{opacity:0.42;cursor:not-allowed!important}.outdoor-nav-studio-root button:not(:disabled):hover{filter:brightness(0.95)}"}</style>
