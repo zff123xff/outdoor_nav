@@ -202,9 +202,11 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     const response=await callService("list_maps",{relative_directory:directory||"."});
     if(!response.success)throw new Error(response.message);
     setBrowseDir(response.current_directory||".");
-    setDirectories(Array.from(response.directories??[]).filter((item:string)=>!item.startsWith(".")));
-    setPcdFiles(Array.from(response.pcd_files??[]));
-    setTomogramFiles(Array.from(response.tomogram_files??[]));
+    const strings = (value: unknown): string[] =>
+      Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+    setDirectories(strings(response.directories).filter(item => !item.startsWith(".")));
+    setPcdFiles(strings(response.pcd_files));
+    setTomogramFiles(strings(response.tomogram_files));
   };
   const selectDirectory=(directory:string)=>{
     setMapDirectory(directory);setBrowseDir(directory);setPcdPath("");setTomogramPath("");
