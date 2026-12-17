@@ -254,7 +254,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     const path=(browseDir==="."?"":browseDir+"/")+file;
     if(browseDir!==mapDirectory){setMapDirectory(browseDir);setTomogramPath("");}
     setPcdPath(path);
-    if(mode==="network_nav"&&mapSource!=="grid")void runBusy("加载静态地图",async()=>previewPcd(browseDir,path));
+    if(mode==="lidar_mapping")setOldPcdPath(path);
+    if(mode==="lidar_mapping"||(mode==="network_nav"&&mapSource!=="grid"))void runBusy("加载静态地图",async()=>previewPcd(browseDir,path));
   };
 
   const startMode=()=>runBusy("Starting robot mode",async()=>{
@@ -608,7 +609,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             <option value="pcd">PCD</option><option value="grid">栅格地图</option><option value="auto">自动</option>
           </select></label>}
         </div>
-        {mode==="network_nav"&&<>
+        {(mode==="network_nav"||mode==="lidar_mapping")&&<>
         <div style={styles.row}>
           <label style={styles.field}>浏览目录<input style={styles.input} value={browseDir} onChange={e=>setBrowseDir(e.target.value)}/></label>
           <button style={styles.button} disabled={busy} onClick={()=>void runBusy("Refreshing map directory",async()=>refreshDirectory())}>刷新目录</button>
@@ -625,8 +626,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           </div>
           <div style={{...styles.field,minWidth:160}}><strong>PCD 文件</strong>
             {pcdFiles.map(file=><button key={file} style={styles.button} disabled={busy} onClick={()=>selectPcd(file)}>{file}</button>)}
-            <details><summary>高级：Tomogram</summary>
-            {tomogramFiles.map(file=><button key={file} style={styles.button} onClick={()=>setTomogramPath((browseDir==="."?"":browseDir+"/")+file)}>{file}</button>)}</details>
+            {mode==="network_nav"&&<details><summary>高级：Tomogram</summary>
+            {tomogramFiles.map(file=><button key={file} style={styles.button} onClick={()=>setTomogramPath((browseDir==="."?"":browseDir+"/")+file)}>{file}</button>)}</details>}
           </div>
         </div>
         <div style={styles.muted}>运行地图：{String(status.active_pcd||"未启动 PCD 导航")} · 静态预览：{String(status.preview_pcd||"尚未加载")} {status.preview_directory && status.preview_directory!==mapDirectory?"（与当前所选目录不同，请重新预览）":""}</div>
@@ -642,7 +643,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         {mode==="lidar_mapping"&&<>
           <div style={styles.row}>
             <label style={styles.field}>建图输出目录<input style={styles.input} value={mapOutputDir} onChange={e=>setMapOutputDir(e.target.value)}/></label>
-            <label style={styles.field}>旧 PCD（可选）<input style={styles.input} value={oldPcdPath} onChange={e=>setOldPcdPath(e.target.value)}/></label>
+            <label style={styles.field}>旧 PCD（可选）<input style={styles.input} value={oldPcdPath} onChange={e=>{const path=e.target.value;setOldPcdPath(path);setPcdPath(path);if(path.includes("/"))setMapDirectory(path.slice(0,path.lastIndexOf("/")));}}/></label>
           </div>
           <div style={styles.row}>
             <label><input type="checkbox" checked={enableAreaSearch} onChange={e=>setEnableAreaSearch(e.target.checked)}/> 区域搜索可用</label>
@@ -653,9 +654,9 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           <button style={{...styles.button,...styles.primary}} disabled={busy||running||!control||taskBusy||Boolean((status.external_nodes as string[]|undefined)?.length)} onClick={()=>void startMode()}>启动模式</button>
           <button style={{...styles.button,...styles.danger}} disabled={busy||!running||!control} onClick={()=>void stopMode()}>停止模式{activeMode==="lidar_mapping"?"并保存":""}</button>
           <button style={styles.button} disabled={busy||!control||!taskBusy} onClick={()=>void cancelTask()}>取消任务</button>
-          {running&&activeMode==="lidar_mapping"&&<details><summary>高级：不保存退出</summary>
-            <label><input type="checkbox" checked={discard} onChange={e=>setDiscard(e.target.checked)}/> 确认丢弃本次建图</label>
-            <button style={{...styles.button,...styles.danger}} disabled={busy||!control||!discard} onClick={()=>void stopMode(true)}>不保存退出（非急停）</button>
+          {running&&<details><summary>{activeMode==="lidar_mapping"?"高级：不保存退出":"高级：结束导航进程"}</summary>
+            <label><input type="checkbox" checked={discard} onChange={e=>setDiscard(e.target.checked)}/> {activeMode==="lidar_mapping"?"确认丢弃本次建图":"确认结束管理器启动的导航"}</label>
+            <button style={{...styles.button,...styles.danger}} disabled={busy||!control||!discard} onClick={()=>void stopMode(true)}>{activeMode==="lidar_mapping"?"不保存退出（非急停）":"结束导航进程（非急停）"}</button>
           </details>}
           {mode==="lidar_mapping"&&<button style={styles.button} disabled={busy||!running||!control||taskBusy||activeMode!=="lidar_mapping"} onClick={()=>void saveMapping()}>保存优化 PCD</button>}
         </div>
@@ -665,7 +666,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           <input style={styles.input} value={gps[key]} onChange={e=>setGps(old=>({...old,[key]:e.target.value}))}/></label>)}
         <button style={{...styles.button,...styles.primary}} disabled={busy||!running||!movement||!confirmed} onClick={()=>void sendGpsGoal()}>发送 GPS 目标</button>
       </div></div>}
-      {mode==="lidar_mapping"&&<div style={styles.panel}><strong>ENU 区域搜索</strong><div style={styles.row}>
+      {mode==="lidar_mapping"&&(enableAreaSearch||running)&&<div style={styles.panel}><strong>ENU 区域搜索</strong><div style={styles.row}>
         {(["x","y","length","width","yaw"] as const).map(key=><label key={key} style={styles.field}>{key}
           <input style={styles.input} value={area[key]} onChange={e=>setArea(old=>({...old,[key]:e.target.value}))}/></label>)}
         <button style={{...styles.button,...styles.primary}} disabled={busy||!running||!movement||!confirmed} onClick={()=>void startAreaSearch()}>开始区域搜索</button>
