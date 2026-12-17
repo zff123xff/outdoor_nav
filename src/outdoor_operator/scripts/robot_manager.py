@@ -116,7 +116,7 @@ class Manager(Node):
         self.task_id = ''
         self.task_message = ''
         self.progress = {}
-        self.handle = None
+        self._goal_handle = None
         self.cancel_requested = False
         self.stop_requested = False
         self.saving = False
@@ -223,7 +223,7 @@ class Manager(Node):
             raise ValueError('Operator control/motion is disabled by robot-side launch policy')
 
     def require_idle(self):
-        if (self.task_state in BUSY or self.handle is not None or self.param_future is not None
+        if (self.task_state in BUSY or self._goal_handle is not None or self.param_future is not None
                 or self.saving or self.stopping_at is not None or self.stop_requested):
             raise ValueError('A task, save or stop operation is still pending')
 
@@ -499,7 +499,7 @@ class Manager(Node):
                 if not handle.accepted:
                     self.finish('rejected', 'Action server rejected goal')
                     return
-                self.handle = handle
+                self._goal_handle = handle
                 self.task_state, self.task_message = 'active', 'Action accepted'
                 try:
                     handle.get_result_async().add_done_callback(self.completed)
@@ -509,7 +509,7 @@ class Manager(Node):
                     self.cancel()
             except Exception as exc:
                 # An unknown acceptance response must not authorize a second goal.
-                self.task_state = 'sending' if self.handle is None else 'active'
+                self.task_state = 'sending' if self._goal_handle is None else 'active'
                 self.task_message = 'Action acceptance/result uncertain; stop owned stack: ' + str(exc)
         future.add_done_callback(accepted)
 
@@ -537,7 +537,7 @@ class Manager(Node):
             self.finish('error', str(exc))
 
     def finish(self, state, message):
-        self.handle = None
+        self._goal_handle = None
         self.task_state, self.task_message = state, message
         self.cancel_requested = False
         if self.stop_requested and self.running() and self.stopping_at is None:
@@ -552,18 +552,18 @@ class Manager(Node):
 
     def cancel(self):
         self.cancel_requested = True
-        if self.handle is not None:
+        if self._goal_handle is not None:
             if self.task_state == 'canceling':
                 return
             self.task_state = 'canceling'
             def canceled(future):
                 try:
-                    if not future.result().goals_canceling and self.handle is not None:
+                    if not future.result().goals_canceling and self._goal_handle is not None:
                         self.task_message = 'Cancel rejected; wait for terminal result or stop owned stack'
                         self.task_state = 'active'
                 except Exception as exc:
                     self.task_message = 'Cancel response error: ' + str(exc)
-            self.handle.cancel_goal_async().add_done_callback(canceled)
+            self._goal_handle.cancel_goal_async().add_done_callback(canceled)
         elif self.task_state not in BUSY:
             self.cancel_requested = False
 
