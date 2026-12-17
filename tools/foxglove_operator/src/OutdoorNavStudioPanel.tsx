@@ -87,14 +87,16 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [message,setMessage]=useState("Connect to the robot Foxglove WebSocket bridge.");
   const [mode,setMode]=useState("network_nav");
   const [mapSource,setMapSource]=useState("pcd");
-  const [browseDir,setBrowseDir]=useState("map");
-  const [mapDirectory,setMapDirectory]=useState("map");
+  const [browseDir,setBrowseDir]=useState(".");
+  const [mapDirectory,setMapDirectory]=useState(".");
+  const browserInitialized=useRef(false);
+  const [yamlFiles,setYamlFiles]=useState<string[]>([]);
   const [directories,setDirectories]=useState<string[]>([]);
   const [pcdFiles,setPcdFiles]=useState<string[]>([]);
   const [tomogramFiles,setTomogramFiles]=useState<string[]>([]);
   const [pcdPath,setPcdPath]=useState("");
   const [tomogramPath,setTomogramPath]=useState("");
-  const [mapOutputDir,setMapOutputDir]=useState("map/new_mapping");
+  const [mapOutputDir,setMapOutputDir]=useState("new_mapping");
   const [oldPcdPath,setOldPcdPath]=useState("");
   const [enableAreaSearch,setEnableAreaSearch]=useState(false);
   const [pcdOnly,setPcdOnly]=useState(true);
@@ -233,7 +235,20 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     setDirectories(strings(response.directories).filter(item => !item.startsWith(".")));
     setPcdFiles(strings(response.pcd_files));
     setTomogramFiles(strings(response.tomogram_files));
+    setYamlFiles(strings(response.yaml_files));
   };
+  const browseRoot=typeof status.browse_root==="string"?status.browse_root:".";
+  const joinPath=(directory:string,file:string)=>directory==="."?file:directory+"/"+file;
+  useEffect(()=>{
+    if(!fresh||busy||browserInitialized.current)return;
+    browserInitialized.current=true;
+    if(browseRoot!=="."){
+      setMapDirectory(browseRoot);
+      setMapOutputDir(joinPath(browseRoot,"new_mapping"));
+    }
+    void runBusy("读取项目目录",async()=>refreshDirectory(browseRoot));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[fresh,busy,browseRoot]);
   const previewPcd=async(directory:string,file:string)=>{
     // The service schedules disk IO off the ROS executor and reports completion on polling.
     const deadline=Date.now()+90000;
@@ -247,15 +262,15 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   };
   const selectDirectory=(directory:string)=>{
     setMapDirectory(directory);setBrowseDir(directory);setPcdPath("");setTomogramPath("");
-    if(mode==="network_nav"&&mapSource!=="grid")void runBusy("加载静态地图",async()=>previewPcd(directory,""));
-    else setMessage("Selected map directory: "+directory);
+    setMessage("已选择地图目录："+directory);
   };
   const selectPcd=(file:string)=>{
     const path=(browseDir==="."?"":browseDir+"/")+file;
     if(browseDir!==mapDirectory){setMapDirectory(browseDir);setTomogramPath("");}
     setPcdPath(path);
-    if(mode==="lidar_mapping")setOldPcdPath(path);
-    if(mode==="lidar_mapping"||(mode==="network_nav"&&mapSource!=="grid"))void runBusy("加载静态地图",async()=>previewPcd(browseDir,path));
+    if(tab==="navigation"&&mode==="lidar_mapping")setOldPcdPath(path);
+    if(tab==="navigation"&&mode==="network_nav")setMapSource("pcd");
+    setMessage("已选择 PCD："+path);
   };
 
   const startMode=()=>runBusy("Starting robot mode",async()=>{
@@ -577,6 +592,36 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const taskBusy=["checking","sending","active","canceling"].includes(String(status.task_state));
   const dirs=useMemo(()=>directories.filter(name=>!name.startsWith(".")),[directories]);
 
+  const openDirectory=(directory:string)=>void runBusy("读取项目目录",async()=>refreshDirectory(directory));
+  const parentDirectory=browseDir===browseRoot?browseRoot:(browseDir.split("/").slice(0,-1).join("/")||".");
+  const fileBrowser=<details style={{marginBottom:8}}>
+    <summary>项目文件管理器 · {mapDirectory}</summary>
+    <div style={styles.muted}>机器人项目目录 / {browseDir==="."?"":browseDir}</div>
+    <div style={styles.row}>
+      <button style={styles.button} disabled={busy||!fresh} onClick={()=>openDirectory(browseRoot)}>项目根目录</button>
+      <button style={styles.button} disabled={busy||!fresh||browseDir===browseRoot} onClick={()=>openDirectory(parentDirectory)}>上一级</button>
+      <button style={styles.button} disabled={busy||!fresh} onClick={()=>openDirectory(browseDir)}>刷新</button>
+    </div>
+    <div style={{maxHeight:230,overflow:"auto",border:"1px solid var(--color-border, #8993a3)",borderRadius:4,padding:4}}>
+      {dirs.map(dir=><button key={"dir/"+dir} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
+        disabled={busy||!fresh} onClick={()=>openDirectory(joinPath(browseDir,dir))}>📁 {dir} /</button>)}
+      {pcdFiles.map(file=><button key={"pcd/"+file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
+        disabled={busy||!fresh} onClick={()=>selectPcd(file)}>{pcdPath===joinPath(browseDir,file)?"✓ ":""}{file}</button>)}
+      {yamlFiles.filter(file=>file==="map.yaml").map(file=><button key={file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
+        disabled={busy||!fresh} onClick={()=>{selectDirectory(browseDir);if(tab==="navigation"&&mode==="network_nav")setMapSource("grid");}}>{file} · 栅格地图</button>)}
+      {tab==="navigation"&&mode==="network_nav"&&tomogramFiles.map(file=><button key={"tomo/"+file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
+        disabled={busy||!fresh} onClick={()=>{if(browseDir!==mapDirectory){setMapDirectory(browseDir);setPcdPath("");}setMapSource("pcd");setTomogramPath(joinPath(browseDir,file));}}>{tomogramPath===joinPath(browseDir,file)?"✓ ":""}{file} · Tomogram</button>)}
+      {!dirs.length&&!pcdFiles.length&&!yamlFiles.includes("map.yaml")&&!(tab==="navigation"&&mode==="network_nav"&&tomogramFiles.length)&&<div style={styles.muted}>当前目录暂无可选地图文件或子目录</div>}
+    </div>
+    <div style={styles.row}>
+      <button style={styles.button} disabled={busy||!fresh} onClick={()=>selectDirectory(browseDir)}>选用当前目录</button>
+      {tab==="navigation"&&mode==="lidar_mapping"&&<button style={styles.button} disabled={busy||!fresh||running} onClick={()=>setMapOutputDir(joinPath(browseDir,"new_mapping"))}>在此新建地图</button>}
+      {tab==="navigation"&&<button style={styles.button} disabled={busy||!fresh} onClick={()=>void runBusy("加载静态地图",async()=>previewPcd(mapDirectory,pcdPath))}>预览 PCD</button>}
+    </div>
+    <div style={styles.muted}>所选：{pcdPath||mapDirectory}{tomogramPath&&" · "+tomogramPath}</div>
+    {tab==="navigation"&&<div style={styles.muted}>运行 PCD：{String(status.active_pcd||"无")} · 预览：{String(status.preview_pcd||"无")}</div>}
+  </details>;
+
   return <div className="outdoor-nav-studio-root" style={styles.root}>
     <style>{".outdoor-nav-studio-root button:disabled{opacity:0.42;cursor:not-allowed!important}.outdoor-nav-studio-root button:not(:disabled):hover{filter:brightness(0.95)}"}</style>
     <div style={{...styles.row,justifyContent:"space-between"}}>
@@ -609,30 +654,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             <option value="pcd">PCD</option><option value="grid">栅格地图</option><option value="auto">自动</option>
           </select></label>}
         </div>
-        {(mode==="network_nav"||mode==="lidar_mapping")&&<>
-        <div style={styles.row}>
-          <label style={styles.field}>浏览目录<input style={styles.input} value={browseDir} onChange={e=>setBrowseDir(e.target.value)}/></label>
-          <button style={styles.button} disabled={busy} onClick={()=>void runBusy("Refreshing map directory",async()=>refreshDirectory())}>刷新目录</button>
-          <button style={styles.button} disabled={busy} onClick={()=>selectDirectory(browseDir)}>选为地图目录</button>
-          <button style={styles.button} disabled={busy||!fresh} onClick={()=>void runBusy("加载静态地图",async()=>previewPcd(mapDirectory,pcdPath))}>预览 PCD</button>
-          <button style={styles.button} disabled={busy||browseDir==="map"} onClick={()=>void runBusy("Parent directory",async()=>refreshDirectory(browseDir.split("/").slice(0,-1).join("/")||"map"))}>上一级</button>
-        </div>
-        <div style={styles.row}>
-          <div style={{...styles.field,minWidth:150}}><strong>子目录</strong>
-            <div style={{maxHeight:105,overflow:"auto",border:"1px solid var(--color-border, #8993a3)",borderRadius:4,padding:4}}>
-              {dirs.map(dir=><button key={dir} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
-                onClick={()=>void runBusy("Open directory",async()=>refreshDirectory(browseDir+"/"+dir))}>📁 {dir}</button>)}
-            </div>
-          </div>
-          <div style={{...styles.field,minWidth:160}}><strong>PCD 文件</strong>
-            {pcdFiles.map(file=><button key={file} style={styles.button} disabled={busy} onClick={()=>selectPcd(file)}>{file}</button>)}
-            {mode==="network_nav"&&<details><summary>高级：Tomogram</summary>
-            {tomogramFiles.map(file=><button key={file} style={styles.button} onClick={()=>setTomogramPath((browseDir==="."?"":browseDir+"/")+file)}>{file}</button>)}</details>}
-          </div>
-        </div>
-        <div style={styles.muted}>运行地图：{String(status.active_pcd||"未启动 PCD 导航")} · 静态预览：{String(status.preview_pcd||"尚未加载")} {status.preview_directory && status.preview_directory!==mapDirectory?"（与当前所选目录不同，请重新预览）":""}</div>
-        <div>所选地图：{mapDirectory} {pcdPath&&" · "+pcdPath}</div>
-        </>}
+        {(mode==="network_nav"||mode==="lidar_mapping")&&fileBrowser}
         <details><summary>高级：手动地图路径 / 地图编辑目录</summary>
           <div style={styles.row}>
             <label style={styles.field}>地图目录<input style={styles.input} value={mapDirectory} disabled={busy} onChange={e=>setMapDirectory(e.target.value)}/></label>
@@ -697,7 +719,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
 
     {tab==="map"&&<div style={styles.panel}>
       <strong>二维栅格地图编辑</strong>
-      <label style={styles.field}>地图目录<input style={styles.input} value={mapDirectory} disabled={busy} onChange={e=>setMapDirectory(e.target.value)}/></label>
+      {fileBrowser}
       <div style={styles.row}>
         <button style={styles.button} disabled={busy} onClick={()=>void loadEditableMap()}>加载当前地图</button>
         <button style={styles.button} disabled={!history.length} onClick={undo}>撤销</button>
@@ -736,7 +758,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
 
     {tab==="road"&&<div style={styles.panel}>
       <strong>路网拓扑编辑</strong>
-      <label style={styles.field}>地图目录<input style={styles.input} value={mapDirectory} disabled={busy} onChange={e=>setMapDirectory(e.target.value)}/></label>
+      {fileBrowser}
       <div style={styles.row}>
         <button style={styles.button} disabled={busy} onClick={()=>void loadRoadNetwork()}>加载路网</button>
         <button style={{...styles.button,...styles.primary}} disabled={busy||!writable||graphDirectory!==mapDirectory||!graphRevision} onClick={()=>void saveRoadNetwork()}>保存路网</button>
