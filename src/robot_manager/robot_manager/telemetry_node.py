@@ -21,18 +21,21 @@ class TelemetryBridge(Node):
         self.declare_parameter('costmap_rate_hz', 2.0)
         self.declare_parameter('path_rate_hz', 5.0)
         self.declare_parameter('odom_rate_hz', 10.0)
+        self.declare_parameter('static_map_period_sec', 15.0)
         self.max_cloud_points = max(100, int(self.get_parameter('max_cloud_points').value))
         self.max_static_map_points = max(1000, int(self.get_parameter('max_static_map_points').value))
         self.cloud_period = 1.0 / max(0.2, float(self.get_parameter('cloud_rate_hz').value))
         self.costmap_period = 1.0 / max(0.2, float(self.get_parameter('costmap_rate_hz').value))
         self.path_period = 1.0 / max(0.2, float(self.get_parameter('path_rate_hz').value))
         self.odom_period = 1.0 / max(1.0, float(self.get_parameter('odom_rate_hz').value))
+        self.static_map_period = max(5.0, float(self.get_parameter('static_map_period_sec').value))
         output_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
                                 durability=DurabilityPolicy.VOLATILE)
         static_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                                 durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.cloud_pub = self.create_publisher(PointCloud2, 'telemetry/lidar', output_qos)
         self.static_cloud_pub = self.create_publisher(PointCloud2, 'telemetry/pcd_map', static_qos)
+        self.static_map_pub = self.create_publisher(OccupancyGrid, 'telemetry/map', static_qos)
         self.odom_pub = self.create_publisher(Odometry, 'telemetry/odom', output_qos)
         self.local_costmap_pub = self.create_publisher(OccupancyGrid, 'telemetry/local_costmap', 1)
         self.global_costmap_pub = self.create_publisher(OccupancyGrid, 'telemetry/global_costmap', 1)
@@ -43,6 +46,7 @@ class TelemetryBridge(Node):
         self.latest_cloud = None
         self.latest_static_cloud = None
         self.latest_static_signature = None
+        self.latest_map = None
         self.latest_odom = None
         self.latest_local_costmap = None
         self.latest_global_costmap = None
@@ -54,6 +58,8 @@ class TelemetryBridge(Node):
         self.last_costmap = 0.0
         self.last_path = 0.0
         self.last_odom = 0.0
+        self.last_static_cloud_publish = 0.0
+        self.last_static_map_publish = 0.0
         self.published_static_signature = None
         cloud_input = str(self.get_parameter('cloud_input').value)
         self.create_subscription(PointCloud2, cloud_input, self._cloud_callback, qos_profile_sensor_data)
@@ -63,6 +69,7 @@ class TelemetryBridge(Node):
         self.create_subscription(PointCloud2, 'pcd_map', self._static_cloud_callback, qos_profile_sensor_data)
         self.create_subscription(Odometry, 'odom', self._odom_callback, qos_profile_sensor_data)
         map_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(OccupancyGrid, 'map', lambda msg: setattr(self, 'latest_map', msg), map_qos)
         self.create_subscription(OccupancyGrid, 'local_costmap/costmap',
                                  lambda msg: setattr(self, 'latest_local_costmap', msg), map_qos)
         self.create_subscription(OccupancyGrid, 'global_costmap/costmap',
@@ -126,11 +133,17 @@ class TelemetryBridge(Node):
             if reduced is not None:
                 self.cloud_pub.publish(reduced)
             self.last_cloud = now
-        if self.latest_static_cloud is not None and self.latest_static_signature != self.published_static_signature:
+        if self.latest_static_cloud is not None and (
+                self.latest_static_signature != self.published_static_signature or
+                now - self.last_static_cloud_publish >= self.static_map_period):
             reduced = self._decimate_cloud(self.latest_static_cloud, self.max_static_map_points)
             if reduced is not None:
                 self.static_cloud_pub.publish(reduced)
                 self.published_static_signature = self.latest_static_signature
+                self.last_static_cloud_publish = now
+        if self.latest_map is not None and now - self.last_static_map_publish >= self.static_map_period:
+            self.static_map_pub.publish(self.latest_map)
+            self.last_static_map_publish = now
         if now - self.last_costmap >= self.costmap_period:
             if self.latest_local_costmap is not None:
                 self.local_costmap_pub.publish(self.latest_local_costmap)

@@ -26,7 +26,7 @@ def generate_launch_description():
         ns_pattern('/odom'), ns_pattern('/Odometry'), ns_pattern('/cmd_vel'),
         ns_pattern('/cmd_vel_nav'), ns_pattern('/cmd_vel_nav_raw'), ns_pattern('/cmd_vel_remote'),
         '^/diagnostics
-        ns_pattern('/telemetry/pcd_map'), ns_pattern('/telemetry/lidar'), ns_pattern('/telemetry/odom'),
+        ns_pattern('/telemetry/pcd_map'), ns_pattern('/telemetry/map'), ns_pattern('/telemetry/lidar'), ns_pattern('/telemetry/odom'),
         ns_pattern('/telemetry/local_costmap'), ns_pattern('/telemetry/global_costmap'),
         ns_pattern('/telemetry/teb_local_plan'), ns_pattern('/telemetry/teb_global_plan'),
         ns_pattern('/telemetry/teb_candidate_plan'), ns_pattern('/telemetry/teb_markers'),
@@ -62,7 +62,7 @@ def generate_launch_description():
             parameters=[{'cloud_input':'cloud_registered_body', 'cloud_input_fallback':'/cloud_registered_body',
                          'max_cloud_points':15000, 'max_static_map_points':60000,
                          'cloud_rate_hz':2.0, 'costmap_rate_hz':2.0,
-                         'path_rate_hz':5.0, 'odom_rate_hz':10.0}],
+                         'path_rate_hz':5.0, 'odom_rate_hz':10.0, 'static_map_period_sec':15.0}],
         ),
         Node(
             package='foxglove_bridge', executable='foxglove_bridge', name='foxglove_bridge',

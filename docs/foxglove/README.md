@@ -86,7 +86,8 @@ operator subnet or use the SSH tunnel.
 
 Add a **3D** panel and configure its fixed frame as `robot_1/map`:
 
-- `/robot_1/telemetry/pcd_map`: decimated static PCD map
+- `/robot_1/telemetry/pcd_map`: decimated static PCD map, republished every 15 seconds
+- `/robot_1/telemetry/map`: static occupancy map, republished every 15 seconds
 - `/robot_1/telemetry/lidar`: latest live cloud, 2 Hz, max 15k points
 - `/tf` and `/tf_static`
 - `/robot_1/telemetry/teb_local_plan`
