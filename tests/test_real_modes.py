@@ -10,14 +10,17 @@ from robot_launch.bringup.real_modes import MODES, describe, require_ready, reso
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_gps_preserves_defaults_and_external_mavros_input():
+def test_gps_defaults_to_external_mavros_without_origin_write():
     defaults = resolve_options('gps_navigation', {})
-    assert defaults['use_mavros'] == defaults['use_auto_origin'] == 'true'
+    assert defaults['use_mavros'] == defaults['use_auto_origin'] == 'false'
     assert defaults['robot_namespace'] == 'robot_1'
     require_ready('gps_navigation')
-    text = describe('gps_navigation', {'use_mavros': 'false', 'use_auto_origin': 'false'})
+    text = describe('gps_navigation', {})
     assert '[disabled] [existing] mavros + mavros_global_rate' in text
     assert '[selected] [existing] mavros_odom_relay' in text
+    assert '[disabled] [existing] auto_set_gp_origin' in text
+    explicit = resolve_options('gps_navigation', {'use_mavros': 'true', 'use_auto_origin': 'true'})
+    assert explicit['use_mavros'] == explicit['use_auto_origin'] == 'true'
 
 
 @pytest.mark.parametrize('mode', ['lidar_mapping', 'network_nav'])

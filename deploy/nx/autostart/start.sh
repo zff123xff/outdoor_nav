@@ -13,7 +13,7 @@ for iface in "$GO2W_NET_IFACE" "${GO2W_LAN_IFACE:-}"; do
     fi
 done
 # A manually launched hardware stack must not be duplicated by this service.
-if pgrep -f '(^|/)(ros2 launch robot_launch hardware\.launch\.py|go2w_driver_node|livox_ros_driver2_node)( |$)' >/dev/null; then
+if pgrep -f '(^|/)(ros2 launch robot_launch hardware\.launch\.py|go2w_driver_node|livox_ros_driver2_node|mavros_node|mavros_global_rate)( |$)' >/dev/null; then
     echo 'Hardware processes already running outside this service; refusing duplicate startup.' >&2
     exit 1
 fi

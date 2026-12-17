@@ -44,8 +44,8 @@ def generate_launch_description():
     )
     declare_use_auto_origin = DeclareLaunchArgument(
         "use_auto_origin",
-        default_value="true",
-        description="Whether to run the auto_set_gp_origin script on startup.",
+        default_value="false",
+        description="Explicit opt-in to writing the PX4 origin; disabled for normal GPS startup.",
     )
     declare_fcu_url = DeclareLaunchArgument(
         "fcu_url",
@@ -71,7 +71,7 @@ def generate_launch_description():
     )
     declare_use_mavros = DeclareLaunchArgument(
         "use_mavros",
-        default_value="true",
+        default_value="false",
         description="Launch mavros (connects to the real FCU). Set false for "
                     "HIL simulation — the simulator publishes "
                     "/{ns}/mavros/odom itself.",
@@ -193,7 +193,7 @@ def generate_launch_description():
             condition=IfCondition(use_auto_origin),
         )]
 
-    auto_set_origin_node = OpaqueFunction(function=auto_origin)
+    auto_set_origin_node = OpaqueFunction(function=auto_origin, condition=IfCondition(use_auto_origin))
 
     return LaunchDescription(
         [

@@ -15,13 +15,16 @@ for argument in "$@"; do
         -h|--help)
             cat <<'HELP'
 Usage: bash launch_real.sh [robot_namespace:=robot_1]
+       bash launch_real.sh [use_mavros:=true|false] [fcu_url:=/dev/ttyACM0:230400]
        bash launch_real.sh --full-stack nav_mode:=gps_navigation|lidar_mapping|network_nav
-                          [fcu_url:=/dev/ttyACM0:230400]
        bash launch_real.sh --describe-mode [nav_mode:=...]
 
-Default startup runs only Go2-W and MID360 hardware drivers. Start navigation
-from map_editor after selecting a mode and submitting a task.
---full-stack restores direct mode startup for command-line operation.
+Default startup runs Go2-W, MID360 and MAVROS hardware drivers. Start navigation
+from map_editor after selecting a mode and submitting a task. MAVROS remains
+running across navigation mode changes. Override its FCU URL with fcu_url:=...
+or MAVROS_FCU_URL; use_mavros:=false disables it.
+--full-stack restores direct mode startup for command-line operation; GPS mode
+uses an existing MAVROS by default (legacy embedded MAVROS is opt-in).
 
 gps_navigation   Outdoor GPS/MAVROS navigation and existing primitives.
 lidar_mapping    Indoor or outdoor LiDAR-IMU mapping and localization. Starts
@@ -50,7 +53,7 @@ HELP
         --full-stack) full_stack=true ;;
         nav_mode:=*) mode="${argument#nav_mode:=}"; launch_args+=("$argument") ;;
         robot_namespace:=*) namespace="${argument#robot_namespace:=}"; launch_args+=("$argument") ;;
-        use_go2w_driver:=*|use_mid360:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
+        use_go2w_driver:=*|use_mid360:=*|use_mavros:=*|fcu_url:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
         describe_mode:=true) describe=true; launch_args+=("$argument") ;;
         *) launch_args+=("$argument") ;;
     esac
@@ -82,4 +85,13 @@ if [[ "$full_stack" == true ]]; then
     exec ros2 launch robot_launch real.launch.py "${launch_args[@]}"
 fi
 echo "[real hardware] outdoor_nav=$workspace namespace=${namespace} domain=${ROS_DOMAIN_ID:-0}"
+if [[ -n "${MAVROS_FCU_URL:-}" ]]; then
+    fcu_arg_present=false
+    for argument in "${hardware_args[@]}"; do
+        if [[ "$argument" == fcu_url:=* ]]; then fcu_arg_present=true; fi
+    done
+    if [[ "$fcu_arg_present" == false ]]; then
+        hardware_args+=("fcu_url:=$MAVROS_FCU_URL")
+    fi
+fi
 exec ros2 launch robot_launch hardware.launch.py "robot_namespace:=$namespace" "${hardware_args[@]}"

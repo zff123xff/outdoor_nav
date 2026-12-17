@@ -123,8 +123,8 @@ def resolve_options(name, options):
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*', ns):
         raise ValueError('robot_namespace must be a nonempty valid ROS namespace')
     resolved['robot_namespace'] = ns
-    for key, default in {**SWITCH_DEFAULTS, 'use_mavros': name == 'gps_navigation',
-                         'use_auto_origin': name == 'gps_navigation'}.items():
+    for key, default in {**SWITCH_DEFAULTS, 'use_mavros': False,
+                         'use_auto_origin': False}.items():
         value = str(options.get(key, 'auto')).lower()
         if value == 'auto':
             value = str(default).lower()
