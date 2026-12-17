@@ -4,3 +4,6 @@ string pcd_path
 bool success
 string message
 uint32 points
+bool ready
+string preview_directory
+string pcd_path

@@ -17,20 +17,21 @@ type RoadEdge = { id: string; from: string; to: string; width_m: number; speed_l
 type RoadGraph = { version: 1; frame_id: string; nodes: RoadNode[]; edges: RoadEdge[] };
 type Snapshot = { grid: Grid; mask: number[]; graph: RoadGraph };
 type LogRow = { level: string; message: string };
+type DraftPick = { kind: "initialpose" | "goal"; directory: string; pcd: string; x: number; y: number; yaw_deg: number };
 
 const styles: Record<string, CSSProperties> = {
-  root: { height: "100%", overflow: "auto", padding: 12, color: "var(--color-text-primary)", fontFamily: "sans-serif", fontSize: 13 },
+  root: { height: "100%", overflow: "auto", padding: 12, color: "var(--color-text-primary, inherit)", fontFamily: "sans-serif", fontSize: 13 },
   row: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 },
   field: { display: "flex", flexDirection: "column", gap: 3, minWidth: 110, flex: 1 },
-  input: { width: "100%", boxSizing: "border-box", minHeight: 30, padding: "4px 7px", border: "1px solid var(--color-border)", borderRadius: 4, background: "var(--color-panel)", color: "var(--color-text-primary)" },
-  button: { minHeight: 30, padding: "5px 10px", border: "1px solid var(--color-border)", borderRadius: 4, background: "var(--color-button-background)", color: "var(--color-text-primary)", cursor: "pointer" },
-  primary: { background: "var(--color-accent)", color: "white", border: "1px solid var(--color-accent)" },
+  input: { width: "100%", boxSizing: "border-box", minHeight: 30, padding: "4px 7px", border: "1px solid var(--color-border, #8993a3)", borderRadius: 4, background: "var(--color-panel, transparent)", color: "var(--color-text-primary, inherit)" },
+  button: { minHeight: 30, padding: "5px 10px", border: "1px solid var(--color-border, #8993a3)", borderRadius: 4, background: "var(--color-button-background, rgba(127,127,127,0.12))", color: "var(--color-text-primary, inherit)", cursor: "pointer" },
+  primary: { background: "#2563eb", color: "white", border: "1px solid #2563eb" },
   danger: { background: "#7f1d1d", color: "white", border: "1px solid #7f1d1d" },
-  panel: { border: "1px solid var(--color-border)", borderRadius: 6, padding: 10, marginBottom: 10 },
-  muted: { color: "var(--color-text-secondary)", fontSize: 11 },
-  tab: { padding: "7px 12px", border: "1px solid var(--color-border)", borderRadius: 4, background: "transparent", color: "var(--color-text-primary)", cursor: "pointer" },
-  activeTab: { padding: "7px 12px", border: "1px solid var(--color-accent)", borderRadius: 4, background: "var(--color-accent)", color: "white", cursor: "pointer" },
-  canvas: { display: "block", width: "100%", height: 480, background: "#151a22", border: "1px solid var(--color-border)", borderRadius: 4, touchAction: "none", cursor: "crosshair" },
+  panel: { border: "1px solid var(--color-border, #8993a3)", borderRadius: 6, padding: 10, marginBottom: 10 },
+  muted: { color: "var(--color-text-secondary, inherit)", fontSize: 11 },
+  tab: { padding: "7px 12px", border: "1px solid var(--color-border, #8993a3)", borderRadius: 4, background: "transparent", color: "var(--color-text-primary, inherit)", cursor: "pointer" },
+  activeTab: { padding: "7px 12px", border: "1px solid #2563eb", borderRadius: 4, background: "#2563eb", color: "white", cursor: "pointer" },
+  canvas: { display: "block", width: "100%", height: 480, background: "#151a22", border: "1px solid var(--color-border, #8993a3)", borderRadius: 4, touchAction: "none", cursor: "crosshair" },
 };
 
 function yawOf(q: Grid["info"]["origin"]["orientation"]): number {
@@ -69,7 +70,9 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const mapFrame=ns+"/map";
   const [tab,setTab]=useState("navigation");
   const [status,setStatus]=useState<Record<string,unknown>>({});
+  const [draftPick,setDraftPick]=useState<DraftPick|undefined>();
   const [statusAt,setStatusAt]=useState(0);
+  const latestStatus=useRef<{value:Record<string,unknown>; at:number}>({value:{},at:0});
   const [clock,setClock]=useState(Date.now());
   const [confirmed,setConfirmed]=useState(false);
   const [discard,setDiscard]=useState(false);
@@ -133,13 +136,17 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     && !(Array.isArray(status.external_nodes)&&status.external_nodes.length);
   const callService=async(name:string,request:unknown):Promise<any>=>{
     if(!context.callService) throw new Error("This connection does not support ROS 2 services.");
-    const live=Date.now()-statusAt<2000&&statusAt>0;
+    const current=latestStatus.current;
+    const live=Date.now()-current.at<2000&&current.at>0;
+    const canControl=live&&Boolean(current.value.control_enabled);
     if(["start_mode","stop_mode","cancel_task","save_map","set_initial_pose","send_goal","send_gps_goal","start_area_search"].includes(name)
-       && (!live||!control)) throw new Error("Robot control disabled or status stale.");
+       && !canControl) throw new Error("Robot control disabled or status stale.");
     if(["save_editable_map","save_road_network"].includes(name)&&(!live||!writable))
       throw new Error("Map writes disabled or navigation is running.");
     if(["set_initial_pose","send_goal","send_gps_goal","start_area_search"].includes(name)){
       if(!confirmed) throw new Error("Confirm coordinates and physical safety first.");
+      if((name==="set_initial_pose"||name==="send_goal") && current.value.active_pcd && pcdPath && pcdPath!==current.value.active_pcd)
+        throw new Error("所选 PCD 与当前运行地图不一致。");
       if(name==="set_initial_pose"&&!status.initial_pose_ready)throw new Error("Localization backend not ready.");
       if(name!=="set_initial_pose"&&!movement)throw new Error("Motion disabled, localization stale, or task pending.");
       request={...(request as Record<string,unknown>),confirmed:true};
@@ -156,7 +163,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   };
 
   useLayoutEffect(()=>{
-    context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"}]);
+    context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"},{topic:"/"+ns+"/operator/selection"}]);
     context.watch("currentFrame");
     context.watch("topics");
     context.onRender=(renderState,done)=>{
@@ -166,9 +173,10 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           if(typeof msg.data!=="string")continue;
           if(event.topic==="/"+ns+"/manager/status"){
             const parsed=JSON.parse(msg.data) as Record<string,unknown>;
-            setStatus(parsed);setStatusAt(Date.now());
+            latestStatus.current={value:parsed,at:Date.now()};setStatus(parsed);setStatusAt(Date.now());
             if(parsed.mode_running&&typeof parsed.active_mode==="string")setMode(parsed.active_mode);
-          }else if(event.topic==="/"+ns+"/backend_status")setBackendStatus(msg.data);
+          }else if(event.topic==="/"+ns+"/operator/selection")setDraftPick(JSON.parse(msg.data) as DraftPick);
+          else if(event.topic==="/"+ns+"/backend_status")setBackendStatus(msg.data);
           else if(event.topic==="/"+ns+"/manager/log"){
             const row=JSON.parse(msg.data) as LogRow;
             setLogs(old=>[...old,row].slice(-150));
@@ -186,11 +194,29 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     setGrid(undefined);setMask([]);setLoadedDirectory("");setMapRevision("");setInitialPose(undefined);setGoalPose(undefined);
     setGraph({version:1,frame_id:mapFrame,nodes:[],edges:[]});setGraphDirectory("");setGraphRevision("");setHistory([]);setFuture([]);
   },[mapDirectory,mapFrame]);
+  useEffect(()=>{setInitialPose(undefined);setGoalPose(undefined);setConfirmed(false);},[pcdPath,mapSource]);
+  useEffect(()=>{
+    if(!draftPick)return;
+    setDraftPick(undefined);
+    if(!fresh||draftPick.directory!==mapDirectory|| (pcdPath && draftPick.pcd!==pcdPath) || (status.active_pcd && draftPick.pcd!==status.active_pcd) || ![draftPick.x,draftPick.y,draftPick.yaw_deg].every(Number.isFinite)){
+      setMessage("3D 选点已忽略：连接过期或预览地图与选择不一致。");return;
+    }
+    if(draftPick.kind!=="initialpose"&&draftPick.kind!=="goal")return;
+    const fields=draftPick.kind==="initialpose"?initialFields:goalFields;
+    const height=Number(fields.z);
+    if(!Number.isFinite(height)||fields.z.trim()===""){setMessage("请先输入有效的 Z 高度。");return;}
+    const next={x:draftPick.x,y:draftPick.y,z:height,yaw:draftPick.yaw_deg*Math.PI/180};
+    const f={x:next.x.toFixed(3),y:next.y.toFixed(3),z:fields.z,yaw:draftPick.yaw_deg.toFixed(2)};
+    if(draftPick.kind==="initialpose"){setInitialFields(f);setInitialPose(next);}else{setGoalFields(f);setGoalPose(next);}
+    setConfirmed(false);setTab("navigation");
+    setMessage("已接收 3D "+(draftPick.kind==="initialpose"?"初始位姿":"导航目标")+"草稿。核对 XYZ 和朝向，勾选确认后手动发送。");
+  },[draftPick,fresh,mapDirectory,pcdPath,status.active_pcd,initialFields,goalFields]);
   useEffect(()=>{
     void runBusy("Reading robot manager status",async()=>{
       const response=await callService("get_status",{});
       if(!response.success)throw new Error(response.message);
-      setStatus(JSON.parse(response.status_json) as Record<string,unknown>);setStatusAt(Date.now());
+      const parsed=JSON.parse(response.status_json) as Record<string,unknown>;
+      latestStatus.current={value:parsed,at:Date.now()};setStatus(parsed);setStatusAt(Date.now());
       setBackendStatus(response.localization_status||"unknown");
       if(response.mode_running&&response.active_mode)setMode(response.active_mode);
       setMessage("Robot manager connected.");
@@ -208,17 +234,39 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     setPcdFiles(strings(response.pcd_files));
     setTomogramFiles(strings(response.tomogram_files));
   };
+  const previewPcd=async(directory:string,file:string)=>{
+    // The service schedules disk IO off the ROS executor and reports completion on polling.
+    const deadline=Date.now()+90000;
+    while(Date.now()<deadline){
+      const result=await callService("preview_map",{relative_directory:directory,pcd_path:file});
+      if(!result.success)throw new Error(result.message);
+      if(result.ready){setMessage("静态 PCD 已加载： "+result.pcd_path+" · "+result.points+" 点");return;}
+      await new Promise<void>(resolve=>setTimeout(resolve,300));
+    }
+    throw new Error("PCD 预览等待超时，可重试。");
+  };
   const selectDirectory=(directory:string)=>{
     setMapDirectory(directory);setBrowseDir(directory);setPcdPath("");setTomogramPath("");
-    setMessage("Selected map directory: "+directory);
+    if(mode==="network_nav"&&mapSource!=="grid")void runBusy("加载静态地图",async()=>previewPcd(directory,""));
+    else setMessage("Selected map directory: "+directory);
+  };
+  const selectPcd=(file:string)=>{
+    const path=(browseDir==="."?"":browseDir+"/")+file;
+    if(browseDir!==mapDirectory){setMapDirectory(browseDir);setTomogramPath("");}
+    setPcdPath(path);
+    if(mode==="network_nav"&&mapSource!=="grid")void runBusy("加载静态地图",async()=>previewPcd(browseDir,path));
   };
 
   const startMode=()=>runBusy("Starting robot mode",async()=>{
+    let previewWarning="";
+    if(mode==="network_nav"&&mapSource!=="grid"){
+      try{await previewPcd(mapDirectory,pcdPath);}catch(error){previewWarning="；PCD 预览失败："+String(error);}
+    }
     const response=await callService("start_mode",{mode,map_directory:mapDirectory,map_source:mapSource,
       pcd_path:pcdPath,tomogram_path:tomogramPath,map_output_dir:mapOutputDir,old_map_path:oldPcdPath,
       enable_area_search:enableAreaSearch,pcd_only:pcdOnly});
     if(!response.success)throw new Error(response.message);
-    setMessage("Started "+response.active_mode+"; launch PID "+response.launch_pid+". Wait for localization and action readiness.");
+    setMessage("Started "+response.active_mode+"; launch PID "+response.launch_pid+". Wait for localization and action readiness."+previewWarning);
   });
   const stopMode=(force=false)=>runBusy("Stopping robot mode",async()=>{
     if(force&&!discard)throw new Error("Confirm stop without saving first.");
@@ -443,7 +491,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const sendInitialPose=()=>runBusy("Sending initial pose",async()=>{
     if(!initialPose)throw new Error("Select an initial pose on the map first.");
     const p=initialPose;
-    const response=await callService("set_initial_pose",{relative_directory:mapDirectory,pose:{
+    const response=await callService("set_initial_pose",{relative_directory:mapDirectory,pcd_path:pcdPath,pose:{
       header:{frame_id:mapFrame},pose:{pose:{position:{x:p.x,y:p.y,z:p.z??0},
       orientation:{x:0,y:0,z:Math.sin(p.yaw/2),w:Math.cos(p.yaw/2)}},
       covariance:[0.0625,0,0,0,0,0,0,0.0625,0,0,0,0,0,0,0.0625,0,0,0,0,0,0,0.01,0,0,0,0,0,0,0.01,0,0,0,0,0,0,0.0676]}}
@@ -452,7 +500,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   });
   const sendGoal=()=>runBusy("Sending navigation goal",async()=>{
     if(!goalPose)throw new Error("Select a navigation goal on the map first.");
-    const p=goalPose,response=await callService("send_goal",{relative_directory:mapDirectory,goal:{
+    const p=goalPose,response=await callService("send_goal",{relative_directory:mapDirectory,pcd_path:pcdPath,goal:{
       header:{frame_id:mapFrame},pose:{position:{x:p.x,y:p.y,z:p.z??0},
       orientation:{x:0,y:0,z:Math.sin(p.yaw/2),w:Math.cos(p.yaw/2)}}
     }});
@@ -532,7 +580,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const taskBusy=["checking","sending","active","canceling"].includes(String(status.task_state));
   const dirs=useMemo(()=>directories.filter(name=>!name.startsWith(".")),[directories]);
 
-  return <div style={styles.root}>
+  return <div className="outdoor-nav-studio-root" style={styles.root}>
+    <style>{".outdoor-nav-studio-root button:disabled{opacity:0.42;cursor:not-allowed!important}.outdoor-nav-studio-root button:not(:disabled):hover{filter:brightness(0.95)}"}</style>
     <div style={{...styles.row,justifyContent:"space-between"}}>
       <div><strong style={{fontSize:16}}>Outdoor Navigation Studio</strong><div style={styles.muted}>Robot {ns} · {mapFrame}</div></div>
       <strong style={{color:running?"#16a34a":"#a16207"}}>● {running?activeMode:"manager idle"}</strong>
@@ -554,37 +603,38 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       <div style={styles.panel}>
         <strong>模式与地图</strong>
         <div style={styles.row}>
-          <label style={styles.field}>运行模式<select style={styles.input} value={mode} onChange={e=>setMode(e.target.value)}>
+          <label style={styles.field}>运行模式<select style={styles.input} value={mode} disabled={busy} onChange={e=>setMode(e.target.value)}>
             <option value="network_nav">PCD / 栅格地图导航</option><option value="gps_navigation">GPS 导航</option><option value="lidar_mapping">LiDAR 建图</option>
           </select></label>
-          <label style={styles.field}>地图来源<select style={styles.input} value={mapSource} onChange={e=>setMapSource(e.target.value)}>
+          <label style={styles.field}>地图来源<select style={styles.input} value={mapSource} disabled={busy} onChange={e=>setMapSource(e.target.value)}>
             <option value="pcd">PCD</option><option value="grid">栅格地图</option><option value="auto">自动</option>
           </select></label>
         </div>
         <div style={styles.row}>
           <label style={styles.field}>浏览目录<input style={styles.input} value={browseDir} onChange={e=>setBrowseDir(e.target.value)}/></label>
           <button style={styles.button} disabled={busy} onClick={()=>void runBusy("Refreshing map directory",async()=>refreshDirectory())}>刷新目录</button>
-          <button style={styles.button} onClick={()=>selectDirectory(browseDir)}>选为地图目录</button>
-          <button style={styles.button} disabled={busy||running} onClick={()=>void runBusy("Preview PCD",async()=>{const r=await callService("preview_map",{relative_directory:mapDirectory,pcd_path:pcdPath});if(!r.success)throw new Error(r.message);setMessage("Published "+r.points+" points to operator/preview_cloud");})}>预览 PCD</button>
+          <button style={styles.button} disabled={busy} onClick={()=>selectDirectory(browseDir)}>选为地图目录</button>
+          <button style={styles.button} disabled={busy||!fresh} onClick={()=>void runBusy("加载静态地图",async()=>previewPcd(mapDirectory,pcdPath))}>预览 PCD</button>
           <button style={styles.button} disabled={busy||browseDir==="map"} onClick={()=>void runBusy("Parent directory",async()=>refreshDirectory(browseDir.split("/").slice(0,-1).join("/")||"map"))}>上一级</button>
         </div>
         <div style={styles.row}>
           <div style={{...styles.field,minWidth:150}}><strong>子目录</strong>
-            <div style={{maxHeight:105,overflow:"auto",border:"1px solid var(--color-border)",borderRadius:4,padding:4}}>
+            <div style={{maxHeight:105,overflow:"auto",border:"1px solid var(--color-border, #8993a3)",borderRadius:4,padding:4}}>
               {dirs.map(dir=><button key={dir} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
                 onClick={()=>void runBusy("Open directory",async()=>refreshDirectory(browseDir+"/"+dir))}>📁 {dir}</button>)}
             </div>
           </div>
           <div style={{...styles.field,minWidth:160}}><strong>PCD 文件</strong>
-            {pcdFiles.map(file=><button key={file} style={styles.button} onClick={()=>setPcdPath((browseDir==="."?"":browseDir+"/")+file)}>{file}</button>)}
+            {pcdFiles.map(file=><button key={file} style={styles.button} disabled={busy} onClick={()=>selectPcd(file)}>{file}</button>)}
             <strong>Tomogram 文件</strong>
             {tomogramFiles.map(file=><button key={file} style={styles.button} onClick={()=>setTomogramPath((browseDir==="."?"":browseDir+"/")+file)}>{file}</button>)}
           </div>
         </div>
+        <div style={styles.muted}>运行地图：{String(status.active_pcd||"未启动 PCD 导航")} · 静态预览：{String(status.preview_pcd||"尚未加载")} {status.preview_directory && status.preview_directory!==mapDirectory?"（与当前所选目录不同，请重新预览）":""}</div>
         <div style={styles.row}>
-          <label style={styles.field}>地图目录<input style={styles.input} value={mapDirectory} onChange={e=>setMapDirectory(e.target.value)}/></label>
-          <label style={styles.field}>PCD 路径<input style={styles.input} value={pcdPath} onChange={e=>setPcdPath(e.target.value)}/></label>
-          <label style={styles.field}>层析地图路径<input style={styles.input} value={tomogramPath} onChange={e=>setTomogramPath(e.target.value)}/></label>
+          <label style={styles.field}>地图目录<input style={styles.input} value={mapDirectory} disabled={busy} onChange={e=>setMapDirectory(e.target.value)}/></label>
+          <label style={styles.field}>PCD 路径<input style={styles.input} value={pcdPath} disabled={busy} onChange={e=>setPcdPath(e.target.value)}/></label>
+          <label style={styles.field}>层析地图路径<input style={styles.input} value={tomogramPath} disabled={busy} onChange={e=>setTomogramPath(e.target.value)}/></label>
         </div>
         {mode==="lidar_mapping"&&<>
           <div style={styles.row}>
@@ -633,7 +683,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           <input style={styles.input} value={goalFields[key]} onChange={e=>setGoalFields(old=>({...old,[key]:e.target.value}))}/></label>)}
         <button style={styles.button} onClick={applyGoalFields}>应用目标坐标</button>
       </div>
-      <div style={styles.muted}>PCD-only 地图没有 map.yaml 时，可直接输入地图坐标；yaw 使用角度制。</div>
+      <div style={styles.muted}>PCD 选点：3D 的 Fixed / Display frame 选 robot_1/map，Publish 类型选择 2D pose estimate（初始位姿）或 2D pose（目标），在地图上拖出朝向。只回填草稿，不会自动发送。Z 高度请手动核对；无栅格地图也可使用 3D 选点。</div>
       <div style={styles.muted}>机器人端检查 TF、定位就绪、实际地图一致性和当前代价地图硬障碍；未知区域由规划器原有策略处理。</div></div>}
     </>}
 
@@ -700,12 +750,12 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         <button style={styles.button} onClick={addRoadEdge}>添加边</button>
       </div>
       <div style={{maxHeight:240,overflow:"auto"}}>
-        {graph.nodes.map(node=><div key={node.id} style={{...styles.row,borderBottom:"1px solid var(--color-border)",padding:4}}>
+        {graph.nodes.map(node=><div key={node.id} style={{...styles.row,borderBottom:"1px solid var(--color-border, #8993a3)",padding:4}}>
           <button style={selectedNode===node.id?styles.activeTab:styles.button} onClick={()=>{setSelectedNode(node.id);setNodeX(String(node.x));setNodeY(String(node.y));}}>{node.id}</button>
           <span>x={node.x.toFixed(3)} y={node.y.toFixed(3)}</span>
           <span style={styles.muted}>{graph.edges.filter(edge=>edge.from===node.id||edge.to===node.id).length} connected edges</span>
         </div>)}
-        {graph.edges.map(edge=><div key={edge.id} style={{...styles.row,borderBottom:"1px solid var(--color-border)",padding:4}}>
+        {graph.edges.map(edge=><div key={edge.id} style={{...styles.row,borderBottom:"1px solid var(--color-border, #8993a3)",padding:4}}>
           <span>{edge.id}: {edge.from} → {edge.to} · {edge.width_m} m · {edge.direction}</span>
           <button style={styles.button} onClick={()=>setGraph(old=>({...old,edges:old.edges.filter(item=>item.id!==edge.id)}))}>删除边</button>
         </div>)}
@@ -716,8 +766,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     {tab==="logs"&&<div style={styles.panel}>
       <div style={styles.row}><strong>机器人管理日志</strong><button style={styles.button} onClick={()=>setLogs([])}>清空</button></div>
       <div style={{maxHeight:520,overflow:"auto",fontFamily:"monospace",fontSize:11}}>
-        {logs.map((row,index)=><div key={index} style={{padding:"3px 0",borderBottom:"1px solid var(--color-border)",
-          color:row.level==="error"?"#ef4444":row.level==="warning"?"#d97706":"var(--color-text-primary)"}}>
+        {logs.map((row,index)=><div key={index} style={{padding:"3px 0",borderBottom:"1px solid var(--color-border, #8993a3)",
+          color:row.level==="error"?"#ef4444":row.level==="warning"?"#d97706":"var(--color-text-primary, inherit)"}}>
           {row.level.toUpperCase()} {row.message}
         </div>)}
         {!logs.length&&<div style={styles.muted}>尚未收到管理节点日志。</div>}

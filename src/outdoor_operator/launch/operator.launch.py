@@ -14,7 +14,7 @@ def compose(context):
         raise ValueError('Invalid robot namespace')
     prefix='^/'+re.escape(ns)+'/'
     names=['backend_status','navigation/localization_ready','navigation/localization_status',
-           'manager/status','manager/log','operator/live_cloud','operator/preview_cloud',
+           'manager/status','manager/log','operator/live_cloud','operator/preview_cloud','operator/selection',
            'telemetry/map','telemetry/mapping_grid','telemetry/odom','telemetry/cmd_vel',
            'telemetry/map_pose','telemetry/map_to_odom','telemetry/local_costmap',
            'telemetry/global_costmap','telemetry/global_path','telemetry/plan',
@@ -43,8 +43,9 @@ def compose(context):
                  'address':'127.0.0.1','port':8765,'tls':False,
                  'topic_whitelist':['^/tf$','^/tf_static$','^/rosout$']+[prefix+n+'$' for n in names],
                  'service_whitelist':[prefix+'manager/'+n+'$' for n in services],
-                 'client_topic_whitelist':['(?!)'],'param_whitelist':['(?!)'],
-                 'capabilities':['connectionGraph','services'],
+                 'client_topic_whitelist':[prefix+'operator/pick_initialpose$',prefix+'operator/pick_goal$'],
+                 'param_whitelist':['(?!)'],
+                 'capabilities':['connectionGraph','services','clientPublish'],
                  'max_qos_depth':1,'send_buffer_limit':24000000,
              }])
     ]
