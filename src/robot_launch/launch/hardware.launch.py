@@ -1,4 +1,4 @@
-"""Start one Go2-W driver and one namespaced MID360 driver."""
+"""Start Go2-W, MID360 and MAVROS independently of navigation modes."""
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
@@ -6,6 +6,8 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, TextSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+from robot_launch.bringup import mavros
+from robot_launch.bringup.source import ComponentSource
 
 
 def generate_launch_description():
@@ -14,6 +16,12 @@ def generate_launch_description():
         DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
         DeclareLaunchArgument('use_go2w_driver', default_value='true'),
         DeclareLaunchArgument('use_mid360', default_value='true'),
+        DeclareLaunchArgument('use_mavros', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
+        IncludeLaunchDescription(
+            ComponentSource(mavros.generate_launch_description),
+            launch_arguments={'robot_namespace': ns, 'fcu_url': LaunchConfiguration('fcu_url')}.items(),
+            condition=IfCondition(LaunchConfiguration('use_mavros'))),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([
                 FindPackageShare('go2w_driver'), 'launch', 'go2w_driver.launch.py'])),

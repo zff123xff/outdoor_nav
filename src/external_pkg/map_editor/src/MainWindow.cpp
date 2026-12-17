@@ -2158,8 +2158,9 @@ import time
 
 namespace = os.environ['MAP_EDITOR_ROBOT_NAMESPACE'].strip('/')
 namespace_arg = '__ns:=/' + namespace
-# Hardware belongs to outdoor-real.service. Never add go2w_driver_node or
-# livox_ros_driver2_node here, including for orphan-process cleanup.
+# Hardware belongs to outdoor-real.service. Never add go2w_driver_node,
+# livox_ros_driver2_node, mavros_node or mavros_global_rate here, including
+# for orphan-process cleanup.
 node_names = {
     'static_transform_publisher', 'input_bridge_node', 'controller_server',
     'planner_server', 'net_navigator_node', 'straight_planner_node',
@@ -2167,7 +2168,6 @@ node_names = {
     'slam_occupancy_grid_node', 'map_to_odom_tf_adapter', 'cloud_to_scan',
     'lifecycle_manager', 'twist_mux', 'remote_override_node',
     'localization_readiness', 'navigation_velocity_gate', 'co_search_executor',
-    'mavros_node', 'mavros_global_rate',
     'odom_relay', 'auto_set_gp_origin', 'pipeline_dispatcher',
     'point_goal_executor', 'patrol_node', 'multi_point_executor',
     'target_inspection_executor', 'search_inspection_executor',
@@ -2544,7 +2544,7 @@ void MainWindow::startMode()
     const QString ns = namespaceEdit_->text().trimmed();
     // Physical drivers belong to the independent hardware boot service.
     // Keeping them outside this launch also keeps stopMode's process-group
-    // cleanup from terminating the Go2-W and MID360 drivers.
+    // cleanup from terminating the Go2-W, MID360 and MAVROS drivers.
     QStringList args{QStringLiteral("launch"), QStringLiteral("robot_launch"),
                      QStringLiteral("real.launch.py"), QStringLiteral("nav_mode:=") + mode,
                      QStringLiteral("robot_namespace:=") + ns,
@@ -2554,8 +2554,12 @@ void MainWindow::startMode()
                      QStringLiteral("use_foxglove:=false")};
     if (!rosBridge_->navigationParamsFile().trimmed().isEmpty())
         args << QStringLiteral("params_file:=") + rosBridge_->navigationParamsFile().trimmed();
-    if (rosBridge_->simulationMode() && mode == QStringLiteral("gps_navigation"))
-        args << QStringLiteral("use_mavros:=false") << QStringLiteral("use_auto_origin:=false");
+    // MAVROS belongs to hardware startup; real GPS navigation sets PX4 origin.
+    if (mode == QStringLiteral("gps_navigation")) {
+        args << QStringLiteral("use_mavros:=false")
+             << (rosBridge_->simulationMode() ? QStringLiteral("use_auto_origin:=false")
+                                              : QStringLiteral("use_auto_origin:=true"));
+    }
     if (mode == QStringLiteral("lidar_mapping")) {
         if (mapOutputEdit_->text().trimmed().isEmpty()) {
             appendOperationLog(tr("雷达建图需要地图输出目录"));
