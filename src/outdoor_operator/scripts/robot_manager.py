@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseWithCovarianceStamped, PoseStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid
 from nav2_msgs.action import NavigateToPose, FollowPath, ComputePathToPose
 from rcl_interfaces.srv import GetParameters
@@ -202,7 +202,9 @@ class Manager(Node):
                     stopping=self.stopping_at is not None,
                     external_nodes=self.external_navigation(),
                     preview_directory=self.map_preview.directory,
-                    preview_pcd=self.map_preview.file)
+                    preview_pcd=self.map_preview.file,
+                    active_pcd=(self.expected_map.relative_to(self.workspace).as_posix()
+                                if self.source == 'pcd' and self.expected_map is not None else ''))
 
     def initial_pose_ready_for_publish(self):
         endpoints = self.get_subscriptions_info_by_topic('/' + self.ns + '/initialpose')

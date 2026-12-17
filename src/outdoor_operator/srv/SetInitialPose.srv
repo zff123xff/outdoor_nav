@@ -1,4 +1,5 @@
 string relative_directory
+string pcd_path
 bool confirmed
 geometry_msgs/PoseWithCovarianceStamped pose
 ---

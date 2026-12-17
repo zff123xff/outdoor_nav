@@ -145,6 +145,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       throw new Error("Map writes disabled or navigation is running.");
     if(["set_initial_pose","send_goal","send_gps_goal","start_area_search"].includes(name)){
       if(!confirmed) throw new Error("Confirm coordinates and physical safety first.");
+      if((name==="set_initial_pose"||name==="send_goal") && current.value.active_pcd && pcdPath && pcdPath!==current.value.active_pcd)
+        throw new Error("所选 PCD 与当前运行地图不一致。");
       if(name==="set_initial_pose"&&!status.initial_pose_ready)throw new Error("Localization backend not ready.");
       if(name!=="set_initial_pose"&&!movement)throw new Error("Motion disabled, localization stale, or task pending.");
       request={...(request as Record<string,unknown>),confirmed:true};
@@ -196,7 +198,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   useEffect(()=>{
     if(!draftPick)return;
     setDraftPick(undefined);
-    if(!fresh||draftPick.directory!==mapDirectory|| (pcdPath && draftPick.pcd!==pcdPath) || ![draftPick.x,draftPick.y,draftPick.yaw_deg].every(Number.isFinite)){
+    if(!fresh||draftPick.directory!==mapDirectory|| (pcdPath && draftPick.pcd!==pcdPath) || (status.active_pcd && draftPick.pcd!==status.active_pcd) || ![draftPick.x,draftPick.y,draftPick.yaw_deg].every(Number.isFinite)){
       setMessage("3D 选点已忽略：连接过期或预览地图与选择不一致。");return;
     }
     if(draftPick.kind!=="initialpose"&&draftPick.kind!=="goal")return;
@@ -208,7 +210,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     if(draftPick.kind==="initialpose"){setInitialFields(f);setInitialPose(next);}else{setGoalFields(f);setGoalPose(next);}
     setConfirmed(false);setTab("navigation");
     setMessage("已接收 3D "+(draftPick.kind==="initialpose"?"初始位姿":"导航目标")+"草稿。核对 XYZ 和朝向，勾选确认后手动发送。");
-  },[draftPick,fresh,mapDirectory,pcdPath,initialFields,goalFields]);
+  },[draftPick,fresh,mapDirectory,pcdPath,status.active_pcd,initialFields,goalFields]);
   useEffect(()=>{
     void runBusy("Reading robot manager status",async()=>{
       const response=await callService("get_status",{});
@@ -489,7 +491,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const sendInitialPose=()=>runBusy("Sending initial pose",async()=>{
     if(!initialPose)throw new Error("Select an initial pose on the map first.");
     const p=initialPose;
-    const response=await callService("set_initial_pose",{relative_directory:mapDirectory,pose:{
+    const response=await callService("set_initial_pose",{relative_directory:mapDirectory,pcd_path:pcdPath,pose:{
       header:{frame_id:mapFrame},pose:{pose:{position:{x:p.x,y:p.y,z:p.z??0},
       orientation:{x:0,y:0,z:Math.sin(p.yaw/2),w:Math.cos(p.yaw/2)}},
       covariance:[0.0625,0,0,0,0,0,0,0.0625,0,0,0,0,0,0,0.0625,0,0,0,0,0,0,0.01,0,0,0,0,0,0,0.01,0,0,0,0,0,0,0.0676]}}
@@ -498,7 +500,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   });
   const sendGoal=()=>runBusy("Sending navigation goal",async()=>{
     if(!goalPose)throw new Error("Select a navigation goal on the map first.");
-    const p=goalPose,response=await callService("send_goal",{relative_directory:mapDirectory,goal:{
+    const p=goalPose,response=await callService("send_goal",{relative_directory:mapDirectory,pcd_path:pcdPath,goal:{
       header:{frame_id:mapFrame},pose:{position:{x:p.x,y:p.y,z:p.z??0},
       orientation:{x:0,y:0,z:Math.sin(p.yaw/2),w:Math.cos(p.yaw/2)}}
     }});
@@ -601,10 +603,10 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       <div style={styles.panel}>
         <strong>模式与地图</strong>
         <div style={styles.row}>
-          <label style={styles.field}>运行模式<select style={styles.input} value={mode} onChange={e=>setMode(e.target.value)}>
+          <label style={styles.field}>运行模式<select style={styles.input} value={mode} disabled={busy} onChange={e=>setMode(e.target.value)}>
             <option value="network_nav">PCD / 栅格地图导航</option><option value="gps_navigation">GPS 导航</option><option value="lidar_mapping">LiDAR 建图</option>
           </select></label>
-          <label style={styles.field}>地图来源<select style={styles.input} value={mapSource} onChange={e=>setMapSource(e.target.value)}>
+          <label style={styles.field}>地图来源<select style={styles.input} value={mapSource} disabled={busy} onChange={e=>setMapSource(e.target.value)}>
             <option value="pcd">PCD</option><option value="grid">栅格地图</option><option value="auto">自动</option>
           </select></label>
         </div>
@@ -628,11 +630,11 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             {tomogramFiles.map(file=><button key={file} style={styles.button} onClick={()=>setTomogramPath((browseDir==="."?"":browseDir+"/")+file)}>{file}</button>)}
           </div>
         </div>
-        <div style={styles.muted}>静态预览：{String(status.preview_pcd||"尚未加载")} {status.preview_directory && status.preview_directory!==mapDirectory?"（与当前所选目录不同，请重新预览）":""}</div>
+        <div style={styles.muted}>运行地图：{String(status.active_pcd||"未启动 PCD 导航")} · 静态预览：{String(status.preview_pcd||"尚未加载")} {status.preview_directory && status.preview_directory!==mapDirectory?"（与当前所选目录不同，请重新预览）":""}</div>
         <div style={styles.row}>
-          <label style={styles.field}>地图目录<input style={styles.input} value={mapDirectory} onChange={e=>setMapDirectory(e.target.value)}/></label>
-          <label style={styles.field}>PCD 路径<input style={styles.input} value={pcdPath} onChange={e=>setPcdPath(e.target.value)}/></label>
-          <label style={styles.field}>层析地图路径<input style={styles.input} value={tomogramPath} onChange={e=>setTomogramPath(e.target.value)}/></label>
+          <label style={styles.field}>地图目录<input style={styles.input} value={mapDirectory} disabled={busy} onChange={e=>setMapDirectory(e.target.value)}/></label>
+          <label style={styles.field}>PCD 路径<input style={styles.input} value={pcdPath} disabled={busy} onChange={e=>setPcdPath(e.target.value)}/></label>
+          <label style={styles.field}>层析地图路径<input style={styles.input} value={tomogramPath} disabled={busy} onChange={e=>setTomogramPath(e.target.value)}/></label>
         </div>
         {mode==="lidar_mapping"&&<>
           <div style={styles.row}>

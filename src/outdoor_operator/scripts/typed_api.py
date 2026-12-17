@@ -154,14 +154,21 @@ class TypedAPI:
         if not req.confirmed:
             raise ValueError('Explicit operator confirmation required')
 
+    def check_selected_pcd(self, req):
+        if self.m.source == 'pcd' and self.m.expected_map is not None:
+            if req.pcd_path and self.path(req.pcd_path) != self.m.expected_map:
+                raise ValueError('Selected PCD differs from active localization map')
+
     def initial(self, req, res):
         from geometry_msgs.msg import PoseStamped
         self.confirmed(req)
+        self.check_selected_pcd(req)
         pose = PoseStamped(header=req.pose.header, pose=req.pose.pose.pose)
         self.m.request_pose(self.pose_args(pose, req.relative_directory), True)
 
     def goal(self, req, res):
         self.confirmed(req)
+        self.check_selected_pcd(req)
         data = self.m.request_pose(self.pose_args(req.goal, req.relative_directory), False)
         res.request_id = data['task_id']
 
