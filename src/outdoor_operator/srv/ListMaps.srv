@@ -1,0 +1,9 @@
+string relative_directory
+---
+bool success
+string message
+string current_directory
+string[] directories
+string[] pcd_files
+string[] tomogram_files
+string[] yaml_files

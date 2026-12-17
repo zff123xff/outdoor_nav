@@ -1,0 +1,6 @@
+string relative_directory
+string pcd_path
+---
+bool success
+string message
+uint32 points

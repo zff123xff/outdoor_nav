@@ -1,0 +1,10 @@
+---
+bool success
+string message
+string active_mode
+bool mode_running
+int32 launch_pid
+string localization_status
+bool initial_pose_ready
+string project_root
+string status_json

@@ -1,0 +1,6 @@
+string relative_directory
+string graph_json
+string revision
+---
+bool success
+string message

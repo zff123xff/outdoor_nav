@@ -1,0 +1,7 @@
+string relative_directory
+bool confirmed
+geometry_msgs/PoseStamped goal
+---
+bool success
+string message
+string request_id

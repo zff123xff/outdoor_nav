@@ -23,7 +23,12 @@ def within(root, value):
     raw = Path(str(value))
     if raw.is_absolute() or '..' in raw.parts:
         raise ValueError('Use a path relative to map root, without ..')
-    path = (root / raw).resolve()
+    path = root
+    for part in raw.parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError('Map path must not contain symbolic links')
+    path = path.resolve()
     path.relative_to(root)
     return path
 
@@ -67,6 +72,7 @@ def _regular(root, path, max_bytes):
 
 
 def read_grid(root, directory):
+    root = Path(root).resolve(strict=True)
     directory = within(root, directory)
     config = _regular(directory, directory / 'map.yaml', 65536)
     raw = config.read_bytes()
@@ -95,9 +101,22 @@ def read_grid(root, directory):
     cells = np.full((height, width), 255, np.uint8)
     cells[probability < free] = 0
     cells[probability > occupied] = 100
-    digest = hashlib.sha256(raw + b'\0' + contents).hexdigest()
-    return dict(directory=directory.name, width=width, height=height, resolution=res,
-                origin=origin, revision=digest, cells=base64.b64encode(cells.tobytes()).decode())
+    mask = np.zeros((height, width), dtype=np.uint8)
+    mask_bytes = b''
+    if (directory / 'keepout.pgm').exists():
+        mask_path = _regular(directory, directory / 'keepout.pgm', MAX_FILE_BYTES)
+        mask_bytes = mask_path.read_bytes()
+        with Image.open(io.BytesIO(mask_bytes)) as im:
+            if im.size != (width, height):
+                raise ValueError('Keepout dimensions differ from map')
+            mask = (np.asarray(im.convert('L')) <= 20).astype(np.uint8)
+    graph_bytes = b''
+    if (directory / 'road_network.json').exists():
+        graph_bytes = _regular(directory, directory / 'road_network.json', 4_000_000).read_bytes()
+    digest = hashlib.sha256(raw + b'\0' + contents + b'\0' + mask_bytes + b'\0' + graph_bytes).hexdigest()
+    return dict(directory=directory.relative_to(root).as_posix(), width=width, height=height, resolution=res,
+                origin=origin, revision=digest, cells=base64.b64encode(cells.tobytes()).decode(),
+                mask=base64.b64encode(mask.tobytes()).decode(), yaml_text=raw.decode())
 
 
 def decode_cells(encoded, count, allowed):
@@ -118,14 +137,15 @@ def _write_pgm(path, width, height, pixels):
         f.write(pixels.tobytes())
 
 
-def save_grid(root, directory, revision, cells, mask, name):
+def save_grid(root, directory, revision, cells, mask, name, origin=None, graph_json=''):
     root = Path(root).resolve(strict=True)
     grid = read_grid(root, directory)
     if grid['revision'] != revision:
         raise ValueError('Source map changed; reload before saving')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name):
         raise ValueError('Use a new map name with letters, digits, underscore or dash')
-    dest = root / name
+    source = within(root, directory)
+    dest = source.parent / name
     if dest.exists() or dest.is_symlink():
         raise ValueError('Map name already exists; overwriting is disabled')
     count = grid['width'] * grid['height']
@@ -137,31 +157,50 @@ def save_grid(root, directory, revision, cells, mask, name):
     pixels = np.full(count, 205, np.uint8)
     pixels[data == 0] = 254
     pixels[data == 100] = 0
-    staging = root / ('.operator-' + uuid.uuid4().hex)
+    new_origin = grid['origin'] if origin is None else [float(v) for v in origin]
+    if len(new_origin) != 3 or not all(math.isfinite(v) for v in new_origin):
+        raise ValueError('Invalid edited map origin')
+    changed_origin = any(abs(a-b) > 1e-8 for a,b in zip(new_origin, grid['origin']))
+    staging = dest.parent / ('.operator-' + uuid.uuid4().hex)
     staging.mkdir(mode=0o700)
     try:
         meta = dict(image='map.pgm', mode='trinary', resolution=grid['resolution'],
-                    origin=grid['origin'], negate=0, occupied_thresh=.65, free_thresh=.196)
+                    origin=new_origin, negate=0, occupied_thresh=.65, free_thresh=.196)
         _write_pgm(staging / 'map.pgm', grid['width'], grid['height'], pixels)
         (staging / 'map.yaml').write_text(yaml.safe_dump(meta, sort_keys=False))
         _write_pgm(staging / 'keepout.pgm', grid['width'], grid['height'],
                    np.where(keepout == 1, 0, 255).astype(np.uint8))
         (staging / 'keepout.yaml').write_text(yaml.safe_dump(dict(meta, image='keepout.pgm'),
                                                             sort_keys=False))
-        source = within(root, directory)
-        pcd = map_pcd(source)
+        pcd = map_pcd(source) if not changed_origin else None
         if pcd:
             pcd = _regular(source, pcd, MAX_PCD_BYTES)
             shutil.copy2(pcd, staging / 'optimized_map.pcd')
             if (source / 'metadata.txt').is_file():
                 shutil.copy2(_regular(source, source / 'metadata.txt', 65536),
                              staging / 'metadata.txt')
-        # Never replace an existing nonempty version.
-        if dest.exists() or dest.is_symlink():
-            raise ValueError('Map name was taken during save')
-        staging.rename(dest)
+        if graph_json:
+            from contracts import validate_road_graph
+            graph = validate_road_graph(graph_json)
+            import json
+            (staging / 'road_network.json').write_text(json.dumps(graph, ensure_ascii=False, indent=2, allow_nan=False))
+        elif not changed_origin and (source / 'road_network.json').is_file():
+            shutil.copy2(_regular(source, source / 'road_network.json', 4_000_000),
+                         staging / 'road_network.json')
+        if read_grid(root, directory)['revision'] != revision:
+            raise ValueError('Source map changed during save')
+        # Linux renameat2 with RENAME_NOREPLACE: never overwrite even an empty
+        # directory created by another writer.
+        import ctypes
+        import os
+        libc = ctypes.CDLL(None, use_errno=True)
+        if not hasattr(libc, 'renameat2'):
+            raise RuntimeError('Atomic no-replace rename unavailable on this system')
+        if libc.renameat2(-100, os.fsencode(staging), -100, os.fsencode(dest), 1):
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err), str(dest))
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return {'directory': dest.name, 'width': grid['width'], 'height': grid['height'],
+    return {'directory': dest.relative_to(root).as_posix(), 'width': grid['width'], 'height': grid['height'],
             'keepout_cells': int(np.sum(keepout)), 'pcd_copied': bool(pcd)}

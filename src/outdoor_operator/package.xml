@@ -6,10 +6,10 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>rosidl_default_generators</buildtool_depend>
   <exec_depend>rosidl_default_runtime</exec_depend>
-  <exec_depend>rclpy</exec_depend><exec_depend>geometry_msgs</exec_depend>
-  <exec_depend>sensor_msgs</exec_depend><exec_depend>nav_msgs</exec_depend>
+  <exec_depend>rclpy</exec_depend><depend>geometry_msgs</depend>
+  <exec_depend>sensor_msgs</exec_depend><depend>nav_msgs</depend>
   <exec_depend>nav2_msgs</exec_depend><exec_depend>std_msgs</exec_depend>
-  <exec_depend>std_srvs</exec_depend><exec_depend>action_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend><exec_depend>visualization_msgs</exec_depend><exec_depend>foxglove_bridge</exec_depend><exec_depend>action_msgs</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend><exec_depend>task_interfaces</exec_depend>
   <exec_depend>launch</exec_depend><exec_depend>launch_ros</exec_depend>
   <exec_depend>multi_goal_to_gp_goal</exec_depend>
