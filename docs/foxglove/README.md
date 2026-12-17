@@ -34,12 +34,18 @@ sudo systemctl restart outdoor-real.service
 ```
 
 For a manual hardware launch, stop the systemd service first to avoid duplicate
-drivers, then run:
+drivers, then use the project launcher so the single-interface DDS environment
+is applied before ROS nodes start:
 
 ```bash
 cd ~/ww/outdoor_nav_1111
-source install/setup.bash
-ros2 launch robot_launch hardware.launch.py robot_namespace:=robot_1
+bash launch_real.sh
+```
+
+To keep Foxglove bound to loopback and connect through SSH:
+
+```bash
+bash launch_real.sh foxglove_address:=127.0.0.1
 ```
 
 Check the manager and bridge:

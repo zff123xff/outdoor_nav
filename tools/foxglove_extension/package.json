@@ -15,10 +15,10 @@
     "package": "foxglove-extension package"
   },
   "devDependencies": {
-    "@foxglove/extension": "2.17.0",
+    "@foxglove/extension": "^2.17.0",
     "@types/react": "18.3.12",
     "@types/react-dom": "18.3.1",
-    "create-foxglove-extension": "1.0.4",
+    "create-foxglove-extension": "1.3.2",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "typescript": "5.7.2"
