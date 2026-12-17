@@ -30,7 +30,7 @@ from tf2_ros import Buffer, TransformListener
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from typed_api import TypedAPI
 from map_preview import MapPreview
-from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES
+from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES, resolve_map_root
 
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -52,7 +52,7 @@ def number(args, key, default=None):
 
 
 def directory_at(root, name):
-    if not isinstance(name, str) or not name or name == '.' or any(p.startswith('.') for p in Path(name).parts):
+    if not isinstance(name, str) or not name or any(p.startswith('.') for p in Path(name).parts):
         raise ValueError('Select a visible map directory')
     path = within(root, name)
     if not path.is_dir():
@@ -80,13 +80,12 @@ class Manager(Node):
     def __init__(self):
         super().__init__('robot_manager')
         for key, value in (('workspace', str(Path.home() / 'ww/outdoor_nav_1111')),
-                           ('map_root', str(Path.home() / 'ww/outdoor_nav_1111/map')),
+                           ('map_root', ''),
                            ('params_file', ''), ('allow_control', False),
                            ('allow_motion', False), ('allow_map_write', False)):
             self.declare_parameter(key, value)
         self.workspace = Path(self.get_parameter('workspace').value).resolve(strict=True)
-        self.root = Path(self.get_parameter('map_root').value).resolve(strict=True)
-        self.root.relative_to(self.workspace)
+        self.root = resolve_map_root(self.workspace, self.get_parameter('map_root').value)
         self.ns = self.get_namespace().strip('/')
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', self.ns):
             raise ValueError('Nonempty single robot namespace required')
@@ -96,7 +95,7 @@ class Manager(Node):
         self.edit = self.get_parameter('allow_map_write').value
         if self.control:
             wired_environment()
-        self.lock_fd = os.open(self.root / ('.operator-' + self.ns + '.lock'),
+        self.lock_fd = os.open(self.workspace / ('.operator-' + self.ns + '.lock'),
                                os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.proc = None
@@ -195,6 +194,7 @@ class Manager(Node):
                     control_enabled=self.control, motion_enabled=self.motion,
                     map_write_enabled=self.edit, mode=self.mode, running=self.running(),
                     map_directory=self.active_map, map_source=self.source,
+                    browse_root=self.root.relative_to(self.workspace).as_posix(),
                     localization_ready=self.fresh_pose() is not None,
                     initial_pose_pending=self.initial_pending, backend_state=self.backend_state,
                     task_id=self.task_id, task_state=self.task_state, message=self.task_message,
