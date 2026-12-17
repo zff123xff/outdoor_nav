@@ -135,10 +135,10 @@ class TypedAPI:
         res.active_mode, res.launch_pid = self.m.mode, result['pid']
 
     def stop(self, req, res):
-        if self.m.mode == 'lidar_mapping' and not req.save_mapping:
-            if not req.confirm_discard:
-                raise ValueError('Confirm stopping without saving')
+        if req.confirm_discard:
             self.m.stop(True)
+        elif self.m.mode == 'lidar_mapping' and not req.save_mapping:
+            raise ValueError('Confirm stopping without saving')
         else:
             self.m.stop(False)
 
@@ -193,6 +193,7 @@ class TypedAPI:
             raise ValueError('Map writing requires idle navigation and robot-side permission')
 
     def load_grid(self, req, res):
+        self.m.require_idle()
         d = self.directory(req.relative_directory)
         data = read_grid(self.m.root, self.rel(d))
         width, height = data['width'], data['height']
@@ -258,6 +259,7 @@ class TypedAPI:
         return graph,hashlib.sha256(raw).hexdigest()
 
     def load_road(self, req, res):
+        self.m.require_idle()
         graph,res.revision=self.read_road(self.directory(req.relative_directory))
         res.graph_json=json.dumps(graph,ensure_ascii=False,allow_nan=False)
 

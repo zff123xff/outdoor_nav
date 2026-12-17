@@ -1,45 +1,45 @@
-# Outdoor Navigation Operator (Foxglove migration preview)
+# Unified Outdoor Nav Studio — integration candidate
 
-This directory is the workstation extension. The ROS package is
-`src/outdoor_operator`. This is a development preview; do not enable
-motion on a physical robot before the safety/functional acceptance checks.
+One manager: src/outdoor_operator. One extension: tools/foxglove_operator.
+The localization/TEB branch is the baseline; the current slam MAVROS changes
+are merged. The React editor, road graph and typed service design were
+adapted from feature/foxglove-operator-studio. The original branches remain
+unchanged. This branch is NOT a validated production release.
 
-## 1. Robot build and read-only launch
+## Robot-side first test (physical motion disabled)
 
-Keep the independent hardware service running once. Stop any old
-navigation launch with Foxglove enabled before starting this server.
-Install the Foxglove bridge through apt if absent; no need to rebuild Nav2.
+Stop any older navigation-owned Foxglove bridge and manager. Keep exactly
+one independently launched hardware stack. Do not run Qt Map Editor and
+the operator manager as simultaneous navigation owners.
 
 ```bash
 cd ~/ww/outdoor_nav_1111
+source /opt/ros/humble/setup.bash
+source ~/ww/3rd/unitree_ros2/cyclonedds_ws/install/local_setup.bash
 source install/setup.bash
-colcon build --packages-select outdoor_operator robot_launch --parallel-workers 8
+# Check apt's planned changes; do not upgrade ROS libraries blindly.
+sudo apt install ros-humble-foxglove-bridge python3-numpy python3-yaml python3-pil
+python3 -m compileall -q src/outdoor_operator/scripts src/outdoor_operator/launch
+python3 -m unittest discover -s src/outdoor_operator/test
+colcon build --packages-select outdoor_operator robot_launch map_editor --parallel-workers 8 --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.bash
+export GO2W_NET_IFACE=enxc8a362614784
 export ROS_DOMAIN_ID=0
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export CYCLONEDDS_URI=file:///home/nhy/cyclonedds-wired.xml
+source ./setup_go2w.sh
 ros2 launch outdoor_operator operator.launch.py robot_namespace:=robot_1
 ```
 
-Default: control, motion and map writes are disabled. Only one bridge
-listens at 127.0.0.1:8765. The manager owns no hardware process. If a
-manually started navigation stack already exists, it remains external;
-the manager refuses to launch a second stack. Manual launch must use
-use_foxglove:=false. If needed install ordinary OS Python packages
-python3-numpy, python3-yaml, python3-pil; do not upgrade ROS dependencies
-without checking ABI.
+Default control, motion and map-write permissions are false. This is not a
+physical motor-disable or an E-stop. The hardware service must use the same
+single-interface DDS configuration; updating its config does not modify
+already running processes. Stop movement before any hardware restart.
+Use the existing hardware boot service to start Go2-W, MID360 and MAVROS
+exactly once. Navigation launches have use_mavros, use_go2w_driver,
+use_mid360 and use_foxglove disabled; GPS mode still sets PX4 origin through
+the existing MAVROS. No hardware auto-restart is performed by this change.
 
-From the workstation:
-```bash
-ssh -N -L 8765:127.0.0.1:8765 nhy@192.168.81.193
-```
-Open Foxglove WebSocket ws://127.0.0.1:8765.
-
-## 2. Build workstation extension
-
-Node.js 20+ and npm required. The pinned extension tooling follows the
-official create-foxglove-extension template. Generate a lockfile on the
-first successful install; do not commit node_modules.
+## Workstation
 
 ```bash
 cd tools/foxglove_operator
@@ -47,100 +47,74 @@ npm install
 npm run typecheck
 npm run build
 npm run local-install
-# or npm run package, then install the generated .foxe
+ssh -N -L 8765:127.0.0.1:8765 nhy@192.168.81.193
 ```
 
-Restart Foxglove if needed and add the Outdoor Navigation Operator
-custom panel. Local extension installation may depend on Foxglove account
-permissions/developer-seat policy. The repository does not contain a
-precompiled .foxe. A native-panel starter layout is provided as
-layouts/robot_1.json; import it, then add the custom operator panel. Its
-compatibility has not been verified against the installed desktop version.
+Open Foxglove, connect to ws://127.0.0.1:8765, import layouts/robot_1.json
+(optional starter layout) and add Outdoor Nav Studio. The example IP is
+the known Wi-Fi address; verify it. Build/installation needs a supported
+Node.js and Foxglove extension account/version. There is no prebuilt .foxe
+or verified package lock in this integration candidate.
 
-Recommended layout: custom operator panel on the left, native 3D on the
-right (fixed frame robot_1/map), native Plot and Log below. Enable
-/robot_1/operator/preview_cloud (static map; request while idle),
-/robot_1/operator/live_cloud (2 Hz, max 10k XYZ points), /robot_1/map,
- /robot_1/slam/occupancy_grid, /tf, /tf_static, global_path,
-teb_local_plan, teb_candidate_plan, teb_markers and local_costmap/costmap.
-Plot /robot_1/cmd_vel.linear.x and .angular.z. The robot_1/map TF is not
-expected before localization. A saved PCD preview itself can be viewed
-in that frame before localization.
+## API and map contract
 
-## 3. Map and task behavior
+15 typed services under /robot_1/manager/*, generated in outdoor_operator
+(not the task_interfaces package). No arbitrary shell or client cmd_vel
+publication. Actions and permissions are checked on the robot.
+Request acceptance is not task completion: consult /robot_1/manager/status.
+Initial pose requires the selected running map identity and backend readiness.
+Goals require fresh localization and action servers. Known hard collisions
+veto a goal; unknown/soft costs remain existing planner policy.
+Manual stop/cancellation does not replace physical emergency stop.
 
-The operator uses one allowlisted ROS service /robot_1/operator/command.
-No raw shell, no cmd_vel publisher, no Foxglove client topic publishing,
-no arbitrary ROS services or parameters. Only trusted SSH users should
-be given tunnel access. Control policy is configured on the robot;
-the panel cannot enable it remotely.
+The map browser is restricted to the workspace's map/ subtree. Grid editor
+requires trinary map.yaml and opaque 8-bit grayscale image <=1M cells.
+Raster/mask/road revision is verified and a sibling bundle is saved via
+Linux RENAME_NOREPLACE; existing directories must survive duplicate-name
+errors. Keepout is also baked into occupied cells; clearing its mask alone
+does not free an already occupied cell. PCD is copied only when origin is
+unchanged. A transformed raster becomes a grid-only bundle; tomograms are
+never copied to an edited bundle. Road graphs are stored and validated but
+not yet used by the global planner. PCD-only bundles need an offline grid
+generated with existing pcd_to_grid before raster editing. Direct 3D
+editing and binary_compressed PCD preview are not supported.
 
-- list_maps/load_grid: read saved immediate map-root children, trinary
-  map.yaml only, max 1M cells.
-- preview_pcd: binary or ASCII PCD, XYZ-only bounded preview, idle only.
-  The backend's binary PCD output is supported; compressed PCD needs
-  conversion. PCD-only maps can be viewed in 3D; raster editing requires
-  map.yaml (generate a grid offline with the existing pcd_to_grid tool).
-- start/stop: use existing real.launch.py modes; disable hardware and
-  embedded Foxglove launch. Manager never adopts/kills an external stack.
-- initialpose: existing-map check through active node's get_parameters,
-  then publish the existing covariance message. Wait for fresh localization.
-- goal: existing NavigateToPose client, fresh readiness/TF, Action
-  readiness, map identity, fresh costmap hard-cell veto. Unknown/soft
-  costs remain the planner's policy.
-- gps_goal: active nav2_input_bridge reference read, existing ENU
-  projection (5 km bound), existing NavigateToPose with correlated feedback.
-- area_search: existing ENU AreaSearch Action; manual mapping is supported
-  by launching with area_search disabled and using the existing physical remote.
-- cancel: cancel only the manager-owned Action; do not infer arrival from
-  RPC acceptance. Observe task_state and progress in operator/status.
-- save_map: call existing optimize_and_save_map Trigger. Stop mapping
-  normally requests save after task cancellation and terminal result.
-  Save failure leaves mapping running. The explicit discard stop is not
-  an emergency stop. Physical E-stop/watchdog remains independent.
-- save_grid: new version only, no original map overwrite, source
-  revision checked; keepout baked into new 2D occupancy map and exported
-  separately. Copy binary/ASCII PCD if available. Do not use a 3D tomogram
-  with the edited grid expecting keepout to apply in 3D. Tomogram editing
-  and polygon/road topology are not implemented. The source grid and
-  map origin/rotation are preserved. Existing keepout occupancy remains
-  lethal; removing it requires explicit reviewed raster editing.
+## Telemetry
 
-The custom canvas supports free/occupied/unknown and keepout brushes,
-undo, reload, map-frame click/drag to select pose and heading, manual
-Z and numeric coordinates, explicit confirmation before sending.
-3D/Plot/Log remain native Foxglove panels.
+Use telemetry/map, telemetry/mapping_grid, telemetry/odom,
+telemetry/cmd_vel, telemetry/global_path, telemetry/teb_local_plan,
+telemetry/teb_global_plan, telemetry/teb_candidate_plan,
+telemetry/teb_markers, telemetry/local_costmap, telemetry/global_costmap,
+operator/live_cloud and operator/preview_cloud in the robot namespace.
+Cloud 2 Hz/10k points, paths 5 Hz, costmaps 2 Hz, odom and velocity 10 Hz.
+Raw heavy topics are not in the operator's WebSocket allowlist. Live
+relays publish new samples only; static previews are intentionally latched.
+QoS/actual topic types and rendering behavior must be checked on the robot.
 
-## 4. Controlled acceptance testing (do not skip)
+## Optional boot integration (after read-only acceptance)
 
-Pure map tests:
+A separate outdoor-operator.service is provided; it is NOT auto-enabled
+by this branch. For the known nhy installation, after reviewing robot.env
+and confirming the existing hardware service is healthy:
+
 ```bash
-python3 -m unittest discover -s src/outdoor_operator/test
+sudo install -m 644 deploy/nx/autostart/outdoor-operator.service /etc/systemd/system/outdoor-operator.service
+sudo systemctl daemon-reload
+sudo systemctl start outdoor-operator.service
+# Enable at boot only after validation:
+# sudo systemctl enable outdoor-operator.service
 ```
 
-With physical movement disabled, use the default launch and verify status,
-map listing, preview, live cloud and service whitelist. Verify unauthorized
-start/goal/save_grid requests are denied. Test navigation running
-externally while the manager is read-only.
+Do not run a manually launched operator alongside that service.
+The service uses robot.env OPERATOR_ALLOW_* flags (all false by default).
+Do not enable movement merely to test the UI. Once read-only tests pass,
+test management and map writes with motion physically disabled and
+allow_control:=true allow_map_write:=true allow_motion:=false. Verify
+cancel during pending Action, rejected goal, save failure, existing map
+collision and duplicate stack. Then validate physical motion only under
+supervision with independent stop available.
 
-Only after reviewing results, stop external navigation and restart the
-operator with allow_control:=true and allow_map_write:=true while keeping
-allow_motion:=false. Test start/stop, initial pose, map version export and
-duplicate-stack rejection. The physical motion-disable condition must
-be independent; allow_motion only blocks RPC movement requests, not
-external task producers or hardware remote commands.
-
-Before enabling allow_motion:=true, validate cancellation/terminal
-status, failure paths, hardware watchdog, real QoS, and all three mode
-launches in simulation or a motion-disabled test. Then supervised
-low-speed testing in a clear area, with physical stop available.
-Compare controller velocity_publish, missed cycles, snapshot expiration,
-odom age with no Foxglove client, paths-only and live cloud. A manager
-crash or communication loss does not replace a hardware E-stop.
-If an unresolved request remains, stop the owned launch, confirm hardware
-stopped, then restart manager. No automatic reconnect/resend of goals.
-
-Known limitations: ROS/Humble compilation, extension build and
-runtime on the target robot must be verified. No boot-service change,
-no automatic replacement of Qt map_editor, starter layout not desktop-validated,
-no road network editor or 3D keepout enforcement.
+Measure velocity_publish, control loop duration, missed cycles, snapshot
+expiration and odom age with no client, paths-only and live-cloud views.
+Do not merge to the production branch until ROS/TypeScript compilation,
+service contract, layout, HIL/robot and load tests pass.

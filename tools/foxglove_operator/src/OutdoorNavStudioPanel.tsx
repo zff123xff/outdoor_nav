@@ -72,6 +72,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [statusAt,setStatusAt]=useState(0);
   const [clock,setClock]=useState(Date.now());
   const [confirmed,setConfirmed]=useState(false);
+  const [discard,setDiscard]=useState(false);
   const busyRef=useRef(false);
   const [loadedDirectory,setLoadedDirectory]=useState("");
   const [mapRevision,setMapRevision]=useState("");
@@ -217,8 +218,10 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     if(!response.success)throw new Error(response.message);
     setMessage("Started "+response.active_mode+"; launch PID "+response.launch_pid+". Wait for localization and action readiness.");
   });
-  const stopMode=()=>runBusy("Stopping robot mode",async()=>{
-    const response=await callService("stop_mode",{save_mapping:activeMode==="lidar_mapping"});
+  const stopMode=(force=false)=>runBusy("Stopping robot mode",async()=>{
+    if(force&&!discard)throw new Error("Confirm stop without saving first.");
+    setDiscard(false);
+    const response=await callService("stop_mode",{save_mapping:!force&&activeMode==="lidar_mapping",confirm_discard:force});
     if(!response.success)throw new Error(response.message);
     setMessage(response.message);
   });
@@ -595,6 +598,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           <button style={{...styles.button,...styles.primary}} disabled={busy||running||!control||taskBusy||Boolean((status.external_nodes as string[]|undefined)?.length)} onClick={()=>void startMode()}>启动模式</button>
           <button style={{...styles.button,...styles.danger}} disabled={busy||!running||!control} onClick={()=>void stopMode()}>停止模式{activeMode==="lidar_mapping"?"并保存":""}</button>
           <button style={styles.button} disabled={busy||!control||!taskBusy} onClick={()=>void cancelTask()}>取消任务</button>
+          <label><input type="checkbox" checked={discard} onChange={e=>setDiscard(e.target.checked)}/> 确认结束管理器启动的导航（建图不保存）</label>
+          <button style={{...styles.button,...styles.danger}} disabled={busy||!running||!control||!discard} onClick={()=>void stopMode(true)}>结束导航进程（非急停）</button>
           {mode==="lidar_mapping"&&<button style={styles.button} disabled={busy||!running||!control||taskBusy||activeMode!=="lidar_mapping"} onClick={()=>void saveMapping()}>保存优化 PCD</button>}
         </div>
       </div>
@@ -627,7 +632,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         <button style={styles.button} onClick={applyGoalFields}>应用目标坐标</button>
       </div>
       <div style={styles.muted}>PCD-only 地图没有 map.yaml 时，可直接输入地图坐标；yaw 使用角度制。</div>
-      <div style={styles.muted}>机器人端会检查 TF、定位状态和目标点是否位于已知自由栅格。</div></div>}
+      <div style={styles.muted}>机器人端检查 TF、定位就绪、实际地图一致性和当前代价地图硬障碍；未知区域由规划器原有策略处理。</div></div>}
     </>}
 
     {tab==="map"&&<div style={styles.panel}>

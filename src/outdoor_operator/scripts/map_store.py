@@ -95,7 +95,9 @@ def read_grid(root, directory):
         width, height = im.size
         if width <= 0 or height <= 0 or width * height > MAX_CELLS:
             raise ValueError('Grid exceeds editor cell limit')
-        pixels = np.asarray(im.convert('L'), dtype=np.float64)
+        if im.mode != 'L' or 'transparency' in im.info:
+            raise ValueError('Editing requires an opaque 8-bit grayscale map; convert first')
+        pixels = np.asarray(im, dtype=np.float64)
     probability = pixels / 255 if negate else 1 - pixels / 255
     # Raster order (top-left origin); world conversion is explicit in the UI.
     cells = np.full((height, width), 255, np.uint8)
@@ -145,7 +147,10 @@ def save_grid(root, directory, revision, cells, mask, name, origin=None, graph_j
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name):
         raise ValueError('Use a new map name with letters, digits, underscore or dash')
     source = within(root, directory)
+    if source == root:
+        raise ValueError('Choose a map bundle below the map root')
     dest = source.parent / name
+    dest.relative_to(root)
     if dest.exists() or dest.is_symlink():
         raise ValueError('Map name already exists; overwriting is disabled')
     count = grid['width'] * grid['height']

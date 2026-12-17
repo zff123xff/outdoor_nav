@@ -8,28 +8,28 @@
         "/robot_1/operator/live_cloud": {
           "visible": false
         },
-        "/robot_1/map": {
+        "/robot_1/telemetry/map": {
           "visible": true
         },
-        "/robot_1/slam/occupancy_grid": {
+        "/robot_1/telemetry/mapping_grid": {
           "visible": true
         },
-        "/robot_1/global_path": {
+        "/robot_1/telemetry/global_path": {
           "visible": true
         },
-        "/robot_1/teb_local_plan": {
+        "/robot_1/telemetry/teb_local_plan": {
           "visible": true
         },
-        "/robot_1/teb_candidate_plan": {
+        "/robot_1/telemetry/teb_candidate_plan": {
           "visible": true
         },
-        "/robot_1/teb_markers": {
+        "/robot_1/telemetry/teb_markers": {
           "visible": true
         },
-        "/robot_1/local_costmap/costmap": {
+        "/robot_1/telemetry/local_costmap": {
           "visible": true
         },
-        "/robot_1/odom": {
+        "/robot_1/telemetry/odom": {
           "visible": true
         }
       },
@@ -65,13 +65,13 @@
     "Plot!operatorplot": {
       "paths": [
         {
-          "value": "/robot_1/cmd_vel.linear.x",
+          "value": "/robot_1/telemetry/cmd_vel.linear.x",
           "enabled": true,
           "timestampMethod": "receiveTime",
           "label": "vx (m/s)"
         },
         {
-          "value": "/robot_1/cmd_vel.angular.z",
+          "value": "/robot_1/telemetry/cmd_vel.angular.z",
           "enabled": true,
           "timestampMethod": "receiveTime",
           "label": "wz (rad/s)"
@@ -85,7 +85,7 @@
       "minLogLevel": 1
     },
     "RawMessages!operatorstatus": {
-      "topicPath": "/robot_1/operator/status",
+      "topicPath": "/robot_1/manager/status",
       "diffEnabled": false
     }
   },
