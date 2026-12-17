@@ -67,7 +67,7 @@ Goals require fresh localization and action servers. Known hard collisions
 veto a goal; unknown/soft costs remain existing planner policy.
 Manual stop/cancellation does not replace physical emergency stop.
 
-The map browser is restricted to the workspace's map/ subtree. Grid editor
+The map browser starts at the robot workspace itself, shows child directories and supported map files, and is shared by navigation, mapping and editors. No pre-existing map/ directory is required. An explicit map_root launch argument may optionally narrow browsing to an existing project subdirectory. Paths remain project-relative; hidden paths, traversal and symlinks are rejected. Stop any older manager before upgrading because the per-robot lock now lives at the workspace root. Grid editor
 requires trinary map.yaml and opaque 8-bit grayscale image <=1M cells.
 Raster/mask/road revision is verified and a sibling bundle is saved via
 Linux RENAME_NOREPLACE; existing directories must survive duplicate-name
