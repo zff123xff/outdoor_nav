@@ -97,36 +97,6 @@
       "followTf": "robot_1/map",
       "fixedFrame": "robot_1/map"
     },
-    "Plot!3lz7g3g": {
-      "paths": [
-        {
-          "value": "/robot_1/telemetry/cmd_vel.linear.x",
-          "enabled": true,
-          "color": "#4e98e2",
-          "id": "2bc5b351-13b9-4651-a181-ea0bf8dca96b"
-        },
-        {
-          "value": "/robot_1/telemetry/cmd_vel.linear.y",
-          "enabled": true,
-          "color": "#f5774d",
-          "id": "2b1dbba7-42d0-4870-b45e-d3040233e054"
-        }
-      ],
-      "showLegend": true,
-      "foxglovePanelTitle": "线速度 (m/s)"
-    },
-    "Plot!2pxzknd": {
-      "paths": [
-        {
-          "value": "/robot_1/telemetry/cmd_vel.angular.z",
-          "enabled": true,
-          "color": "#a395e2",
-          "id": "8fff1c4a-cffc-411d-8b16-34616eb992d1"
-        }
-      ],
-      "showLegend": true,
-      "foxglovePanelTitle": "角速度 (rad/s)"
-    },
     "RawMessages!3iz14md": {
       "topicPath": "/foxglove_bridge/sysinfo"
     },
@@ -137,15 +107,6 @@
         {
           "title": "地图与路径",
           "layout": "3D!3uzxvs8"
-        },
-        {
-          "title": "速度曲线",
-          "layout": {
-            "direction": "column",
-            "first": "Plot!3lz7g3g",
-            "second": "Plot!2pxzknd",
-            "splitPercentage": 50
-          }
         },
         {
           "title": "诊断与日志",
