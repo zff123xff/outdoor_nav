@@ -1,7 +1,34 @@
 {
   "configById": {
-    "3D!operator3d": {
+    "3D!3uzxvs8": {
       "topics": {
+        "/robot_1/telemetry/teb_markers": {
+          "visible": true
+        },
+        "/robot_1/telemetry/local_costmap": {
+          "visible": true
+        },
+        "/robot_1/telemetry/global_path": {
+          "visible": true
+        },
+        "/robot_1/telemetry/plan": {
+          "visible": false
+        },
+        "/robot_1/telemetry/teb_candidate_plan": {
+          "visible": false
+        },
+        "/robot_1/telemetry/teb_global_plan": {
+          "visible": false
+        },
+        "/robot_1/telemetry/teb_local_plan": {
+          "visible": true
+        },
+        "/robot_1/telemetry/odom": {
+          "visible": true
+        },
+        "/robot_1/telemetry/teb_poses": {
+          "visible": false
+        },
         "/robot_1/operator/preview_cloud": {
           "visible": true
         },
@@ -12,40 +39,20 @@
           "visible": true
         },
         "/robot_1/telemetry/mapping_grid": {
-          "visible": true
+          "visible": false
         },
-        "/robot_1/telemetry/global_path": {
-          "visible": true
-        },
-        "/robot_1/telemetry/teb_local_plan": {
-          "visible": true
-        },
-        "/robot_1/telemetry/teb_candidate_plan": {
-          "visible": true
-        },
-        "/robot_1/telemetry/teb_markers": {
-          "visible": true
-        },
-        "/robot_1/telemetry/local_costmap": {
-          "visible": true
-        },
-        "/robot_1/telemetry/odom": {
-          "visible": true
+        "/robot_1/telemetry/global_costmap": {
+          "visible": false
         }
       },
-      "followTf": "robot_1/map",
-      "fixedFrame": "robot_1/map",
-      "followMode": "follow-pose",
+      "layers": {
+        "96d7cb16-1b4a-4bbf-8b0e-b9f5c1ba2240": {
+          "layerId": "foxglove.Grid",
+          "instanceId": "96d7cb16-1b4a-4bbf-8b0e-b9f5c1ba2240"
+        }
+      },
       "cameraState": {
-        "perspective": false,
-        "distance": 30,
-        "phi": 0,
-        "thetaOffset": 0,
-        "targetOffset": [
-          0,
-          0,
-          0
-        ],
+        "perspective": true,
         "target": [
           0,
           0,
@@ -58,57 +65,122 @@
           1
         ],
         "fovy": 45,
-        "near": 0.01,
+        "near": 0.5,
         "far": 5000
-      }
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {
+        "frame:robot_1/base_link": {
+          "visible": true
+        },
+        "frame:robot_1/odom": {
+          "visible": true
+        }
+      },
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "synchronize": false,
+      "imageMode": {}
     },
-    "Plot!operatorplot": {
+    "Plot!3lz7g3g": {
       "paths": [
         {
           "value": "/robot_1/telemetry/cmd_vel.linear.x",
           "enabled": true,
-          "timestampMethod": "receiveTime",
-          "label": "vx (m/s)"
+          "color": "#4e98e2",
+          "id": "2bc5b351-13b9-4651-a181-ea0bf8dca96b"
         },
+        {
+          "value": "/robot_1/telemetry/cmd_vel.linear.y",
+          "enabled": true,
+          "color": "#f5774d",
+          "id": "2b1dbba7-42d0-4870-b45e-d3040233e054"
+        }
+      ],
+      "showLegend": true,
+      "foxglovePanelTitle": "线速度 (m/s)"
+    },
+    "Plot!2pxzknd": {
+      "paths": [
         {
           "value": "/robot_1/telemetry/cmd_vel.angular.z",
           "enabled": true,
-          "timestampMethod": "receiveTime",
-          "label": "wz (rad/s)"
+          "color": "#a395e2",
+          "id": "8fff1c4a-cffc-411d-8b16-34616eb992d1"
         }
       ],
-      "xAxisVal": "timestamp",
-      "followingViewWidth": 30
+      "showLegend": true,
+      "foxglovePanelTitle": "角速度 (rad/s)"
     },
-    "RosOut!operatorlog": {
-      "searchTerms": [],
-      "minLogLevel": 1
+    "RawMessages!3iz14md": {
+      "topicPath": "/foxglove_bridge/sysinfo"
     },
-    "RawMessages!operatorstatus": {
-      "topicPath": "/robot_1/manager/status",
-      "diffEnabled": false
+    "outdoor-nav-studio.outdoor-nav-studio!3cbv5gt": {},
+    "Tab!3ssda00": {
+      "activeTabIdx": 0,
+      "tabs": [
+        {
+          "title": "导航监控",
+          "layout": {
+            "direction": "column",
+            "first": {
+              "direction": "row",
+              "first": "3D!3uzxvs8",
+              "second": {
+                "direction": "column",
+                "first": "Plot!3lz7g3g",
+                "second": "Plot!2pxzknd",
+                "splitPercentage": 50
+              },
+              "splitPercentage": 60
+            },
+            "second": "RawMessages!managerstatus",
+            "splitPercentage": 80
+          }
+        },
+        {
+          "title": "诊断与日志",
+          "layout": {
+            "direction": "column",
+            "first": {
+              "direction": "row",
+              "first": "RawMessages!3iz14md",
+              "second": "RawMessages!localization",
+              "splitPercentage": 50
+            },
+            "second": "RawMessages!managerlog",
+            "splitPercentage": 50
+          }
+        }
+      ]
+    },
+    "RawMessages!managerstatus": {
+      "topicPath": "/robot_1/manager/status"
+    },
+    "RawMessages!managerlog": {
+      "topicPath": "/robot_1/manager/log"
+    },
+    "RawMessages!localization": {
+      "topicPath": "/robot_1/navigation/localization_status"
     }
   },
   "layout": {
     "direction": "row",
-    "first": "3D!operator3d",
-    "second": {
-      "direction": "column",
-      "first": "RawMessages!operatorstatus",
-      "second": {
-        "direction": "column",
-        "first": "Plot!operatorplot",
-        "second": "RosOut!operatorlog",
-        "splitPercentage": 50
-      },
-      "splitPercentage": 25
-    },
-    "splitPercentage": 65
+    "first": "outdoor-nav-studio.outdoor-nav-studio!3cbv5gt",
+    "second": "Tab!3ssda00",
+    "splitPercentage": 36.19904007096505
   },
   "globalVariables": {},
-  "userNodes": {},
   "playbackConfig": {
-    "speed": 1,
-    "messageOrder": "receiveTime"
-  }
+    "speed": 1
+  },
+  "userNodes": {}
 }
