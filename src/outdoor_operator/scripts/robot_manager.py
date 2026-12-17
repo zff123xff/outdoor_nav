@@ -12,7 +12,6 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
-import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseWithCovarianceStamped
@@ -24,15 +23,13 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
-from std_msgs.msg import Bool, Header, String
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from task_interfaces.action import AreaSearch
 from tf2_ros import Buffer, TransformListener
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
-from outdoor_operator.srv import Command
-from map_store import within, list_maps, read_grid, save_grid, map_pcd, _regular, MAX_PCD_BYTES
-from cloud_utils import read_pcd
-from telemetry_bridge import make_cloud
+from typed_api import TypedAPI
+from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES
 
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -54,10 +51,10 @@ def number(args, key, default=None):
 
 
 def directory_at(root, name):
-    if not isinstance(name, str) or not name or Path(name).name != name or name.startswith('.'):
-        raise ValueError('Select an immediate child of map root')
+    if not isinstance(name, str) or not name or name == '.' or any(p.startswith('.') for p in Path(name).parts):
+        raise ValueError('Select a visible map directory')
     path = within(root, name)
-    if not path.is_dir() or path.name != name or (root / name).is_symlink():
+    if not path.is_dir():
         raise ValueError('Invalid map directory')
     return path
 
@@ -66,11 +63,15 @@ def wired_environment():
     if os.environ.get('RMW_IMPLEMENTATION') != 'rmw_cyclonedds_cpp':
         raise ValueError('Explicit rmw_cyclonedds_cpp environment required')
     uri = os.environ.get('CYCLONEDDS_URI', '')
-    if not uri.startswith('file://'):
-        raise ValueError('Use the single-interface CycloneDDS XML file')
-    xml = ET.parse(uri[7:])
+    if uri.startswith('file://'):
+        xml = ET.parse(uri[7:])
+    elif uri.lstrip().startswith('<'):
+        xml = ET.fromstring(uri)
+    else:
+        raise ValueError('Use explicit single-interface CycloneDDS XML')
     interfaces = [e for e in xml.iter() if e.tag.split('}')[-1] == 'NetworkInterface']
-    if len(interfaces) != 1 or not interfaces[0].get('name'):
+    if (len(interfaces) != 1 or not interfaces[0].get('name')
+            or interfaces[0].get('name') != os.environ.get('GO2W_NET_IFACE', interfaces[0].get('name'))):
         raise ValueError('Operator launch requires one explicitly named DDS interface')
 
 
@@ -132,7 +133,9 @@ class Manager(Node):
         self.gps_param = self.create_client(GetParameters, 'nav2_input_bridge/get_parameters')
         self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, 'initialpose', 10)
         self.preview_pub = self.create_publisher(PointCloud2, 'operator/preview_cloud', LATCHED)
-        self.status_pub = self.create_publisher(String, 'operator/status', LATCHED)
+        self.status_pub = self.create_publisher(String, 'manager/status', LATCHED)
+        self.log_pub = self.create_publisher(String, 'manager/log', 10)
+        self.last_log = ''
         self.create_subscription(Bool, 'navigation/localization_ready', self.on_ready, LATCHED)
         self.create_subscription(String, 'backend_status', self.on_backend,
                                  QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
@@ -142,7 +145,7 @@ class Manager(Node):
                                  self.on_costmap, qos_profile_sensor_data)
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
-        self.create_service(Command, 'operator/command', self.command)
+        self.api = TypedAPI(self)
         self.create_timer(.2, self.tick)
 
     def on_ready(self, msg):
@@ -184,7 +187,10 @@ class Manager(Node):
         return None
 
     def status(self):
-        return dict(control_enabled=self.control, motion_enabled=self.motion,
+        return dict(active_mode=self.mode, mode_running=self.running(),
+                    launch_pid=self.proc.pid if self.running() else 0,
+                    localization_status=self.backend_state, initial_pose_ready=self.initial_pose_ready(),
+                    control_enabled=self.control, motion_enabled=self.motion,
                     map_write_enabled=self.edit, mode=self.mode, running=self.running(),
                     map_directory=self.active_map, map_source=self.source,
                     localization_ready=self.fresh_pose() is not None,
@@ -193,6 +199,18 @@ class Manager(Node):
                     progress=self.progress, save_state=self.save_state,
                     stopping=self.stopping_at is not None,
                     external_nodes=self.external_navigation())
+
+    def initial_pose_ready_for_publish(self):
+        endpoints = self.get_subscriptions_info_by_topic('/' + self.ns + '/initialpose')
+        if self.source == 'pcd':
+            return any(e.node_name == 'lio_backend' for e in endpoints) and self.backend_state in (
+                'waiting_initialpose', 'localization_committed', 'localization_failed',
+                'localization_rejected', 'localization_rejected_initialpose_range')
+        return any(e.node_name == 'amcl' for e in endpoints)
+
+    def initial_pose_ready(self):
+        return (self.running() and self.expected_map is not None and self.task_state not in BUSY
+                and self.initial_pose_ready_for_publish())
 
     def external_navigation(self):
         if self.running():
@@ -229,7 +247,11 @@ class Manager(Node):
         cmd = ['ros2', 'launch', 'robot_launch', 'real.launch.py',
                'nav_mode:=' + mode, 'robot_namespace:=' + self.ns,
                'use_go2w_driver:=false', 'use_mid360:=false',
-               'use_foxglove:=false', 'use_sim_time:=false', 'mqtt:=false']
+               'use_foxglove:=false', 'use_sim_time:=false', 'mqtt:=false', 'use_mavros:=false']
+        if mode == 'gps_navigation':
+            if self.count_publishers('/' + self.ns + '/mavros/odom') != 1:
+                raise ValueError('GPS mode requires exactly one external MAVROS odometry publisher')
+            cmd.append('use_auto_origin:=true')
         configured = self.get_parameter('params_file').value
         if configured:
             config = Path(configured).resolve(strict=True)
@@ -261,16 +283,16 @@ class Manager(Node):
                     cmd.append('tomogram_path:=' + str(tomogram))
             else:
                 expected_map = _regular(directory, directory / 'map.yaml', 65536)
-                read_grid(self.root, directory.name)
-            active_map = directory.name
+                read_grid(self.root, directory.relative_to(self.root).as_posix())
+            active_map = directory.relative_to(self.root).as_posix()
         elif mode == 'lidar_mapping':
             name = args.get('output', '')
-            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name):
+            if (not isinstance(name, str) or not name or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', p) for p in Path(name).parts)):
                 raise ValueError('Specify a new mapping output directory name')
             output = within(self.root, name)
-            if output.exists():
+            if output.exists() or not output.parent.is_dir():
                 raise ValueError('Mapping output already exists')
-            cmd += ['map_output_dir:=' + str(output), 'pcd_only:=true',
+            cmd += ['map_output_dir:=' + str(output), 'pcd_only:=' + str(bool(args.get('pcd_only', True))).lower(),
                     'enable_area_search:=' + str(bool(args.get('area_search', True))).lower()]
             if args.get('directory'):
                 directory = directory_at(self.root, args['directory'])
@@ -280,7 +302,7 @@ class Manager(Node):
                 if not pcd or pcd.suffix.lower() != '.pcd':
                     raise ValueError('Old PCD not found')
                 expected_map = pcd.resolve()
-                active_map, source = directory.name, 'pcd'
+                active_map, source = directory.relative_to(self.root).as_posix(), 'pcd'
                 cmd.append('map_path:=' + str(expected_map))
         self.ready, self.ready_at, self.costmap = False, 0., None
         self.started_ns = self.get_clock().now().nanoseconds
@@ -351,7 +373,7 @@ class Manager(Node):
         self.require_control(movement=not initial)
         self.require_running()
         self.require_idle()
-        if initial and (self.mode not in ('network_nav', 'lidar_mapping') or self.expected_map is None):
+        if initial and (self.mode not in ('network_nav', 'lidar_mapping') or self.expected_map is None or not self.initial_pose_ready()):
             raise ValueError('Initial pose is only for an existing localization map')
         if not initial and self.mode not in ('network_nav', 'gps_navigation'):
             raise ValueError('NavigateToPose unavailable in mapping mode')
@@ -366,7 +388,7 @@ class Manager(Node):
                 msg.pose.covariance[i*6+i] = v
 
             def publish():
-                if self.initial_pub.get_subscription_count() < 1:
+                if not self.initial_pose_ready_for_publish():
                     raise ValueError('Initial pose subscriber is unavailable')
                 msg.header.stamp = self.get_clock().now().to_msg()
                 self.ready = False
@@ -612,72 +634,9 @@ class Manager(Node):
                 except ProcessLookupError:
                     pass
         self.status_pub.publish(String(data=json.dumps(self.status(), allow_nan=False)))
-
-    def command(self, request, response):
-        try:
-            if len(request.arguments_json) > 3_000_000:
-                raise ValueError('RPC argument size exceeds limit')
-            args = json.loads(request.arguments_json or '{}')
-            if not isinstance(args, dict):
-                raise ValueError('Arguments must be an object')
-            op = request.operation
-            data = {}
-            if op == 'status':
-                data = self.status()
-            elif op == 'list_maps':
-                data = {'maps': list_maps(self.root)}
-            elif op == 'load_grid':
-                directory_at(self.root, args.get('directory'))
-                data = read_grid(self.root, args['directory'])
-            elif op == 'preview_pcd':
-                # Loading a large file is an idle-only operation.
-                if self.running() or self.external_navigation():
-                    raise ValueError('Stop navigation before loading static PCD preview')
-                directory = directory_at(self.root, args.get('directory'))
-                pcd = (_regular(directory, within(directory, args['pcd']), MAX_PCD_BYTES)
-                       if args.get('pcd') else map_pcd(directory))
-                if not pcd or pcd.suffix.lower() != '.pcd':
-                    raise ValueError('PCD not found')
-                xyz = read_pcd(pcd)
-                header = Header(frame_id=self.frame, stamp=self.get_clock().now().to_msg())
-                self.preview_pub.publish(make_cloud(header, xyz))
-                data = {'points': len(xyz), 'file': pcd.name}
-            elif op == 'save_grid':
-                if not self.edit or self.running() or self.external_navigation():
-                    raise ValueError('Map writing disabled or navigation still running')
-                directory_at(self.root, args.get('directory'))
-                data = save_grid(self.root, args['directory'], args['revision'], args['cells'],
-                                 args['mask'], args['name'])
-            elif op == 'start':
-                data = self.start(args)
-            elif op == 'initialpose':
-                data = self.request_pose(args, True)
-            elif op == 'goal':
-                data = self.request_pose(args, False)
-            elif op == 'gps_goal':
-                data = self.request_gps(args)
-            elif op == 'area_search':
-                data = self.request_area(args)
-            elif op == 'cancel':
-                self.require_control()
-                self.cancel()
-            elif op == 'save_map':
-                self.require_control()
-                self.require_running()
-                self.save(False)
-            elif op == 'stop':
-                self.stop()
-            elif op == 'stop_without_save':
-                if args.get('confirm') != 'STOP WITHOUT SAVING':
-                    raise ValueError('Explicit discard confirmation required')
-                self.stop(True)
-            else:
-                raise ValueError('Unknown operator command')
-            response.success, response.message = True, 'Request processed; check status for asynchronous completion'
-            response.result_json = json.dumps(data, allow_nan=False)
-        except Exception as exc:
-            response.success, response.message, response.result_json = False, str(exc), '{}'
-        return response
+        if self.task_message != self.last_log:
+            self.last_log = self.task_message
+            self.log_pub.publish(String(data=json.dumps({'level': 'error' if self.task_state in ('error', 'aborted') else 'info', 'message': self.last_log})))
 
     def close(self):
         if self.running():
