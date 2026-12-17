@@ -118,3 +118,8 @@ Measure velocity_publish, control loop duration, missed cycles, snapshot
 expiration and odom age with no client, paths-only and live-cloud views.
 Do not merge to the production branch until ROS/TypeScript compilation,
 service contract, layout, HIL/robot and load tests pass.
+
+
+## Static PCD and 3D draft selection
+
+Select a PCD map directory or PCD file to load a static preview asynchronously; the same active PCD can be previewed while navigation is waiting for initial pose or running. Only one preview is cached; selecting another map invalidates the prior preview when loading begins. The preview adds a visualization-only `robot_1/operator_preview` child of `robot_1/map`; it does NOT publish `map -> odom`. In 3D choose `robot_1/map` as Fixed and Display frame, and enable `/robot_1/operator/preview_cloud`. The native 3D Publish tools must use `/robot_1/operator/pick_initialpose` (2D pose estimate) and `/robot_1/operator/pick_goal` (2D pose). Only these two client publish topics are whitelisted. They relay validated map-frame pose drafts to the control panel, never to Nav2 or localization directly. Check Z manually, confirm the coordinates and click Send. `allow_motion:=false` still permits initial pose with `allow_control:=true`. No native 3D publish directly to `/initialpose`, `/goal_pose`, or `/cmd_vel` is authorized. Rebuild both the operator ROS package and extension and reimport the updated layout. Binary and ASCII PCD remain supported; binary_compressed is not supported by the preview reader.

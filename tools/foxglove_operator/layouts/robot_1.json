@@ -52,7 +52,7 @@
         }
       },
       "cameraState": {
-        "perspective": true,
+        "perspective": false,
         "target": [
           0,
           0,
@@ -68,7 +68,7 @@
         "near": 0.5,
         "far": 5000
       },
-      "followMode": "follow-pose",
+      "followMode": "follow-none",
       "scene": {},
       "transforms": {
         "frame:robot_1/base_link": {
@@ -76,19 +76,24 @@
         },
         "frame:robot_1/odom": {
           "visible": true
+        },
+        "frame:robot_1/operator_preview": {
+          "visible": false
         }
       },
       "publish": {
-        "type": "point",
-        "poseTopic": "/move_base_simple/goal",
-        "pointTopic": "/clicked_point",
-        "poseEstimateTopic": "/initialpose",
+        "type": "poseEstimate",
+        "poseTopic": "/robot_1/operator/pick_goal",
+        "pointTopic": "/robot_1/operator/pick_point_disabled",
+        "poseEstimateTopic": "/robot_1/operator/pick_initialpose",
         "poseEstimateXDeviation": 0.5,
         "poseEstimateYDeviation": 0.5,
         "poseEstimateThetaDeviation": 0.26179939
       },
       "synchronize": false,
-      "imageMode": {}
+      "imageMode": {},
+      "followTf": "robot_1/map",
+      "fixedFrame": "robot_1/map"
     },
     "Plot!3lz7g3g": {
       "paths": [
