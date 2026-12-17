@@ -14,7 +14,7 @@ for _nx_setup in /opt/ros/humble/setup.bash \
  [[ -r "$_nx_setup" ]] || { echo "Missing setup: $_nx_setup"; return 1; }
  source "$_nx_setup" || return 1
 done
-export RMW_IMPLEMENTATION="${_nx_rmw:-rmw_cyclonedds_cpp}"
+export RMW_IMPLEMENTATION="${_nx_rmw:-${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}}"
 [[ "$RMW_IMPLEMENTATION" == rmw_cyclonedds_cpp ]] || { echo 'Real Unitree driver requires Cyclone DDS; use a separate shell with the intended DDS configuration.'; return 1; }
 if [[ -n "$_nx_uri_override" ]]; then
  export CYCLONEDDS_URI="$_nx_uri_override"

@@ -6,6 +6,8 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, TextSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+from robot_launch.bringup import mavros
+from robot_launch.bringup.source import ComponentSource
 
 
 def generate_launch_description():
@@ -15,7 +17,14 @@ def generate_launch_description():
         DeclareLaunchArgument('use_go2w_driver', default_value='true'),
         DeclareLaunchArgument('use_mid360', default_value='true'),
         DeclareLaunchArgument('use_foxglove', default_value='true'),
+        DeclareLaunchArgument('use_mavros', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
+        DeclareLaunchArgument('foxglove_address', default_value='0.0.0.0'),
         DeclareLaunchArgument('navigation_params_file', default_value=''),
+        IncludeLaunchDescription(
+            ComponentSource(mavros.generate_launch_description),
+            launch_arguments={'robot_namespace': ns, 'fcu_url': LaunchConfiguration('fcu_url')}.items(),
+            condition=IfCondition(LaunchConfiguration('use_mavros'))),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([
                 FindPackageShare('go2w_driver'), 'launch', 'go2w_driver.launch.py'])),
@@ -39,5 +48,6 @@ def generate_launch_description():
                 'robot_namespace': ns,
                 'use_foxglove': LaunchConfiguration('use_foxglove'),
                 'navigation_params_file': LaunchConfiguration('navigation_params_file'),
+                'foxglove_address': LaunchConfiguration('foxglove_address'),
             }.items()),
     ])

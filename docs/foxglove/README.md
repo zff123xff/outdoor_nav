@@ -61,8 +61,8 @@ npm run local-install
 ```
 
 Restart Foxglove Studio, add the **Outdoor Nav Studio** custom panel, and
-connect to `ws://<robot-wifi-ip>:8765`. For an untrusted or shared network,
-use an SSH tunnel:
+connect to `ws://<robot-wifi-ip>:8765` on a trusted operator LAN. To bind the
+bridge only to loopback, start with `foxglove_address:=127.0.0.1` and use an SSH tunnel:
 
 ```bash
 ssh -N -L 8765:127.0.0.1:8765 nhy@<robot-wifi-ip>

@@ -60,7 +60,7 @@ class TelemetryBridge(Node):
         cloud_fallback = str(self.get_parameter('cloud_input_fallback').value)
         if cloud_fallback and cloud_fallback != cloud_input:
             self.create_subscription(PointCloud2, cloud_fallback, self._cloud_callback, qos_profile_sensor_data)
-        self.create_subscription(PointCloud2, 'pcd_map', self._static_cloud_callback, static_qos)
+        self.create_subscription(PointCloud2, 'pcd_map', self._static_cloud_callback, qos_profile_sensor_data)
         self.create_subscription(Odometry, 'odom', self._odom_callback, qos_profile_sensor_data)
         map_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(OccupancyGrid, 'local_costmap/costmap',

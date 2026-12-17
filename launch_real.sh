@@ -18,6 +18,7 @@ Usage: bash launch_real.sh [robot_namespace:=robot_1]
        bash launch_real.sh --full-stack nav_mode:=gps_navigation|lidar_mapping|network_nav
                           [fcu_url:=/dev/ttyACM0:230400]
        bash launch_real.sh --describe-mode [nav_mode:=...]
+       bash launch_real.sh foxglove_address:=127.0.0.1
 
 Default startup runs only Go2-W and MID360 hardware drivers. Start navigation
 from map_editor after selecting a mode and submitting a task.
@@ -50,7 +51,7 @@ HELP
         --full-stack) full_stack=true ;;
         nav_mode:=*) mode="${argument#nav_mode:=}"; launch_args+=("$argument") ;;
         robot_namespace:=*) namespace="${argument#robot_namespace:=}"; launch_args+=("$argument") ;;
-        use_go2w_driver:=*|use_mid360:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
+        use_go2w_driver:=*|use_mid360:=*|use_mavros:=*|use_foxglove:=*|foxglove_address:=*|navigation_params_file:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
         describe_mode:=true) describe=true; launch_args+=("$argument") ;;
         *) launch_args+=("$argument") ;;
     esac
