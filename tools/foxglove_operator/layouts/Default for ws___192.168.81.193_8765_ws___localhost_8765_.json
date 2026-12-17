@@ -1,0 +1,172 @@
+{
+  "configById": {
+    "3D!3uzxvs8": {
+      "topics": {
+        "/robot_1/teb_markers": {
+          "visible": true
+        },
+        "/robot_1/local_costmap/costmap": {
+          "visible": true
+        },
+        "/robot_1/global_path": {
+          "visible": true
+        },
+        "/robot_1/plan": {
+          "visible": true
+        },
+        "/robot_1/teb_candidate_plan": {
+          "visible": true
+        },
+        "/robot_1/teb_global_plan": {
+          "visible": true
+        },
+        "/robot_1/teb_local_plan": {
+          "visible": true
+        },
+        "/robot_1/goal_pose": {
+          "visible": true
+        },
+        "/robot_1/odom": {
+          "visible": true
+        },
+        "/robot_1/teb_poses": {
+          "visible": true
+        }
+      },
+      "layers": {
+        "96d7cb16-1b4a-4bbf-8b0e-b9f5c1ba2240": {
+          "layerId": "foxglove.Grid",
+          "instanceId": "96d7cb16-1b4a-4bbf-8b0e-b9f5c1ba2240"
+        }
+      },
+      "cameraState": {
+        "perspective": true,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {
+        "frame:robot_1/base_link": {
+          "visible": true
+        },
+        "frame:robot_1/odom": {
+          "visible": true
+        }
+      },
+      "publish": {
+        "type": "point",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "synchronize": false,
+      "imageMode": {}
+    },
+    "Plot!3lz7g3g": {
+      "paths": [
+        {
+          "value": "/robot_1/cmd_vel.linear.x",
+          "enabled": true,
+          "color": "#4e98e2",
+          "id": "2bc5b351-13b9-4651-a181-ea0bf8dca96b"
+        },
+        {
+          "value": "/robot_1/cmd_vel.linear.y",
+          "enabled": true,
+          "color": "#f5774d",
+          "id": "2b1dbba7-42d0-4870-b45e-d3040233e054"
+        },
+        {
+          "value": "/robot_1/cmd_vel.linear.z",
+          "enabled": true,
+          "color": "#f7df71",
+          "id": "38b96c8a-755d-4d2b-925e-e8d103383fcb"
+        }
+      ],
+      "showLegend": false,
+      "foxglovePanelTitle": "/robot_1/cmd_vel"
+    },
+    "Plot!2pxzknd": {
+      "paths": [
+        {
+          "value": "/robot_1/cmd_vel.angular.x",
+          "enabled": true,
+          "color": "#5cd6a9",
+          "id": "ee70fdf9-6263-4748-8aee-4fe3b67dc828"
+        },
+        {
+          "value": "/robot_1/cmd_vel.angular.y",
+          "enabled": true,
+          "color": "#61cbff",
+          "id": "576c1fdc-9c00-4702-bf65-80fc43d81145"
+        },
+        {
+          "value": "/robot_1/cmd_vel.angular.z",
+          "enabled": true,
+          "color": "#a395e2",
+          "id": "8fff1c4a-cffc-411d-8b16-34616eb992d1"
+        }
+      ],
+      "showLegend": false,
+      "foxglovePanelTitle": "/robot_1/cmd_vel"
+    },
+    "RawMessages!3iz14md": {
+      "topicPath": "/foxglove_bridge/sysinfo"
+    },
+    "outdoor-nav-studio.outdoor-nav-studio!3cbv5gt": {},
+    "Tab!3ssda00": {
+      "activeTabIdx": 0,
+      "tabs": [
+        {
+          "title": "Overview",
+          "layout": {
+            "direction": "column",
+            "first": {
+              "direction": "row",
+              "first": "3D!3uzxvs8",
+              "second": {
+                "direction": "column",
+                "first": "Plot!3lz7g3g",
+                "second": "Plot!2pxzknd",
+                "splitPercentage": 50
+              },
+              "splitPercentage": 60
+            },
+            "second": "RawMessages!3iz14md",
+            "splitPercentage": 80
+          }
+        },
+        {
+          "title": ""
+        }
+      ]
+    }
+  },
+  "layout": {
+    "direction": "row",
+    "first": "outdoor-nav-studio.outdoor-nav-studio!3cbv5gt",
+    "second": "Tab!3ssda00",
+    "splitPercentage": 36.19904007096505
+  },
+  "globalVariables": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "userNodes": {}
+}
