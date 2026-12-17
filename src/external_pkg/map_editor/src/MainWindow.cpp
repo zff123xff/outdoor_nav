@@ -2547,10 +2547,13 @@ void MainWindow::startMode()
                      QStringLiteral("use_foxglove:=false")};
     if (!rosBridge_->navigationParamsFile().trimmed().isEmpty())
         args << QStringLiteral("params_file:=") + rosBridge_->navigationParamsFile().trimmed();
-    // GPS navigation consumes the existing FCU data; never start MAVROS
-    // or rewrite the flight controller origin as part of mode startup.
-    if (mode == QStringLiteral("gps_navigation"))
-        args << QStringLiteral("use_mavros:=false") << QStringLiteral("use_auto_origin:=false");
+    // MAVROS belongs to hardware startup; only real GPS navigation sets
+    // the PX4 origin using the selected navigation reference.
+    if (mode == QStringLiteral("gps_navigation")) {
+        args << QStringLiteral("use_mavros:=false")
+             << (rosBridge_->simulationMode() ? QStringLiteral("use_auto_origin:=false")
+                                              : QStringLiteral("use_auto_origin:=true"));
+    }
     if (mode == QStringLiteral("lidar_mapping")) {
         if (mapOutputEdit_->text().trimmed().isEmpty()) {
             appendOperationLog(tr("雷达建图需要地图输出目录"));

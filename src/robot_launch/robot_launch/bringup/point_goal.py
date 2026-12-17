@@ -44,8 +44,8 @@ def generate_launch_description():
     )
     declare_use_auto_origin = DeclareLaunchArgument(
         "use_auto_origin",
-        default_value="false",
-        description="Explicit opt-in to writing the PX4 origin; disabled for normal GPS startup.",
+        default_value="true",
+        description="Set and verify the PX4 origin from the navigation reference at GPS startup.",
     )
     declare_fcu_url = DeclareLaunchArgument(
         "fcu_url",
@@ -187,9 +187,8 @@ def generate_launch_description():
                     "mavros_ns": ns,
                 }
             ],
-            # auto_set_gp_origin 需要 mavros（set_gp_origin/gp_origin 话题）；
-            # 仿真时（use_mavros=false）记得同时传 use_auto_origin:=false，
-            # 否则它会因发不到话题空转重试后退出（无害，但刷日志）。
+            # MAVROS is normally already running in the hardware stack.
+            # Disable origin writes in simulation (use_auto_origin:=false).
             condition=IfCondition(use_auto_origin),
         )]
 
