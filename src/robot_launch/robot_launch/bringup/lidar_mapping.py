@@ -114,7 +114,7 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_area_search', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('use_mid360', default_value='true'),
         DeclareLaunchArgument('use_go2w_driver', default_value='true'),
-        DeclareLaunchArgument('use_foxglove', default_value='true'),
+        DeclareLaunchArgument('use_foxglove', default_value='false'),
         DeclareLaunchArgument('area_search_config', default_value=os.path.join(
             get_package_share_directory('co_search_nav'), 'config', 'area_search.yaml')),
         OpaqueFunction(function=_validate_inputs),

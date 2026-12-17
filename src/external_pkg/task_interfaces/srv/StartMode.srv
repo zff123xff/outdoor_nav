@@ -1,0 +1,14 @@
+string mode
+string map_directory
+string map_source
+string pcd_path
+string tomogram_path
+string map_output_dir
+string old_map_path
+bool enable_area_search
+bool pcd_only
+---
+bool success
+string message
+string active_mode
+int32 launch_pid

@@ -1,0 +1,9 @@
+float64 center_x
+float64 center_y
+float64 length_m
+float64 width_m
+float64 yaw_deg
+---
+bool success
+string message
+string task_id

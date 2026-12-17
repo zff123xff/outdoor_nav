@@ -283,15 +283,14 @@ def generate_launch_description():
         description='Publish selected input odometry relayed in base_link coordinates.')
     declare_use_foxglove = DeclareLaunchArgument(
         "use_foxglove",
-        default_value="true",
-        description="Start foxglove_bridge for Foxglove Studio.",
+        default_value="false",
+        description="Deprecated: bridge is started by hardware.launch.py.",
     )
 
     ns = LaunchConfiguration("robot_namespace")
     params_file = LaunchConfiguration("params_file")
     use_sim_time = ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)
     use_mid360 = LaunchConfiguration("use_mid360")
-    use_foxglove = LaunchConfiguration("use_foxglove")
 
     sim_time_param = {"use_sim_time": use_sim_time}
 
@@ -426,64 +425,7 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('use_straight_planner')),
     )
 
-    # foxglove_bridge for Foxglove Studio. Stays at the ROOT namespace; the
-    # topic_whitelist is built per-robot from the launch namespace, so only
-    # /{robot_namespace}/... topics are forwarded (same set as the previous
-    # single-robot whitelist, just namespaced).
-    #
-    # IMPORTANT: the whitelist must be a LIST OF LISTS OF SUBSTITUTIONS, e.g.
-    # [TextSubstitution("^/"), ns, TextSubstitution("/tf$")]. launch_ros
-    # evaluates that shape into a string_array at runtime. Do NOT use an
-    # f-string on `ns` (it serializes the LaunchConfiguration object, not its
-    # value), and do NOT pass an empty [] (humble launch_ros normalizes an
-    # empty list to () and raises "Expected 'value' ... but got '()'").
-    #
-    # NOTE: the regex must start with "^/" — foxglove matches against the
-    # fully-qualified topic name INCLUDING its leading slash (e.g. the odom
-    # topic is "/robot_a/odom"), so "^robot_a/odom$" (missing the slash)
-    # matches NOTHING and the bridge silently forwards no topics.
-    # (Exception: /tf and /tf_static stay at ROOT — see topic_whitelist.)
-    def _wl(pattern):
-        return [TextSubstitution(text='^/'), ns, TextSubstitution(text=pattern)]
-
-    foxglove_bridge_node = Node(
-        package="foxglove_bridge",
-        executable="foxglove_bridge",
-        name="foxglove_bridge",
-        output="screen",
-        parameters=[
-            {
-                "port": 8765,
-                "address": "0.0.0.0",
-                "topic_whitelist": [
-                    # /tf and /tf_static are published on the ROOT topics:
-                    # tf2_ros broadcasters hardcode the ABSOLUTE topic name
-                    # ("/tf", "/tf_static"), independent of the node
-                    # namespace — only the FRAMES inside are per-robot
-                    # (robot_a/map, robot_a/odom, ...). So these two must be
-                    # whitelisted at root ("^/tf$"), NOT under /{ns}/.
-                    # Namespacing them (as my earlier ^/robot_a/ version did)
-                    # matches nothing and foxglove silently gets no TF at all.
-                    "^/tf$",
-                    "^/tf_static$",
-                    _wl('/odom$'),
-                    _wl('/local_costmap/costmap$'),
-                    _wl('/received_global_plan$'),
-                    _wl('/plan$'),
-                    _wl('/lookahead_point$'),
-                    _wl('/lookahead_collision_arc$'),
-                    _wl('/goal_pose$'),
-                    _wl('/cmd_vel$'),
-                ],
-                "service_whitelist": ["(?!)"],
-                "client_topic_whitelist": ["(?!)"],
-                "param_whitelist": ["(?!)"],
-                "capabilities": ["connectionGraph"],
-                "tls": False,
-            }
-        ],
-        condition=IfCondition(use_foxglove),
-    )
+    # Foxglove Bridge is started by the always-on hardware manager layer.
 
     def _lifecycle_manager(context):
         names = ['controller_server']
@@ -524,6 +466,5 @@ def generate_launch_description():
             controller_server_node,
             straight_planner_node,
             OpaqueFunction(function=_lifecycle_manager),
-            foxglove_bridge_node,
         ]
     )

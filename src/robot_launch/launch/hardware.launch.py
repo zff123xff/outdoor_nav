@@ -1,4 +1,4 @@
-"""Start one Go2-W driver and one namespaced MID360 driver."""
+"""Start hardware once plus the always-on robot manager and Foxglove bridge."""
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
@@ -14,6 +14,8 @@ def generate_launch_description():
         DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
         DeclareLaunchArgument('use_go2w_driver', default_value='true'),
         DeclareLaunchArgument('use_mid360', default_value='true'),
+        DeclareLaunchArgument('use_foxglove', default_value='true'),
+        DeclareLaunchArgument('navigation_params_file', default_value=''),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([
                 FindPackageShare('go2w_driver'), 'launch', 'go2w_driver.launch.py'])),
@@ -30,4 +32,12 @@ def generate_launch_description():
                      FindPackageShare('livox_ros_driver2'), 'config', 'MID360_config.json']),
                  'cmdline_input_bd_code': 'livox0000000001',
              }], condition=IfCondition(LaunchConfiguration('use_mid360'))),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(PathJoinSubstitution([
+                FindPackageShare('robot_manager'), 'launch', 'robot_manager.launch.py'])),
+            launch_arguments={
+                'robot_namespace': ns,
+                'use_foxglove': LaunchConfiguration('use_foxglove'),
+                'navigation_params_file': LaunchConfiguration('navigation_params_file'),
+            }.items()),
     ])

@@ -36,7 +36,7 @@ COMMON = (
     Component('lifecycle_manager_navigation', 'activate only this mode lifecycle nodes'),
     Component('twist_mux', 'cmd_vel_nav / cmd_vel_remote -> cmd_vel'),
     Component('remote_override', 'control/body_cmd -> cmd_vel_remote'),
-    Component('foxglove_bridge', 'read-only visualization', switch='use_foxglove'),
+    Component('robot_manager + foxglove_bridge', 'always-on hardware layer; manager services and rate-limited visualization'),
 )
 NEW_COORDINATION = (
     Component('localization_readiness', 'odom / TF / cloud freshness', 'implemented'),
@@ -103,7 +103,7 @@ MODES = {
 # GPS mode uses the gate with legacy task admission; new modes also require
 # an exclusive coordinator lease once their primitive executors are integrated.
 SWITCH_DEFAULTS = {
-    'use_go2w_driver': True, 'use_mid360': True, 'use_foxglove': True,
+    'use_go2w_driver': True, 'use_mid360': True,
     'mqtt': False, 'inspection_search_mode': False,
 }
 

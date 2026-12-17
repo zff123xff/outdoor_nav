@@ -1,55 +1,22 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>robot_launch</name>
-  <version>0.1.0</version>
+  <name>robot_launch</name><version>0.1.0</version>
   <description>Launch files and Nav2 parameters for simulation / outdoor bringup.</description>
-  <maintainer email="todo@example.com">todo</maintainer>
-  <license>Apache-2.0</license>
-
-  <exec_depend>ament_index_python</exec_depend>
-  <exec_depend>launch</exec_depend>
-  <exec_depend>launch_ros</exec_depend>
-  <exec_depend>task_pipeline</exec_depend>
-  <exec_depend>nav_coordination</exec_depend>
-  <exec_depend>yolo_detector</exec_depend>
-  <exec_depend>rtmp_image_bridge</exec_depend>
-  <exec_depend>patrol_node</exec_depend>
-  <exec_depend>rclpy</exec_depend>
-  <exec_depend>rcl_interfaces</exec_depend>
-  <exec_depend>python3-yaml</exec_depend>
-  <exec_depend>geometry_msgs</exec_depend>
-  <exec_depend>std_msgs</exec_depend>
-  <exec_depend>geographic_msgs</exec_depend>
-  <exec_depend>lifecycle_msgs</exec_depend>
-  <exec_depend>std_srvs</exec_depend>
-  <exec_depend>sensor_msgs</exec_depend>
-  <exec_depend>sensor_msgs_py</exec_depend>
-  <exec_depend>python3-numpy</exec_depend>
-  <exec_depend>nav2_msgs</exec_depend>
-  <exec_depend>nav_msgs</exec_depend>
-  <exec_depend>tf2_ros</exec_depend>
-  <exec_depend>tf2_msgs</exec_depend>
-  <exec_depend>nav2_lifecycle_manager</exec_depend>
-  <exec_depend>nav2_controller</exec_depend>
-  <exec_depend>nav2_straight_planner</exec_depend>
-  <exec_depend>nav2_costmap_2d</exec_depend>
-  <exec_depend>rviz2</exec_depend>
-  <exec_depend>twist_mux</exec_depend>
-  <exec_depend>livox_ros_driver2</exec_depend>
-  <exec_depend>nav2_input_bridge</exec_depend>
-  <exec_depend>mavros</exec_depend>
-  <exec_depend>mavros_msgs</exec_depend>
-  <exec_depend>ros2can</exec_depend>
-
-  <exec_depend>co_search_nav</exec_depend>
-  <exec_depend>lio_backend</exec_depend>
-  <exec_depend>nav2_planner</exec_depend>
-  <exec_depend>nav2_navfn_planner</exec_depend>
-  <exec_depend>nav2_net_system</exec_depend>
-  <exec_depend>nav2_amcl</exec_depend>
+  <maintainer email="todo">todo</maintainer><license>Apache-2.0</license>
+  <exec_depend>ament_index_python</exec_depend><exec_depend>launch</exec_depend><exec_depend>launch_ros</exec_depend>
+  <exec_depend>robot_manager</exec_depend><exec_depend>task_pipeline</exec_depend><exec_depend>nav_coordination</exec_depend>
+  <exec_depend>yolo_detector</exec_depend><exec_depend>rtmp_image_bridge</exec_depend><exec_depend>patrol_node</exec_depend>
+  <exec_depend>rclpy</exec_depend><exec_depend>rcl_interfaces</exec_depend><exec_depend>python3-yaml</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend><exec_depend>std_msgs</exec_depend><exec_depend>geographic_msgs</exec_depend>
+  <exec_depend>lifecycle_msgs</exec_depend><exec_depend>std_srvs</exec_depend><exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>sensor_msgs_py</exec_depend><exec_depend>python3-numpy</exec_depend><exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend><exec_depend>tf2_ros</exec_depend><exec_depend>tf2_msgs</exec_depend>
+  <exec_depend>nav2_lifecycle_manager</exec_depend><exec_depend>nav2_controller</exec_depend>
+  <exec_depend>nav2_straight_planner</exec_depend><exec_depend>nav2_costmap_2d</exec_depend><exec_depend>rviz2</exec_depend>
+  <exec_depend>twist_mux</exec_depend><exec_depend>livox_ros_driver2</exec_depend><exec_depend>nav2_input_bridge</exec_depend>
+  <exec_depend>mavros</exec_depend><exec_depend>mavros_msgs</exec_depend><exec_depend>ros2can</exec_depend>
+  <exec_depend>co_search_nav</exec_depend><exec_depend>lio_backend</exec_depend><exec_depend>nav2_planner</exec_depend>
+  <exec_depend>nav2_navfn_planner</exec_depend><exec_depend>nav2_net_system</exec_depend><exec_depend>nav2_amcl</exec_depend>
   <exec_depend>nav2_map_server</exec_depend>
-
-  <export>
-    <build_type>ament_python</build_type>
-  </export>
+  <export><build_type>ament_python</build_type></export>
 </package>

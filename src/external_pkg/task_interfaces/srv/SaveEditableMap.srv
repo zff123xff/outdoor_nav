@@ -1,0 +1,8 @@
+string relative_directory
+string output_name
+nav_msgs/OccupancyGrid map
+uint8[] keepout_mask
+---
+bool success
+string message
+string saved_relative_directory

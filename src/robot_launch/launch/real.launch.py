@@ -50,7 +50,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_auto_origin', default_value='auto'),
         DeclareLaunchArgument('use_mid360', default_value='true'),
         DeclareLaunchArgument('use_go2w_driver', default_value='true'),
-        DeclareLaunchArgument('use_foxglove', default_value='true'),
+        DeclareLaunchArgument('use_foxglove', default_value='false'),
         DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
         DeclareLaunchArgument('mqtt', default_value='false'),
         DeclareLaunchArgument('address', default_value='tcp://127.0.0.1:1883'),

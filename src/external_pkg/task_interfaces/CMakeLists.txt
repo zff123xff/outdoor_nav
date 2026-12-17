@@ -5,6 +5,7 @@ find_package(rosidl_default_generators REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/SearchArea.msg" "msg/Task.msg" "msg/TaskStatus.msg"
   "msg/ExploreIndoorTask.msg" "msg/RoadNetworkTask.msg" "msg/TaskCommandV2.msg"
@@ -13,6 +14,11 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/MultiPoint.action" "action/AreaSearch.action" "action/InspectTargets.action"
   "action/ApproachTarget.action"
   "srv/AcquireTask.srv" "srv/ReleaseTask.srv" "srv/RenewTask.srv"
-  DEPENDENCIES sensor_msgs std_msgs geometry_msgs)
+  "srv/ManagerStatus.srv" "srv/ListMaps.srv" "srv/StartMode.srv" "srv/StopMode.srv"
+  "srv/SetInitialPose.srv" "srv/SendGoal.srv" "srv/SendGpsGoal.srv"
+  "srv/StartAreaSearch.srv" "srv/CancelTask.srv" "srv/SaveMap.srv"
+  "srv/LoadEditableMap.srv" "srv/SaveEditableMap.srv"
+  "srv/LoadRoadNetwork.srv" "srv/SaveRoadNetwork.srv"
+  DEPENDENCIES sensor_msgs std_msgs geometry_msgs nav_msgs)
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()

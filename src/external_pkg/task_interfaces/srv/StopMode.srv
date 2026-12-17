@@ -1,0 +1,4 @@
+bool save_mapping
+---
+bool success
+string message

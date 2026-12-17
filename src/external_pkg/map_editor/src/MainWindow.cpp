@@ -2072,33 +2072,17 @@ QString MainWindow::navigationPath(const QString &path)
     return selectedPath == QLatin1String(".") ? projectRoot : QDir(projectRoot).filePath(selectedPath);
 }
 
-// The robot's ~/.bashrc leaves the DDS middleware untouched for non-interactive
-// shells (it returns at the "if not running interactively" guard), so commands
-// sent over ssh with `bash -lc` never inherit it. Reproduce the
-// "codex-go2w-dog-dds" block from ~/.bashrc explicitly: the navigation stack
-// must use the same middleware and network interface as the hardware stack
-// started by hardware.launch.py.
-//
-// The third-party workspace matters as much as the middleware choice: fast_lio
-// subscribes to unitree_go messages, and rosidl resolves the serialization
-// library by bare file name (dlopen without a path), so unitree_go only works
-// through the RUNPATH of the binary when LD_LIBRARY_PATH also carries its lib
-// directory. Without it rcl reports "type_support is null" under CycloneDDS
-// (libunitree_go__rosidl_typesupport_introspection_cpp.so) or a missing
-// libunitree_go__rosidl_typesupport_fastrtps_cpp.so under Fast DDS, and
-// fast_lio aborts at subscription time.
-// Keep this in sync with ~/.bashrc on the robot.
+// Remote Map Editor compatibility path. The robot's internal DDS is now
+// restricted to the wired Go2-W/MID360 interface; Wi-Fi is reserved for SSH
+// and Foxglove WebSocket transport and must not join the DDS participant set.
 QString MainWindow::remoteDdsEnvironment() const
 {
     return QStringLiteral(
                "export RMW_IMPLEMENTATION=\"${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}\" && "
                "export GO2W_NET_IFACE=\"${GO2W_NET_IFACE:-%1}\" && "
-               "if [[ -r /sys/class/net/$GO2W_NET_IFACE/carrier && "
-               "\"$(cat /sys/class/net/$GO2W_NET_IFACE/carrier)\" == 1 ]]; then "
-               "export CYCLONEDDS_URI=\"file://$HOME/cyclonedds-dog.xml\"; "
-               "else "
-               "export CYCLONEDDS_URI=\"file://$HOME/cyclonedds-wifi.xml\"; "
-               "fi && "
+               "export CYCLONEDDS_URI=\"<CycloneDDS><Domain><General><Interfaces>"
+               "<NetworkInterface name=\\\"$GO2W_NET_IFACE\\\" multicast=\\\"true\\\" />"
+               "</Interfaces><AllowMulticast>spdp</AllowMulticast></General></Domain></CycloneDDS>\" && "
                "_unitree_setup=\"$HOME/ww/3rd/unitree_ros2/cyclonedds_ws/install/local_setup.bash\" && "
                "if [[ -r \"$_unitree_setup\" ]]; then source \"$_unitree_setup\"; fi && "
                "unset _unitree_setup && ")
