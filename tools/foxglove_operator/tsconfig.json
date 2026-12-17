@@ -1,19 +1,18 @@
 {
   "extends": "create-foxglove-extension/tsconfig/tsconfig.json",
-  "include": [
-    "src/**/*"
-  ],
+  "include": ["./src/**/*"],
   "compilerOptions": {
-    "rootDir": "src",
-    "outDir": "dist",
-    "lib": [
-      "es2020",
-      "dom"
-    ],
+    "rootDir": "./src",
+    "outDir": "./dist",
+    "lib": ["dom"],
     "composite": false,
     "declaration": false,
-    "strict": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitAny": true,
     "noImplicitReturns": true,
-    "skipLibCheck": true
+    "noUncheckedIndexedAccess": false,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "forceConsistentCasingInFileNames": true
   }
 }

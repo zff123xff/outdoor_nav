@@ -1,0 +1,729 @@
+import type { PanelExtensionContext } from "@foxglove/extension";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, PointerEvent, ReactElement } from "react";
+import { createRoot } from "react-dom/client";
+
+type Grid = {
+  header: { frame_id: string };
+  info: {
+    resolution: number; width: number; height: number;
+    origin: { position: { x: number; y: number; z: number }; orientation: { x: number; y: number; z: number; w: number } };
+  };
+  data: number[] | Int8Array;
+};
+type Pose2D = { x: number; y: number; z?: number; yaw: number };
+type RoadNode = { id: string; x: number; y: number; z: number; attributes: Record<string, unknown> };
+type RoadEdge = { id: string; from: string; to: string; width_m: number; speed_limit_mps: number; direction: "both" | "forward" | "reverse"; attributes: Record<string, unknown> };
+type RoadGraph = { version: 1; frame_id: string; nodes: RoadNode[]; edges: RoadEdge[] };
+type Snapshot = { grid: Grid; mask: number[]; graph: RoadGraph };
+type LogRow = { level: string; message: string };
+
+const styles: Record<string, CSSProperties> = {
+  root: { height: "100%", overflow: "auto", padding: 12, color: "var(--color-text-primary)", fontFamily: "sans-serif", fontSize: 13 },
+  row: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 },
+  field: { display: "flex", flexDirection: "column", gap: 3, minWidth: 110, flex: 1 },
+  input: { width: "100%", boxSizing: "border-box", minHeight: 30, padding: "4px 7px", border: "1px solid var(--color-border)", borderRadius: 4, background: "var(--color-panel)", color: "var(--color-text-primary)" },
+  button: { minHeight: 30, padding: "5px 10px", border: "1px solid var(--color-border)", borderRadius: 4, background: "var(--color-button-background)", color: "var(--color-text-primary)", cursor: "pointer" },
+  primary: { background: "var(--color-accent)", color: "white", border: "1px solid var(--color-accent)" },
+  danger: { background: "#7f1d1d", color: "white", border: "1px solid #7f1d1d" },
+  panel: { border: "1px solid var(--color-border)", borderRadius: 6, padding: 10, marginBottom: 10 },
+  muted: { color: "var(--color-text-secondary)", fontSize: 11 },
+  tab: { padding: "7px 12px", border: "1px solid var(--color-border)", borderRadius: 4, background: "transparent", color: "var(--color-text-primary)", cursor: "pointer" },
+  activeTab: { padding: "7px 12px", border: "1px solid var(--color-accent)", borderRadius: 4, background: "var(--color-accent)", color: "white", cursor: "pointer" },
+  canvas: { display: "block", width: "100%", height: 480, background: "#151a22", border: "1px solid var(--color-border)", borderRadius: 4, touchAction: "none", cursor: "crosshair" },
+};
+
+function yawOf(q: Grid["info"]["origin"]["orientation"]): number {
+  return Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
+}
+function normalizeGrid(value: unknown): Grid {
+  const grid = value as Grid;
+  return { ...grid, data: Array.from(grid.data ?? []) };
+}
+function bresenham(a: {x:number;y:number}, b: {x:number;y:number}): Array<{x:number;y:number}> {
+  const result: Array<{x:number;y:number}> = [];
+  let x=a.x, y=a.y;
+  const dx=Math.abs(b.x-a.x), sx=a.x<b.x?1:-1;
+  const dy=-Math.abs(b.y-a.y), sy=a.y<b.y?1:-1;
+  let error=dx+dy;
+  while(true) {
+    result.push({x,y});
+    if(x===b.x&&y===b.y) break;
+    const e2=2*error;
+    if(e2>=dy){error+=dy;x+=sx;}
+    if(e2<=dx){error+=dx;y+=sy;}
+  }
+  return result;
+}
+function inPolygon(x:number,y:number,points:Array<{x:number;y:number}>):boolean {
+  let inside=false;
+  for(let i=0,j=points.length-1;i<points.length;j=i++){
+    const a=points[i]!,b=points[j]!;
+    if((a.y>y)!==(b.y>y) && x<((b.x-a.x)*(y-a.y))/((b.y-a.y)||1e-12)+a.x) inside=!inside;
+  }
+  return inside;
+}
+
+function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }): ReactElement {
+  const ns="robot_1";
+  const mapFrame=ns+"/map";
+  const [tab,setTab]=useState("navigation");
+  const [status,setStatus]=useState<Record<string,unknown>>({});
+  const [statusAt,setStatusAt]=useState(0);
+  const [clock,setClock]=useState(Date.now());
+  const [confirmed,setConfirmed]=useState(false);
+  const busyRef=useRef(false);
+  const [loadedDirectory,setLoadedDirectory]=useState("");
+  const [mapRevision,setMapRevision]=useState("");
+  const [graphDirectory,setGraphDirectory]=useState("");
+  const [graphRevision,setGraphRevision]=useState("");
+  const [backendStatus,setBackendStatus]=useState("unknown");
+  const [logs,setLogs]=useState<LogRow[]>([]);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState("Connect to the robot Foxglove WebSocket bridge.");
+  const [mode,setMode]=useState("network_nav");
+  const [mapSource,setMapSource]=useState("pcd");
+  const [browseDir,setBrowseDir]=useState("map");
+  const [mapDirectory,setMapDirectory]=useState("map");
+  const [directories,setDirectories]=useState<string[]>([]);
+  const [pcdFiles,setPcdFiles]=useState<string[]>([]);
+  const [tomogramFiles,setTomogramFiles]=useState<string[]>([]);
+  const [pcdPath,setPcdPath]=useState("");
+  const [tomogramPath,setTomogramPath]=useState("");
+  const [mapOutputDir,setMapOutputDir]=useState("map/new_mapping");
+  const [oldPcdPath,setOldPcdPath]=useState("");
+  const [enableAreaSearch,setEnableAreaSearch]=useState(false);
+  const [pcdOnly,setPcdOnly]=useState(true);
+  const [gps,setGps]=useState({latitude:"",longitude:"",altitude:"0"});
+  const [area,setArea]=useState({x:"0",y:"0",length:"10",width:"10",yaw:"0"});
+  const [grid,setGrid]=useState<Grid|undefined>();
+  const [mask,setMask]=useState<number[]>([]);
+  const [tool,setTool]=useState("initialpose");
+  const [shape,setShape]=useState("point");
+  const [brush,setBrush]=useState(2);
+  const [fill,setFill]=useState(true);
+  const [outputName,setOutputName]=useState("edited_map");
+  const [initialPose,setInitialPose]=useState<Pose2D|undefined>();
+  const [goalPose,setGoalPose]=useState<Pose2D|undefined>();
+  const [initialFields,setInitialFields]=useState({x:"0",y:"0",z:"0",yaw:"0"});
+  const [goalFields,setGoalFields]=useState({x:"0",y:"0",z:"0",yaw:"0"});
+  const [polygonDraft,setPolygonDraft]=useState<Array<{x:number;y:number}>>([]);
+  const [translate,setTranslate]=useState({x:"0",y:"0",z:"0",yaw:"0"});
+  const [graph,setGraph]=useState<RoadGraph>({version:1,frame_id:mapFrame,nodes:[],edges:[]});
+  const [nodeX,setNodeX]=useState("0");
+  const [nodeY,setNodeY]=useState("0");
+  const [selectedNode,setSelectedNode]=useState("");
+  const [edgeFrom,setEdgeFrom]=useState("");
+  const [edgeTo,setEdgeTo]=useState("");
+  const [edgeWidth,setEdgeWidth]=useState("1.0");
+  const [edgeSpeed,setEdgeSpeed]=useState("0.8");
+  const [edgeDirection,setEdgeDirection]=useState<"both"|"forward"|"reverse">("both");
+  const [history,setHistory]=useState<Snapshot[]>([]);
+  const [future,setFuture]=useState<Snapshot[]>([]);
+  const canvasRef=useRef<HTMLCanvasElement>(null);
+  const dragStart=useRef<{x:number;y:number}|undefined>();
+  const dragCells=useRef<Array<{x:number;y:number}>>([]);
+
+  const fresh=clock-statusAt<2000 && statusAt>0;
+  const control=fresh&&Boolean(status.control_enabled);
+  const movement=control&&Boolean(status.motion_enabled)&&Boolean(status.localization_ready)
+    && !["checking","sending","active","canceling"].includes(String(status.task_state));
+  const writable=fresh&&Boolean(status.map_write_enabled)&&!Boolean(status.mode_running)
+    && !(Array.isArray(status.external_nodes)&&status.external_nodes.length);
+  const callService=async(name:string,request:unknown):Promise<any>=>{
+    if(!context.callService) throw new Error("This connection does not support ROS 2 services.");
+    const live=Date.now()-statusAt<2000&&statusAt>0;
+    if(["start_mode","stop_mode","cancel_task","save_map","set_initial_pose","send_goal","send_gps_goal","start_area_search"].includes(name)
+       && (!live||!control)) throw new Error("Robot control disabled or status stale.");
+    if(["save_editable_map","save_road_network"].includes(name)&&(!live||!writable))
+      throw new Error("Map writes disabled or navigation is running.");
+    if(["set_initial_pose","send_goal","send_gps_goal","start_area_search"].includes(name)){
+      if(!confirmed) throw new Error("Confirm coordinates and physical safety first.");
+      if(name==="set_initial_pose"&&!status.initial_pose_ready)throw new Error("Localization backend not ready.");
+      if(name!=="set_initial_pose"&&!movement)throw new Error("Motion disabled, localization stale, or task pending.");
+      request={...(request as Record<string,unknown>),confirmed:true};
+      setConfirmed(false);
+    }
+    return await context.callService("/"+ns+"/manager/"+name,request);
+  };
+  const runBusy=async(label:string,action:()=>Promise<void>)=>{
+    if(busyRef.current)return;
+    busyRef.current=true;setBusy(true);setMessage(label);
+    try{await action();}
+    catch(error){setMessage(label+": "+(error instanceof Error?error.message:String(error)));}
+    finally{busyRef.current=false;setBusy(false);}
+  };
+
+  useLayoutEffect(()=>{
+    context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"}]);
+    context.watch("currentFrame");
+    context.watch("topics");
+    context.onRender=(renderState,done)=>{
+      try{
+        for(const event of renderState.currentFrame??[]){
+          const msg=event.message as {data?:string};
+          if(typeof msg.data!=="string")continue;
+          if(event.topic==="/"+ns+"/manager/status"){
+            const parsed=JSON.parse(msg.data) as Record<string,unknown>;
+            setStatus(parsed);setStatusAt(Date.now());
+            if(parsed.mode_running&&typeof parsed.active_mode==="string")setMode(parsed.active_mode);
+          }else if(event.topic==="/"+ns+"/backend_status")setBackendStatus(msg.data);
+          else if(event.topic==="/"+ns+"/manager/log"){
+            const row=JSON.parse(msg.data) as LogRow;
+            setLogs(old=>[...old,row].slice(-150));
+          }
+        }
+      }catch(error){setMessage(String(error));}
+      done();
+    };
+    return ()=>{context.onRender=undefined;context.subscribe([]);};
+  },[context]);
+
+  useEffect(()=>{const timer=setInterval(()=>setClock(Date.now()),250);return ()=>clearInterval(timer);},[]);
+  useEffect(()=>{setConfirmed(false);},[mode,mapDirectory,initialPose,goalPose,gps,area,initialFields,goalFields]);
+  useEffect(()=>{
+    setGrid(undefined);setMask([]);setLoadedDirectory("");setMapRevision("");setInitialPose(undefined);setGoalPose(undefined);
+    setGraph({version:1,frame_id:mapFrame,nodes:[],edges:[]});setGraphDirectory("");setGraphRevision("");setHistory([]);setFuture([]);
+  },[mapDirectory,mapFrame]);
+  useEffect(()=>{
+    void runBusy("Reading robot manager status",async()=>{
+      const response=await callService("get_status",{});
+      if(!response.success)throw new Error(response.message);
+      setStatus(JSON.parse(response.status_json) as Record<string,unknown>);setStatusAt(Date.now());
+      setBackendStatus(response.localization_status||"unknown");
+      if(response.mode_running&&response.active_mode)setMode(response.active_mode);
+      setMessage("Robot manager connected.");
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
+
+  const refreshDirectory=async(directory=browseDir)=>{
+    const response=await callService("list_maps",{relative_directory:directory||"."});
+    if(!response.success)throw new Error(response.message);
+    setBrowseDir(response.current_directory||".");
+    setDirectories(Array.from(response.directories??[]).filter((item:string)=>!item.startsWith(".")));
+    setPcdFiles(Array.from(response.pcd_files??[]));
+    setTomogramFiles(Array.from(response.tomogram_files??[]));
+  };
+  const selectDirectory=(directory:string)=>{
+    setMapDirectory(directory);setBrowseDir(directory);setPcdPath("");setTomogramPath("");
+    setMessage("Selected map directory: "+directory);
+  };
+
+  const startMode=()=>runBusy("Starting robot mode",async()=>{
+    const response=await callService("start_mode",{mode,map_directory:mapDirectory,map_source:mapSource,
+      pcd_path:pcdPath,tomogram_path:tomogramPath,map_output_dir:mapOutputDir,old_map_path:oldPcdPath,
+      enable_area_search:enableAreaSearch,pcd_only:pcdOnly});
+    if(!response.success)throw new Error(response.message);
+    setMessage("Started "+response.active_mode+"; launch PID "+response.launch_pid+". Wait for localization and action readiness.");
+  });
+  const stopMode=()=>runBusy("Stopping robot mode",async()=>{
+    const response=await callService("stop_mode",{save_mapping:activeMode==="lidar_mapping"});
+    if(!response.success)throw new Error(response.message);
+    setMessage(response.message);
+  });
+  const sendGpsGoal=()=>runBusy("Sending GPS goal",async()=>{
+    if(Object.values(gps).some(v=>v.trim()===""||!Number.isFinite(Number(v))))throw new Error("Invalid GPS fields");
+    const response=await callService("send_gps_goal",{latitude:Number(gps.latitude),longitude:Number(gps.longitude),altitude:Number(gps.altitude)});
+    if(!response.success)throw new Error(response.message);
+    setMessage(response.message);
+  });
+  const startAreaSearch=()=>runBusy("Starting area search",async()=>{
+    if(Object.values(area).some(v=>v.trim()===""||!Number.isFinite(Number(v))))throw new Error("Invalid area fields");
+    const response=await callService("start_area_search",{center_x:Number(area.x),center_y:Number(area.y),
+      length_m:Number(area.length),width_m:Number(area.width),yaw_deg:Number(area.yaw)});
+    if(!response.success)throw new Error(response.message);
+    setMessage("Area-search task "+response.task_id+" submitted.");
+  });
+  const cancelTask=()=>runBusy("Cancelling task",async()=>{
+    const response=await callService("cancel_task",{});
+    if(!response.success)throw new Error(response.message);
+    setMessage(response.message);
+  });
+  const saveMapping=()=>runBusy("Saving optimized PCD map",async()=>{
+    const response=await callService("save_map",{});
+    if(!response.success)throw new Error(response.message);
+    setMessage(response.message);
+  });
+
+  const loadEditableMap=()=>runBusy("Loading editable occupancy map",async()=>{
+    const response=await callService("load_editable_map",{relative_directory:mapDirectory});
+    if(!response.success)throw new Error(response.message);
+    const loaded=normalizeGrid(response.map);
+    const road=await callService("load_road_network",{relative_directory:mapDirectory});
+    if(!road.success)throw new Error(road.message);
+    if(!loaded.info.width||!loaded.info.height||loaded.data.length!==loaded.info.width*loaded.info.height)
+      throw new Error("Returned OccupancyGrid is invalid.");
+    setGrid(loaded);setLoadedDirectory(mapDirectory);setMapRevision(response.revision);
+    setGraph(JSON.parse(road.graph_json) as RoadGraph);setGraphDirectory(mapDirectory);setGraphRevision(road.revision);
+    const returnedMask=Array.from(response.keepout_mask??[]) as number[];
+    setMask(returnedMask.length===loaded.data.length?returnedMask:new Array(loaded.data.length).fill(255));
+    setHistory([]);setFuture([]);setPolygonDraft([]);
+    setMessage("Loaded "+loaded.info.width+" × "+loaded.info.height+" grid from "+mapDirectory+".");
+  });
+
+  const snapshot=():Snapshot|undefined=>grid?{grid:structuredClone(grid),mask:[...mask],graph:structuredClone(graph)}:undefined;
+  const pushHistory=()=>{
+    const current=snapshot();
+    if(current)setHistory(old=>[...old,current].slice(-10));
+    setFuture([]);
+  };
+  const undo=()=>{
+    if(!grid||!history.length)return;
+    const current=snapshot()!;
+    const previous=history[history.length-1]!;
+    setFuture(old=>[...old,current]);setGrid({...previous.grid,data:Array.from(previous.grid.data)});
+    setMask([...previous.mask]);setGraph(previous.graph);setHistory(old=>old.slice(0,-1));
+  };
+  const redo=()=>{
+    if(!grid||!future.length)return;
+    const current=snapshot()!;
+    const next=future[future.length-1]!;
+    setHistory(old=>[...old,current]);setGrid({...next.grid,data:Array.from(next.grid.data)});
+    setMask([...next.mask]);setGraph(next.graph);setFuture(old=>old.slice(0,-1));
+  };
+
+  const geometry=(current:Grid)=>{
+    const scale=Math.min(900/current.info.width,560/current.info.height);
+    return {scale,dx:(900-current.info.width*scale)/2,dy:(560-current.info.height*scale)/2};
+  };
+  useEffect(()=>{
+    const canvas=canvasRef.current;
+    if(!canvas||!grid)return;
+    const ctx=canvas.getContext("2d");
+    if(!ctx)return;
+    ctx.fillStyle="#151a22";ctx.fillRect(0,0,canvas.width,canvas.height);
+    const width=grid.info.width,height=grid.info.height,data=Array.from(grid.data);
+    const image=ctx.createImageData(width,height);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const index=y*width+x,value=Number(data[index]??-1),blocked=Number(mask[index]??255)<=20;
+      const color=blocked?[210,55,55]:value<0?[110,118,128]:value>=65?[25,30,38]:[232,235,238];
+      const offset=((height-1-y)*width+x)*4;
+      image.data[offset]=color[0]!;image.data[offset+1]=color[1]!;image.data[offset+2]=color[2]!;image.data[offset+3]=255;
+    }
+    const offscreen=document.createElement("canvas");offscreen.width=width;offscreen.height=height;
+    offscreen.getContext("2d")?.putImageData(image,0,0);
+    const g=geometry(grid);ctx.imageSmoothingEnabled=false;
+    ctx.drawImage(offscreen,g.dx,g.dy,width*g.scale,height*g.scale);
+    const originYaw=yawOf(grid.info.origin.orientation);
+    const worldToCell=(x:number,y:number)=>{
+      const dx=x-grid.info.origin.position.x,dy=y-grid.info.origin.position.y;
+      return {x:(Math.cos(originYaw)*dx+Math.sin(originYaw)*dy)/grid.info.resolution,
+        y:(-Math.sin(originYaw)*dx+Math.cos(originYaw)*dy)/grid.info.resolution};
+    };
+    const drawArrow=(pose:Pose2D,color:string)=>{
+      const p=worldToCell(pose.x,pose.y),cx=g.dx+p.x*g.scale,cy=g.dy+(height-p.y)*g.scale;
+      ctx.strokeStyle=color;ctx.lineWidth=3;ctx.beginPath();ctx.arc(cx,cy,9,0,Math.PI*2);ctx.stroke();
+      ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+Math.cos(originYaw-pose.yaw)*22,cy+Math.sin(originYaw-pose.yaw)*22);ctx.stroke();
+    };
+    if(initialPose)drawArrow(initialPose,"#38bdf8");
+    if(goalPose)drawArrow(goalPose,"#fb923c");
+    for(const node of graph.nodes){
+      const p=worldToCell(node.x,node.y),cx=g.dx+p.x*g.scale,cy=g.dy+(height-p.y)*g.scale;
+      ctx.fillStyle=node.id===selectedNode?"#facc15":"#a78bfa";
+      ctx.beginPath();ctx.arc(cx,cy,5,0,Math.PI*2);ctx.fill();
+    }
+    for(const edge of graph.edges){
+      const a=graph.nodes.find(node=>node.id===edge.from),b=graph.nodes.find(node=>node.id===edge.to);
+      if(!a||!b)continue;
+      const pa=worldToCell(a.x,a.y),pb=worldToCell(b.x,b.y);
+      ctx.strokeStyle="#a78bfa";ctx.lineWidth=2;ctx.beginPath();
+      ctx.moveTo(g.dx+pa.x*g.scale,g.dy+(height-pa.y)*g.scale);
+      ctx.lineTo(g.dx+pb.x*g.scale,g.dy+(height-pb.y)*g.scale);ctx.stroke();
+    }
+  },[grid,mask,initialPose,goalPose,graph,selectedNode]);
+
+  const eventCell=(event:PointerEvent<HTMLCanvasElement>)=>{
+    if(!grid||!canvasRef.current)return undefined;
+    const rect=canvasRef.current.getBoundingClientRect();
+    const px=(event.clientX-rect.left)*900/rect.width,py=(event.clientY-rect.top)*560/rect.height;
+    const g=geometry(grid),x=Math.floor((px-g.dx)/g.scale),imageY=Math.floor((py-g.dy)/g.scale),y=grid.info.height-1-imageY;
+    if(x<0||y<0||x>=grid.info.width||y>=grid.info.height)return undefined;
+    return {x,y};
+  };
+  const cellWorld=(cell:{x:number;y:number})=>{
+    if(!grid)return {x:0,y:0};
+    const yaw=yawOf(grid.info.origin.orientation),lx=(cell.x+0.5)*grid.info.resolution,ly=(cell.y+0.5)*grid.info.resolution;
+    return {x:grid.info.origin.position.x+Math.cos(yaw)*lx-Math.sin(yaw)*ly,
+      y:grid.info.origin.position.y+Math.sin(yaw)*lx+Math.cos(yaw)*ly};
+  };
+  const brushCells=(center:{x:number;y:number})=>{
+    if(!grid)return [] as number[];
+    const result:number[]=[],radius=Math.max(0,brush-1);
+    for(let dy=-radius;dy<=radius;dy++)for(let dx=-radius;dx<=radius;dx++){
+      if(dx*dx+dy*dy>radius*radius+1)continue;
+      const x=center.x+dx,y=center.y+dy;
+      if(x>=0&&y>=0&&x<grid.info.width&&y<grid.info.height)result.push(y*grid.info.width+x);
+    }
+    return result;
+  };
+  const applyEdit=(cells:Array<{x:number;y:number}>,operation:string)=>{
+    if(!grid||!cells.length||loadedDirectory!==mapDirectory)return;
+    pushHistory();
+    const nextData=Array.from(grid.data),nextMask=[...mask];
+    for(const cell of cells)for(const index of brushCells(cell)){
+      if(operation==="paint")nextData[index]=100;
+      else if(operation==="erase")nextData[index]=0;
+      else if(operation==="unscan")nextData[index]=-1;
+      else if(operation==="keepout")nextMask[index]=0;
+      else if(operation==="clear-keepout")nextMask[index]=255;
+    }
+    setGrid({...grid,data:nextData});setMask(nextMask);
+  };
+  const shapeCells=(start:{x:number;y:number},end:{x:number;y:number})=>{
+    if(shape==="line")return bresenham(start,end);
+    if(shape==="rect"){
+      const minX=Math.min(start.x,end.x),maxX=Math.max(start.x,end.x),minY=Math.min(start.y,end.y),maxY=Math.max(start.y,end.y);
+      const cells:Array<{x:number;y:number}>=[];
+      if(fill){for(let y=minY;y<=maxY;y++)for(let x=minX;x<=maxX;x++)cells.push({x,y});}
+      else cells.push(...bresenham({x:minX,y:minY},{x:maxX,y:minY}),...bresenham({x:maxX,y:minY},{x:maxX,y:maxY}),
+        ...bresenham({x:maxX,y:maxY},{x:minX,y:maxY}),...bresenham({x:minX,y:maxY},{x:minX,y:minY}));
+      return cells;
+    }
+    return [end];
+  };
+
+  const pointerDown=(event:PointerEvent<HTMLCanvasElement>)=>{
+    const cell=eventCell(event);if(!cell||!grid)return;
+    canvasRef.current?.setPointerCapture(event.pointerId);
+    const world=cellWorld(cell);setNodeX(world.x.toFixed(3));setNodeY(world.y.toFixed(3));
+    if(tool==="road-node"){if(selectedNode){setGraph(old=>({...old,nodes:old.nodes.map(node=>node.id===selectedNode?{...node,x:world.x,y:world.y}:node)}));setMessage("Moved road node "+selectedNode+".");}return;}
+    if(tool==="initialpose"||tool==="goal"){dragStart.current=cell;return;}
+    if(shape==="polygon"){setPolygonDraft(old=>[...old,cell]);return;}
+    dragStart.current=cell;dragCells.current=[cell];
+  };
+  const pointerMove=(event:PointerEvent<HTMLCanvasElement>)=>{
+    const cell=eventCell(event);if(!cell||!dragStart.current)return;
+    if(tool==="initialpose"||tool==="goal"||shape!=="point")return;
+    const prev=dragCells.current[dragCells.current.length-1];
+    dragCells.current.push(...(prev?bresenham(prev,cell).slice(1):[cell]));
+  };
+  const pointerUp=(event:PointerEvent<HTMLCanvasElement>)=>{
+    if(!grid||!dragStart.current)return;
+    const end=eventCell(event)||dragStart.current,start=dragStart.current;
+    if(tool==="initialpose"||tool==="goal"){
+      const a=cellWorld(start),b=cellWorld(end),yaw=Math.hypot(b.x-a.x,b.y-a.y)<0.05?0:Math.atan2(b.y-a.y,b.x-a.x);
+      if(tool==="initialpose"){setInitialPose({x:a.x,y:a.y,z:Number(initialFields.z)||0,yaw});setInitialFields({x:a.x.toFixed(3),y:a.y.toFixed(3),z:initialFields.z,yaw:(yaw*180/Math.PI).toFixed(2)});}
+      else{setGoalPose({x:a.x,y:a.y,z:Number(goalFields.z)||0,yaw});setGoalFields({x:a.x.toFixed(3),y:a.y.toFixed(3),z:goalFields.z,yaw:(yaw*180/Math.PI).toFixed(2)});}
+    }else{
+      const cells=shape==="point"?dragCells.current:shapeCells(start,end);
+      applyEdit(cells,tool);
+    }
+    dragStart.current=undefined;dragCells.current=[];
+  };
+  const finishPolygon=()=>{
+    if(!grid||polygonDraft.length<3){setPolygonDraft([]);return;}
+    const minX=Math.min(...polygonDraft.map(p=>p.x)),maxX=Math.max(...polygonDraft.map(p=>p.x));
+    const minY=Math.min(...polygonDraft.map(p=>p.y)),maxY=Math.max(...polygonDraft.map(p=>p.y));
+    const cells:Array<{x:number;y:number}>=[];
+    if(fill){for(let y=minY;y<=maxY;y++)for(let x=minX;x<=maxX;x++)if(inPolygon(x+0.5,y+0.5,polygonDraft))cells.push({x,y});}
+    else for(let i=0;i<polygonDraft.length;i++)cells.push(...bresenham(polygonDraft[i]!,polygonDraft[(i+1)%polygonDraft.length]!));
+    applyEdit(cells,tool);setPolygonDraft([]);
+  };
+
+  const applyInitialFields=()=>{
+    const x=Number(initialFields.x),y=Number(initialFields.y),yaw=Number(initialFields.yaw)*Math.PI/180;
+    if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(yaw)){setMessage("Initial pose coordinates must be finite.");return;}
+    const z=Number(initialFields.z);
+    if(!Number.isFinite(z)||Object.values(initialFields).some(v=>v.trim()==="")){setMessage("Invalid initial pose.");return;}
+    setInitialPose({x,y,z,yaw});
+  };
+  const applyGoalFields=()=>{
+    const x=Number(goalFields.x),y=Number(goalFields.y),yaw=Number(goalFields.yaw)*Math.PI/180;
+    if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(yaw)){setMessage("Goal coordinates must be finite.");return;}
+    const z=Number(goalFields.z);
+    if(!Number.isFinite(z)||Object.values(goalFields).some(v=>v.trim()==="")){setMessage("Invalid goal pose.");return;}
+    setGoalPose({x,y,z,yaw});
+  };
+  const sendInitialPose=()=>runBusy("Sending initial pose",async()=>{
+    if(!initialPose)throw new Error("Select an initial pose on the map first.");
+    const p=initialPose;
+    const response=await callService("set_initial_pose",{relative_directory:mapDirectory,pose:{
+      header:{frame_id:mapFrame},pose:{pose:{position:{x:p.x,y:p.y,z:p.z??0},
+      orientation:{x:0,y:0,z:Math.sin(p.yaw/2),w:Math.cos(p.yaw/2)}},
+      covariance:[0.0625,0,0,0,0,0,0,0.0625,0,0,0,0,0,0,0.0625,0,0,0,0,0,0,0.01,0,0,0,0,0,0,0.01,0,0,0,0,0,0,0.0676]}}
+    });
+    if(!response.success)throw new Error(response.message);setMessage(response.message);
+  });
+  const sendGoal=()=>runBusy("Sending navigation goal",async()=>{
+    if(!goalPose)throw new Error("Select a navigation goal on the map first.");
+    const p=goalPose,response=await callService("send_goal",{relative_directory:mapDirectory,goal:{
+      header:{frame_id:mapFrame},pose:{position:{x:p.x,y:p.y,z:p.z??0},
+      orientation:{x:0,y:0,z:Math.sin(p.yaw/2),w:Math.cos(p.yaw/2)}}
+    }});
+    if(!response.success)throw new Error(response.message);setMessage(response.message);
+  });
+  const saveEditedMap=()=>runBusy("Saving edited map bundle",async()=>{
+    if(!grid)throw new Error("Load an editable map first.");
+    if(loadedDirectory!==mapDirectory||!mapRevision)throw new Error("Reload the selected map before saving.");
+    const response=await callService("save_editable_map",{relative_directory:mapDirectory,output_name:outputName,revision:mapRevision,
+      graph_json:graphDirectory===mapDirectory?JSON.stringify(graph):"",map:{...grid,data:Array.from(grid.data)},keepout_mask:mask});
+    if(!response.success)throw new Error(response.message);
+    setMapDirectory(response.saved_relative_directory);setBrowseDir(response.saved_relative_directory);setMapSource("grid");setPcdPath("");setTomogramPath("");
+    setMessage("Saved new map bundle: "+response.saved_relative_directory+" · "+response.message);
+  });
+  const transformMap=(rotate:boolean)=>{
+    if(!grid||loadedDirectory!==mapDirectory)return;
+    if(Object.values(translate).some(v=>v.trim()===""||!Number.isFinite(Number(v)))){setMessage("Invalid transform");return;}
+    pushHistory();setInitialPose(undefined);setGoalPose(undefined);
+    const next={...grid,info:{...grid.info,origin:{...grid.info.origin,position:{...grid.info.origin.position},
+      orientation:{...grid.info.origin.orientation}}},data:Array.from(grid.data)};
+    const origin=next.info.origin,oldYaw=yawOf(origin.orientation);
+    if(rotate){
+      const angle=Number(translate.yaw)*Math.PI/180;
+      const cx=origin.position.x+Math.cos(oldYaw)*(grid.info.width*grid.info.resolution/2)-Math.sin(oldYaw)*(grid.info.height*grid.info.resolution/2);
+      const cy=origin.position.y+Math.sin(oldYaw)*(grid.info.width*grid.info.resolution/2)+Math.cos(oldYaw)*(grid.info.height*grid.info.resolution/2);
+      const newYaw=oldYaw+angle;
+      origin.position.x=cx-Math.cos(newYaw)*(grid.info.width*grid.info.resolution/2)+Math.sin(newYaw)*(grid.info.height*grid.info.resolution/2);
+      origin.position.y=cy-Math.sin(newYaw)*(grid.info.width*grid.info.resolution/2)-Math.cos(newYaw)*(grid.info.height*grid.info.resolution/2);
+      origin.orientation.z=Math.sin(newYaw/2);origin.orientation.w=Math.cos(newYaw/2);
+      setGraph(old=>({...old,nodes:old.nodes.map(node=>{const dx=node.x-cx,dy=node.y-cy;return {...node,x:cx+Math.cos(angle)*dx-Math.sin(angle)*dy,y:cy+Math.sin(angle)*dx+Math.cos(angle)*dy};})}));
+    }else{
+      const dx=Number(translate.x),dy=Number(translate.y);
+      origin.position.x+=dx;origin.position.y+=dy;
+      setGraph(old=>({...old,nodes:old.nodes.map(node=>({...node,x:node.x+dx,y:node.y+dy}))}));
+    }
+    setGrid(next);
+  };
+
+  const loadRoadNetwork=()=>runBusy("Loading road network",async()=>{
+    const response=await callService("load_road_network",{relative_directory:mapDirectory});
+    if(!response.success)throw new Error(response.message);
+    setGraph(JSON.parse(response.graph_json) as RoadGraph);setSelectedNode("");setGraphDirectory(mapDirectory);setGraphRevision(response.revision);
+    setMessage("Road network loaded.");
+  });
+  const saveRoadNetwork=()=>runBusy("Saving road network",async()=>{
+    if(graphDirectory!==mapDirectory||!graphRevision)throw new Error("Load this road network first.");
+    const response=await callService("save_road_network",{relative_directory:mapDirectory,graph_json:JSON.stringify(graph),revision:graphRevision});
+    if(!response.success)throw new Error(response.message);
+    const reloaded=await callService("load_road_network",{relative_directory:mapDirectory});
+    if(reloaded.success)setGraphRevision(reloaded.revision);
+    setMapRevision("");setMessage(response.message+" · Reload raster before saving it.");
+  });
+  const addRoadNode=()=>{
+    const x=Number(nodeX),y=Number(nodeY);
+    if(!Number.isFinite(x)||!Number.isFinite(y)){setMessage("Road node coordinates must be finite.");return;}
+    const id="n_"+Date.now();
+    setGraph(old=>({...old,frame_id:mapFrame,nodes:[...old.nodes,{id,x,y,z:0,attributes:{}}]}));
+    setSelectedNode(id);
+  };
+  const removeRoadNode=()=>{
+    if(!selectedNode)return;
+    setGraph(old=>({...old,nodes:old.nodes.filter(node=>node.id!==selectedNode),
+      edges:old.edges.filter(edge=>edge.from!==selectedNode&&edge.to!==selectedNode)}));
+    setSelectedNode("");
+  };
+  const addRoadEdge=()=>{
+    const width=Number(edgeWidth),speed=Number(edgeSpeed);
+    if(!edgeFrom||!edgeTo||edgeFrom===edgeTo||!Number.isFinite(width)||width<=0||!Number.isFinite(speed)||speed<0){
+      setMessage("Choose two different nodes; width must be positive and speed nonnegative.");return;
+    }
+    const id="e_"+Date.now();
+    setGraph(old=>({...old,frame_id:mapFrame,edges:[...old.edges,{id,from:edgeFrom,to:edgeTo,width_m:width,
+      speed_limit_mps:speed,direction:edgeDirection,attributes:{}}]}));
+  };
+
+  const running=Boolean(status.mode_running),activeMode=String(status.active_mode??"none");
+  const taskBusy=["checking","sending","active","canceling"].includes(String(status.task_state));
+  const dirs=useMemo(()=>directories.filter(name=>!name.startsWith(".")),[directories]);
+
+  return <div style={styles.root}>
+    <div style={{...styles.row,justifyContent:"space-between"}}>
+      <div><strong style={{fontSize:16}}>Outdoor Navigation Studio</strong><div style={styles.muted}>Robot {ns} · {mapFrame}</div></div>
+      <strong style={{color:running?"#16a34a":"#a16207"}}>● {running?activeMode:"manager idle"}</strong>
+    </div>
+    <div style={{...styles.panel,display:"flex",gap:12,flexWrap:"wrap"}}>
+      <span>Localization: <strong>{backendStatus}</strong></span>
+      <span>Initial-pose ready: <strong>{String(status.initial_pose_ready??false)}</strong></span>
+      <span style={styles.muted}>PID {String(status.launch_pid??0)}</span>
+      <span>连接 {fresh?"正常":"过期"} · 控制 {String(control)} · 运动 {String(status.motion_enabled??false)} · 写入 {String(writable)}</span>
+      <span>任务 {String(status.task_state??"idle")} · {String(status.message??"")} · 保存 {String(status.save_state??"")}</span>
+    </div>
+    <div style={styles.row}>
+      {([["navigation","导航与建图"],["map","地图编辑"],["road","路网拓扑"],["logs","日志"]] as string[][]).map(([key,label])=>
+        <button key={key} style={tab===key?styles.activeTab:styles.tab} onClick={()=>setTab(key!)}>{label}</button>)}
+    </div>
+
+    <label style={styles.row}><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> 已核对地图、坐标及现场安全（每次定位或运动请求重新确认）</label>
+    {tab==="navigation"&&<>
+      <div style={styles.panel}>
+        <strong>模式与地图</strong>
+        <div style={styles.row}>
+          <label style={styles.field}>运行模式<select style={styles.input} value={mode} onChange={e=>setMode(e.target.value)}>
+            <option value="network_nav">PCD / 栅格地图导航</option><option value="gps_navigation">GPS 导航</option><option value="lidar_mapping">LiDAR 建图</option>
+          </select></label>
+          <label style={styles.field}>地图来源<select style={styles.input} value={mapSource} onChange={e=>setMapSource(e.target.value)}>
+            <option value="pcd">PCD</option><option value="grid">栅格地图</option><option value="auto">自动</option>
+          </select></label>
+        </div>
+        <div style={styles.row}>
+          <label style={styles.field}>浏览目录<input style={styles.input} value={browseDir} onChange={e=>setBrowseDir(e.target.value)}/></label>
+          <button style={styles.button} disabled={busy} onClick={()=>void runBusy("Refreshing map directory",async()=>refreshDirectory())}>刷新目录</button>
+          <button style={styles.button} onClick={()=>selectDirectory(browseDir)}>选为地图目录</button>
+          <button style={styles.button} disabled={busy||running} onClick={()=>void runBusy("Preview PCD",async()=>{const r=await callService("preview_map",{relative_directory:mapDirectory,pcd_path:pcdPath});if(!r.success)throw new Error(r.message);setMessage("Published "+r.points+" points to operator/preview_cloud");})}>预览 PCD</button>
+          <button style={styles.button} disabled={busy||browseDir==="map"} onClick={()=>void runBusy("Parent directory",async()=>refreshDirectory(browseDir.split("/").slice(0,-1).join("/")||"map"))}>上一级</button>
+        </div>
+        <div style={styles.row}>
+          <div style={{...styles.field,minWidth:150}}><strong>子目录</strong>
+            <div style={{maxHeight:105,overflow:"auto",border:"1px solid var(--color-border)",borderRadius:4,padding:4}}>
+              {dirs.map(dir=><button key={dir} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
+                onClick={()=>void runBusy("Open directory",async()=>refreshDirectory(browseDir+"/"+dir))}>📁 {dir}</button>)}
+            </div>
+          </div>
+          <div style={{...styles.field,minWidth:160}}><strong>PCD 文件</strong>
+            {pcdFiles.map(file=><button key={file} style={styles.button} onClick={()=>setPcdPath((browseDir==="."?"":browseDir+"/")+file)}>{file}</button>)}
+            <strong>Tomogram 文件</strong>
+            {tomogramFiles.map(file=><button key={file} style={styles.button} onClick={()=>setTomogramPath((browseDir==="."?"":browseDir+"/")+file)}>{file}</button>)}
+          </div>
+        </div>
+        <div style={styles.row}>
+          <label style={styles.field}>地图目录<input style={styles.input} value={mapDirectory} onChange={e=>setMapDirectory(e.target.value)}/></label>
+          <label style={styles.field}>PCD 路径<input style={styles.input} value={pcdPath} onChange={e=>setPcdPath(e.target.value)}/></label>
+          <label style={styles.field}>层析地图路径<input style={styles.input} value={tomogramPath} onChange={e=>setTomogramPath(e.target.value)}/></label>
+        </div>
+        {mode==="lidar_mapping"&&<>
+          <div style={styles.row}>
+            <label style={styles.field}>建图输出目录<input style={styles.input} value={mapOutputDir} onChange={e=>setMapOutputDir(e.target.value)}/></label>
+            <label style={styles.field}>旧 PCD（可选）<input style={styles.input} value={oldPcdPath} onChange={e=>setOldPcdPath(e.target.value)}/></label>
+          </div>
+          <div style={styles.row}>
+            <label><input type="checkbox" checked={enableAreaSearch} onChange={e=>setEnableAreaSearch(e.target.checked)}/> 区域搜索可用</label>
+            <label><input type="checkbox" checked={pcdOnly} onChange={e=>setPcdOnly(e.target.checked)}/> 仅保存 PCD</label>
+          </div>
+        </>}
+        <div style={styles.row}>
+          <button style={{...styles.button,...styles.primary}} disabled={busy||running||!control||taskBusy||Boolean((status.external_nodes as string[]|undefined)?.length)} onClick={()=>void startMode()}>启动模式</button>
+          <button style={{...styles.button,...styles.danger}} disabled={busy||!running||!control} onClick={()=>void stopMode()}>停止模式{activeMode==="lidar_mapping"?"并保存":""}</button>
+          <button style={styles.button} disabled={busy||!control||!taskBusy} onClick={()=>void cancelTask()}>取消任务</button>
+          {mode==="lidar_mapping"&&<button style={styles.button} disabled={busy||!running||!control||taskBusy||activeMode!=="lidar_mapping"} onClick={()=>void saveMapping()}>保存优化 PCD</button>}
+        </div>
+      </div>
+      {mode==="gps_navigation"&&<div style={styles.panel}><strong>GPS 目标</strong><div style={styles.row}>
+        {(["latitude","longitude","altitude"] as const).map(key=><label key={key} style={styles.field}>{key}
+          <input style={styles.input} value={gps[key]} onChange={e=>setGps(old=>({...old,[key]:e.target.value}))}/></label>)}
+        <button style={{...styles.button,...styles.primary}} disabled={busy||!running||!movement||!confirmed} onClick={()=>void sendGpsGoal()}>发送 GPS 目标</button>
+      </div></div>}
+      {mode==="lidar_mapping"&&<div style={styles.panel}><strong>ENU 区域搜索</strong><div style={styles.row}>
+        {(["x","y","length","width","yaw"] as const).map(key=><label key={key} style={styles.field}>{key}
+          <input style={styles.input} value={area[key]} onChange={e=>setArea(old=>({...old,[key]:e.target.value}))}/></label>)}
+        <button style={{...styles.button,...styles.primary}} disabled={busy||!running||!movement||!confirmed} onClick={()=>void startAreaSearch()}>开始区域搜索</button>
+      </div></div>}
+      {(mode==="network_nav"||mode==="lidar_mapping")&&<div style={styles.panel}><strong>定位与导航目标</strong><div style={styles.row}>
+        <button style={styles.button} onClick={()=>{setTab("map");setTool("initialpose");}}>在地图上选初始位姿</button>
+        <button style={styles.button} onClick={()=>{setTab("map");setTool("goal");}}>在地图上选目标</button>
+        <button style={styles.button} disabled={busy||!initialPose||!control||!status.initial_pose_ready||!confirmed} onClick={()=>void sendInitialPose()}>发送初始位姿</button>
+        <button style={{...styles.button,...styles.primary}} disabled={busy||!goalPose||!movement||!confirmed||activeMode!=="network_nav"} onClick={()=>void sendGoal()}>发送导航目标</button>
+      </div>
+      <div>初始位姿：{initialPose?"x="+initialPose.x.toFixed(3)+", y="+initialPose.y.toFixed(3)+", yaw="+(initialPose.yaw*180/Math.PI).toFixed(1)+"°":"未选择"}</div>
+      <div>导航目标：{goalPose?"x="+goalPose.x.toFixed(3)+", y="+goalPose.y.toFixed(3)+", yaw="+(goalPose.yaw*180/Math.PI).toFixed(1)+"°":"未选择"}</div>
+      <div style={styles.row}>
+        {(["x","y","z","yaw"] as const).map(key=><label key={"initial-"+key} style={styles.field}>初始位姿 {key}{key==="yaw"?" (°)":""}
+          <input style={styles.input} value={initialFields[key]} onChange={e=>setInitialFields(old=>({...old,[key]:e.target.value}))}/></label>)}
+        <button style={styles.button} onClick={applyInitialFields}>应用初始坐标</button>
+      </div>
+      <div style={styles.row}>
+        {(["x","y","z","yaw"] as const).map(key=><label key={"goal-"+key} style={styles.field}>目标 {key}{key==="yaw"?" (°)":""}
+          <input style={styles.input} value={goalFields[key]} onChange={e=>setGoalFields(old=>({...old,[key]:e.target.value}))}/></label>)}
+        <button style={styles.button} onClick={applyGoalFields}>应用目标坐标</button>
+      </div>
+      <div style={styles.muted}>PCD-only 地图没有 map.yaml 时，可直接输入地图坐标；yaw 使用角度制。</div>
+      <div style={styles.muted}>机器人端会检查 TF、定位状态和目标点是否位于已知自由栅格。</div></div>}
+    </>}
+
+    {tab==="map"&&<div style={styles.panel}>
+      <strong>二维栅格地图编辑</strong>
+      <div style={styles.row}>
+        <button style={styles.button} disabled={busy} onClick={()=>void loadEditableMap()}>加载当前地图</button>
+        <button style={styles.button} disabled={!history.length} onClick={undo}>撤销</button>
+        <button style={styles.button} disabled={!future.length} onClick={redo}>重做</button>
+        <label style={styles.field}>新地图目录名<input style={styles.input} value={outputName} onChange={e=>setOutputName(e.target.value)}/></label>
+        <button style={{...styles.button,...styles.primary}} disabled={busy||!grid||!writable||!mapRevision||loadedDirectory!==mapDirectory} onClick={()=>void saveEditedMap()}>另存为新地图</button>
+      </div>
+      <div style={styles.row}>
+        <label style={styles.field}>工具<select style={styles.input} value={tool} onChange={e=>setTool(e.target.value)}>
+          <option value="initialpose">初始位姿</option><option value="goal">导航目标</option><option value="paint">绘制障碍</option>
+          <option value="erase">擦除 / 自由空间</option><option value="unscan">设为未知</option><option value="keepout">禁区遮罩</option><option value="clear-keepout">擦除禁区</option><option value="road-node">路网节点选点</option>
+        </select></label>
+        <label style={styles.field}>图形<select style={styles.input} value={shape} onChange={e=>setShape(e.target.value)}>
+          <option value="point">笔刷</option><option value="line">直线</option><option value="rect">矩形</option><option value="polygon">多边形</option>
+        </select></label>
+        <label style={styles.field}>笔刷半径<input style={styles.input} type="number" min="1" max="60" value={brush} onChange={e=>setBrush(Math.max(1,Math.min(60,Number(e.target.value))))}/></label>
+        <label><input type="checkbox" checked={fill} onChange={e=>setFill(e.target.checked)}/> 区域填充</label>
+        {shape==="polygon"&&<button style={styles.button} onClick={finishPolygon}>完成多边形</button>}
+        <button style={styles.button} onClick={()=>setPolygonDraft([])}>清除草稿</button>
+      </div>
+      <canvas ref={canvasRef} width={900} height={560} style={styles.canvas}
+        onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={()=>{dragStart.current=undefined;dragCells.current=[];}} onDoubleClick={finishPolygon}/>
+      <div style={styles.muted}>{grid?grid.info.width+" × "+grid.info.height+", "+grid.info.resolution.toFixed(3)+" m/cell":"尚未加载 map.yaml/PGM"} · 红色为禁区遮罩；保存时禁区合并为占据栅格。路网编辑：先在路网页选中节点，再选择“路网节点选点”并在地图上点击以移动节点。</div>
+      <div style={styles.row}>
+        <label style={styles.field}>平移 X<input style={styles.input} value={translate.x} onChange={e=>setTranslate(old=>({...old,x:e.target.value}))}/></label>
+        <label style={styles.field}>平移 Y<input style={styles.input} value={translate.y} onChange={e=>setTranslate(old=>({...old,y:e.target.value}))}/></label>
+        <button style={styles.button} disabled={!grid} onClick={()=>transformMap(false)}>应用平移</button>
+        <label style={styles.field}>旋转角度 °<input style={styles.input} value={translate.yaw} onChange={e=>setTranslate(old=>({...old,yaw:e.target.value}))}/></label>
+        <button style={styles.button} disabled={!grid} onClick={()=>transformMap(true)}>绕中心旋转</button>
+      </div>
+      <div style={styles.row}>
+        <button style={styles.button} disabled={busy||!initialPose||!control||!status.initial_pose_ready||!confirmed} onClick={()=>void sendInitialPose()}>发送初始位姿</button>
+        <button style={{...styles.button,...styles.primary}} disabled={busy||!goalPose||!movement||!confirmed||activeMode!=="network_nav"} onClick={()=>void sendGoal()}>发送导航目标</button>
+      </div>
+    </div>}
+
+    {tab==="road"&&<div style={styles.panel}>
+      <strong>路网拓扑编辑</strong>
+      <div style={styles.row}>
+        <button style={styles.button} disabled={busy} onClick={()=>void loadRoadNetwork()}>加载路网</button>
+        <button style={{...styles.button,...styles.primary}} disabled={busy||!writable||graphDirectory!==mapDirectory||!graphRevision} onClick={()=>void saveRoadNetwork()}>保存路网</button>
+        <span style={styles.muted}>节点 {graph.nodes.length} · 边 {graph.edges.length}</span>
+      </div>
+      <div style={styles.row}>
+        <label style={styles.field}>节点 X<input style={styles.input} value={nodeX} onChange={e=>setNodeX(e.target.value)}/></label>
+        <label style={styles.field}>节点 Y<input style={styles.input} value={nodeY} onChange={e=>setNodeY(e.target.value)}/></label>
+        <button style={styles.button} onClick={addRoadNode}>添加节点</button>
+        <button style={styles.button} disabled={!selectedNode} onClick={removeRoadNode}>删除选中节点及关联边</button>
+      </div>
+      <div style={styles.row}>
+        <label style={styles.field}>选中节点<select style={styles.input} value={selectedNode} onChange={e=>setSelectedNode(e.target.value)}><option value="">无</option>{graph.nodes.map(node=><option key={node.id} value={node.id}>{node.id}</option>)}</select></label>
+        <label style={styles.field}>边起点<select style={styles.input} value={edgeFrom} onChange={e=>setEdgeFrom(e.target.value)}><option value="">选择</option>{graph.nodes.map(node=><option key={node.id} value={node.id}>{node.id}</option>)}</select></label>
+        <label style={styles.field}>边终点<select style={styles.input} value={edgeTo} onChange={e=>setEdgeTo(e.target.value)}><option value="">选择</option>{graph.nodes.map(node=><option key={node.id} value={node.id}>{node.id}</option>)}</select></label>
+      </div>
+      <div style={styles.row}>
+        <label style={styles.field}>道路宽度 m<input style={styles.input} value={edgeWidth} onChange={e=>setEdgeWidth(e.target.value)}/></label>
+        <label style={styles.field}>限速 m/s<input style={styles.input} value={edgeSpeed} onChange={e=>setEdgeSpeed(e.target.value)}/></label>
+        <label style={styles.field}>方向<select style={styles.input} value={edgeDirection} onChange={e=>setEdgeDirection(e.target.value as "both"|"forward"|"reverse")}><option value="both">双向</option><option value="forward">正向</option><option value="reverse">反向</option></select></label>
+        <button style={styles.button} onClick={addRoadEdge}>添加边</button>
+      </div>
+      <div style={{maxHeight:240,overflow:"auto"}}>
+        {graph.nodes.map(node=><div key={node.id} style={{...styles.row,borderBottom:"1px solid var(--color-border)",padding:4}}>
+          <button style={selectedNode===node.id?styles.activeTab:styles.button} onClick={()=>{setSelectedNode(node.id);setNodeX(String(node.x));setNodeY(String(node.y));}}>{node.id}</button>
+          <span>x={node.x.toFixed(3)} y={node.y.toFixed(3)}</span>
+          <span style={styles.muted}>{graph.edges.filter(edge=>edge.from===node.id||edge.to===node.id).length} connected edges</span>
+        </div>)}
+        {graph.edges.map(edge=><div key={edge.id} style={{...styles.row,borderBottom:"1px solid var(--color-border)",padding:4}}>
+          <span>{edge.id}: {edge.from} → {edge.to} · {edge.width_m} m · {edge.direction}</span>
+          <button style={styles.button} onClick={()=>setGraph(old=>({...old,edges:old.edges.filter(item=>item.id!==edge.id)}))}>删除边</button>
+        </div>)}
+      </div>
+      <div style={styles.muted}>路网保存为 road_network.json。当前管理节点、边、宽度、方向和限速，尚未接入全局规划器执行。</div>
+    </div>}
+
+    {tab==="logs"&&<div style={styles.panel}>
+      <div style={styles.row}><strong>机器人管理日志</strong><button style={styles.button} onClick={()=>setLogs([])}>清空</button></div>
+      <div style={{maxHeight:520,overflow:"auto",fontFamily:"monospace",fontSize:11}}>
+        {logs.map((row,index)=><div key={index} style={{padding:"3px 0",borderBottom:"1px solid var(--color-border)",
+          color:row.level==="error"?"#ef4444":row.level==="warning"?"#d97706":"var(--color-text-primary)"}}>
+          {row.level.toUpperCase()} {row.message}
+        </div>)}
+        {!logs.length&&<div style={styles.muted}>尚未收到管理节点日志。</div>}
+      </div>
+    </div>}
+
+    <div style={styles.panel}><strong>操作反馈</strong><div style={{whiteSpace:"pre-wrap",marginTop:4}}>{message}</div>
+      <div style={styles.muted}>本面板只调用白名单 manager 服务。导航速度指令不经 Foxglove 转发。</div></div>
+  </div>;
+}
+
+export function initOutdoorNavStudioPanel(context: PanelExtensionContext): () => void {
+  const root=createRoot(context.panelElement);
+  root.render(<OutdoorNavStudioPanel context={context}/>);
+  return ()=>root.unmount();
+}
