@@ -27,3 +27,6 @@ __pycache__/
 
 # Native local HIL runtime packages
 /hil_deps/
+
+# Per-robot operator runtime lock (not project source)
+/.operator-*.lock
