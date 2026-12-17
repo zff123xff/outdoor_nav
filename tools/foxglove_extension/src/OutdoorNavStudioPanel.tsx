@@ -417,6 +417,10 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       map:{...grid,data:Array.from(grid.data)},keepout_mask:mask});
     if(!response.success)throw new Error(response.message);
     setMapDirectory(response.saved_relative_directory);setBrowseDir(response.saved_relative_directory);setMapSource("grid");setPcdPath("");setTomogramPath("");
+    if(graph.nodes.length||graph.edges.length){
+      const graphSave=await callService("save_road_network",{relative_directory:response.saved_relative_directory,graph_json:JSON.stringify(graph)});
+      if(!graphSave.success)throw new Error("Map saved, but road network save failed: "+graphSave.message);
+    }
     setMessage("Saved new map bundle: "+response.saved_relative_directory);
   });
   const transformMap=(rotate:boolean)=>{

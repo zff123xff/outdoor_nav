@@ -97,14 +97,11 @@ class TelemetryBridge(Node):
             return None
         stride = max(1, math.ceil(total / max_points))
         packed = bytearray()
-        point_index = 0
-        for row in range(source.height):
-            row_start = row * source.row_step
-            for col in range(source.width):
-                if point_index % stride == 0:
-                    start = row_start + col * source.point_step
-                    packed.extend(source.data[start:start + source.point_step])
-                point_index += 1
+        for point_index in range(0, total, stride):
+            row = point_index // source.width
+            col = point_index % source.width
+            start = row * source.row_step + col * source.point_step
+            packed.extend(source.data[start:start + source.point_step])
         if not packed:
             return None
         result = PointCloud2()

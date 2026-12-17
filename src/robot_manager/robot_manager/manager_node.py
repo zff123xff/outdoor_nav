@@ -361,6 +361,23 @@ class RobotManager(Node):
             response.success = False
             response.message = f'pose frame must be {self.map_frame}'
             return response
+        pose_values = (
+            pose.pose.pose.position.x, pose.pose.pose.position.y, pose.pose.pose.position.z,
+            pose.pose.pose.orientation.x, pose.pose.pose.orientation.y,
+            pose.pose.pose.orientation.z, pose.pose.pose.orientation.w,
+        )
+        if any(not math.isfinite(value) for value in pose_values) or any(
+                not math.isfinite(value) for value in pose.pose.covariance):
+            response.success = False
+            response.message = 'initial pose and covariance must contain only finite values'
+            return response
+        q = pose.pose.pose.orientation
+        q_norm = math.sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w)
+        if q_norm < 1e-6:
+            response.success = False
+            response.message = 'initial pose orientation quaternion is invalid'
+            return response
+        q.x /= q_norm; q.y /= q_norm; q.z /= q_norm; q.w /= q_norm
         if not self._initial_pose_ready():
             response.success = False
             response.message = 'localization backend is not ready for an initial-pose request'
@@ -387,8 +404,14 @@ class RobotManager(Node):
         if grid.header.frame_id and grid.header.frame_id != self.map_frame:
             return False, f'grid frame {grid.header.frame_id} does not match {self.map_frame}'
         info = grid.info
-        if info.width == 0 or info.height == 0 or info.resolution <= 0.0:
-            return False, 'occupancy grid metadata is invalid'
+        if (info.width == 0 or info.height == 0 or not math.isfinite(info.resolution) or
+                info.resolution <= 0.0 or len(grid.data) != info.width * info.height):
+            return False, 'occupancy grid metadata or data length is invalid'
+        origin_values = (info.origin.position.x, info.origin.position.y,
+                         info.origin.orientation.x, info.origin.orientation.y,
+                         info.origin.orientation.z, info.origin.orientation.w)
+        if any(not math.isfinite(value) for value in origin_values):
+            return False, 'occupancy grid origin contains non-finite values'
         yaw = math.atan2(2.0 * (info.origin.orientation.w * info.origin.orientation.z +
                                 info.origin.orientation.x * info.origin.orientation.y),
                          1.0 - 2.0 * (info.origin.orientation.y ** 2 +
@@ -421,6 +444,24 @@ class RobotManager(Node):
             response.message = f'goal frame must be {self.map_frame}'
             response.request_id = ''
             return response
+        pose_values = (
+            goal.pose.position.x, goal.pose.position.y, goal.pose.position.z,
+            goal.pose.orientation.x, goal.pose.orientation.y,
+            goal.pose.orientation.z, goal.pose.orientation.w,
+        )
+        if any(not math.isfinite(value) for value in pose_values):
+            response.success = False
+            response.message = 'goal pose must contain only finite values'
+            response.request_id = ''
+            return response
+        q = goal.pose.orientation
+        q_norm = math.sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w)
+        if q_norm < 1e-6:
+            response.success = False
+            response.message = 'goal orientation quaternion is invalid'
+            response.request_id = ''
+            return response
+        q.x /= q_norm; q.y /= q_norm; q.z /= q_norm; q.w /= q_norm
         try:
             transform = self.tf_buffer.lookup_transform(self.map_frame, f'{self.namespace}/base_link',
                                                         rclpy.time.Time())
@@ -444,8 +485,7 @@ class RobotManager(Node):
             response.message = 'NavigateToPose action server is not ready'
             response.request_id = ''
             return response
-        if goal.header.stamp.sec == 0 and goal.header.stamp.nanosec == 0:
-            goal.header.stamp = self.get_clock().now().to_msg()
+        goal.header.stamp = self.get_clock().now().to_msg()
         future = self.nav_action.send_goal_async(goal, feedback_callback=self._nav_feedback)
         future.add_done_callback(self._nav_goal_response)
         response.success = True
@@ -625,11 +665,13 @@ class RobotManager(Node):
                 raise ValueError(f'map exceeds max_editable_map_cells={self.max_editable_map_cells}')
             resolution = float(metadata['resolution'])
             origin = metadata.get('origin', [0.0, 0.0, 0.0])
-            if resolution <= 0.0 or len(origin) != 3 or not all(math.isfinite(float(v)) for v in origin):
+            if not math.isfinite(resolution) or resolution <= 0.0 or len(origin) != 3 or not all(math.isfinite(float(v)) for v in origin):
                 raise ValueError('map.yaml resolution/origin is invalid')
             negate = int(metadata.get('negate', 0))
             occupied = float(metadata.get('occupied_thresh', 0.65))
             free = float(metadata.get('free_thresh', 0.196))
+            if negate not in (0, 1) or not math.isfinite(occupied) or not math.isfinite(free) or not 0.0 <= free < occupied <= 1.0:
+                raise ValueError('map.yaml negate/occupancy thresholds are invalid')
             occupancy = occupancy_from_pgm(width, height, pixels, maxval, negate, occupied, free)
             grid = OccupancyGrid()
             grid.header.frame_id = self.map_frame
@@ -686,6 +728,18 @@ class RobotManager(Node):
                 raise ValueError('edited map or keepout mask length does not match dimensions')
             if not math.isfinite(grid.info.resolution) or grid.info.resolution <= 0:
                 raise ValueError('edited map resolution must be positive')
+            origin_values = (grid.info.origin.position.x, grid.info.origin.position.y,
+                             grid.info.origin.position.z, grid.info.origin.orientation.x,
+                             grid.info.origin.orientation.y, grid.info.origin.orientation.z,
+                             grid.info.origin.orientation.w)
+            if any(not math.isfinite(value) for value in origin_values):
+                raise ValueError('edited map origin must contain only finite values')
+            if any(int(value) < -1 or int(value) > 100 for value in grid.data):
+                raise ValueError('edited occupancy values must be in [-1, 100]')
+            q = grid.info.origin.orientation
+            q_norm = math.sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w)
+            if q_norm < 1e-6:
+                raise ValueError('edited map origin quaternion is invalid')
             output = source / name
             output.mkdir(parents=False, exist_ok=False)
             occupancy = [int(value) for value in grid.data]
@@ -718,7 +772,9 @@ class RobotManager(Node):
             (output / 'keepout.yaml').write_text(yaml.safe_dump(keepout_yaml, sort_keys=False), encoding='utf-8')
             graph_path = source / 'road_network.json'
             if graph_path.is_file():
-                shutil.copy2(graph_path, output / 'road_network.json')
+                safe_graph_path = graph_path.resolve(strict=True)
+                safe_graph_path.relative_to(source)
+                shutil.copy2(safe_graph_path, output / 'road_network.json')
             response.success = True
             response.message = 'edited map saved as a new map bundle; source map was not overwritten'
             response.saved_relative_directory = str(output.relative_to(self.project_root))
@@ -737,6 +793,8 @@ class RobotManager(Node):
             if path.is_file():
                 path.resolve(strict=True).relative_to(directory)
                 graph = validate_road_graph(path.read_text(encoding='utf-8'))
+                if graph['frame_id'] != self.map_frame:
+                    raise ValueError(f'road network frame_id must be {self.map_frame}')
             else:
                 graph = {'version': 1, 'frame_id': self.map_frame, 'nodes': [], 'edges': []}
             response.success = True

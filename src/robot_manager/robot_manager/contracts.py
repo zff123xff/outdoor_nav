@@ -82,7 +82,8 @@ def validate_road_graph(document: str | dict[str, Any]) -> dict[str, Any]:
         if not isinstance(edge_id, str) or not edge_id or edge_id in edge_ids:
             raise ValueError('edge ids must be unique nonempty strings')
         edge_ids.add(edge_id)
-        if source not in ids or target not in ids or source == target:
+        if (not isinstance(source, str) or not isinstance(target, str) or
+                source not in ids or target not in ids or source == target):
             raise ValueError(f'edge {edge_id} references invalid endpoints')
         width = edge.get('width_m', 1.0)
         speed = edge.get('speed_limit_mps', 0.0)
