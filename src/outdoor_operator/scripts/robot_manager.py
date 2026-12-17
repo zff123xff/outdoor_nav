@@ -1,0 +1,669 @@
+#!/usr/bin/env python3
+"""Operator RPC server. Own only its child launch group; never accept arbitrary shell."""
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import time
+import uuid
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import rclpy
+from action_msgs.msg import GoalStatus
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from nav_msgs.msg import OccupancyGrid
+from nav2_msgs.action import NavigateToPose, FollowPath, ComputePathToPose
+from rcl_interfaces.srv import GetParameters
+from rclpy.action import ActionClient
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import PointCloud2
+from std_msgs.msg import Bool, Header, String
+from std_srvs.srv import Trigger
+from task_interfaces.action import AreaSearch
+from tf2_ros import Buffer, TransformListener
+from multi_goal_to_gp_goal.coordinates import lla_to_enu
+from outdoor_operator.srv import Command
+from map_store import within, list_maps, read_grid, save_grid, map_pcd, _regular, MAX_PCD_BYTES
+from cloud_utils import read_pcd
+from telemetry_bridge import make_cloud
+
+LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
+MODES = ('gps_navigation', 'lidar_mapping', 'network_nav')
+NAV_NODES = {'controller_server', 'planner_server', 'net_navigator',
+             'straight_planner', 'lio_backend', 'fast_lio', 'nav2_input_bridge',
+             'navigation_velocity_gate', 'twist_mux', 'area_search_co_search'}
+BUSY = {'checking', 'sending', 'active', 'canceling'}
+
+
+def number(args, key, default=None):
+    value = args.get(key, default)
+    if isinstance(value, bool) or value is None:
+        raise ValueError('Missing or invalid number: ' + key)
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError('Nonfinite number: ' + key)
+    return value
+
+
+def directory_at(root, name):
+    if not isinstance(name, str) or not name or Path(name).name != name or name.startswith('.'):
+        raise ValueError('Select an immediate child of map root')
+    path = within(root, name)
+    if not path.is_dir() or path.name != name or (root / name).is_symlink():
+        raise ValueError('Invalid map directory')
+    return path
+
+
+def wired_environment():
+    if os.environ.get('RMW_IMPLEMENTATION') != 'rmw_cyclonedds_cpp':
+        raise ValueError('Explicit rmw_cyclonedds_cpp environment required')
+    uri = os.environ.get('CYCLONEDDS_URI', '')
+    if not uri.startswith('file://'):
+        raise ValueError('Use the single-interface CycloneDDS XML file')
+    xml = ET.parse(uri[7:])
+    interfaces = [e for e in xml.iter() if e.tag.split('}')[-1] == 'NetworkInterface']
+    if len(interfaces) != 1 or not interfaces[0].get('name'):
+        raise ValueError('Operator launch requires one explicitly named DDS interface')
+
+
+class Manager(Node):
+    def __init__(self):
+        super().__init__('robot_manager')
+        for key, value in (('workspace', str(Path.home() / 'ww/outdoor_nav_1111')),
+                           ('map_root', str(Path.home() / 'ww/outdoor_nav_1111/map')),
+                           ('params_file', ''), ('allow_control', False),
+                           ('allow_motion', False), ('allow_map_write', False)):
+            self.declare_parameter(key, value)
+        self.workspace = Path(self.get_parameter('workspace').value).resolve(strict=True)
+        self.root = Path(self.get_parameter('map_root').value).resolve(strict=True)
+        self.root.relative_to(self.workspace)
+        self.ns = self.get_namespace().strip('/')
+        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', self.ns):
+            raise ValueError('Nonempty single robot namespace required')
+        self.frame = self.ns + '/map'
+        self.control = self.get_parameter('allow_control').value
+        self.motion = self.control and self.get_parameter('allow_motion').value
+        self.edit = self.get_parameter('allow_map_write').value
+        if self.control:
+            wired_environment()
+        self.lock_fd = os.open(self.root / ('.operator-' + self.ns + '.lock'),
+                               os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.proc = None
+        self.mode = ''
+        self.active_map = ''
+        self.source = ''
+        self.expected_map = None
+        self.started_ns = 0
+        self.ready = False
+        self.ready_at = 0.
+        self.costmap = None
+        self.costmap_at = 0.
+        self.task_state = 'idle'
+        self.task_id = ''
+        self.task_message = ''
+        self.progress = {}
+        self.handle = None
+        self.cancel_requested = False
+        self.stop_requested = False
+        self.saving = False
+        self.save_state = 'idle'
+        self.stopping_at = None
+        self.param_future = None
+        self.nav = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self.area = ActionClient(self, AreaSearch, 'area_search')
+        self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
+        self.follow = ActionClient(self, FollowPath, 'follow_path')
+        self.save_client = self.create_client(Trigger, 'optimize_and_save_map')
+        self.map_param = self.create_client(GetParameters, 'lio_backend/get_parameters')
+        self.grid_param = self.create_client(GetParameters, 'map_server/get_parameters')
+        self.gps_param = self.create_client(GetParameters, 'nav2_input_bridge/get_parameters')
+        self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, 'initialpose', 10)
+        self.preview_pub = self.create_publisher(PointCloud2, 'operator/preview_cloud', LATCHED)
+        self.status_pub = self.create_publisher(String, 'operator/status', LATCHED)
+        self.create_subscription(Bool, 'navigation/localization_ready', self.on_ready, LATCHED)
+        self.create_subscription(OccupancyGrid, 'global_costmap/costmap',
+                                 self.on_costmap, qos_profile_sensor_data)
+        self.tf = Buffer()
+        self.listener = TransformListener(self.tf, self)
+        self.create_service(Command, 'operator/command', self.command)
+        self.create_timer(.2, self.tick)
+
+    def on_ready(self, msg):
+        self.ready, self.ready_at = bool(msg.data), time.monotonic()
+
+    def on_costmap(self, msg):
+        self.costmap, self.costmap_at = msg, time.monotonic()
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def fresh_pose(self):
+        if not self.running() or not self.ready or time.monotonic() - self.ready_at > .5:
+            return None
+        try:
+            transform = self.tf.lookup_transform(self.frame, self.ns + '/base_link', Time())
+            stamp = Time.from_msg(transform.header.stamp).nanoseconds
+            age = (self.get_clock().now().nanoseconds - stamp) / 1e9
+            if stamp >= self.started_ns and -.2 <= age <= 1.0:
+                return transform
+        except Exception:
+            pass
+        return None
+
+    def status(self):
+        return dict(control_enabled=self.control, motion_enabled=self.motion,
+                    map_write_enabled=self.edit, mode=self.mode, running=self.running(),
+                    map_directory=self.active_map, map_source=self.source,
+                    localization_ready=self.fresh_pose() is not None,
+                    task_id=self.task_id, task_state=self.task_state, message=self.task_message,
+                    progress=self.progress, save_state=self.save_state,
+                    stopping=self.stopping_at is not None,
+                    external_nodes=self.external_navigation())
+
+    def external_navigation(self):
+        if self.running():
+            return []
+        return sorted({name for name, ns in self.get_node_names_and_namespaces()
+                       if ns == '/' + self.ns and name in NAV_NODES})
+
+    def require_control(self, movement=False):
+        if not self.control or (movement and not self.motion):
+            raise ValueError('Operator control/motion is disabled by robot-side launch policy')
+
+    def require_idle(self):
+        if self.task_state in BUSY or self.saving or self.stopping_at is not None or self.stop_requested:
+            raise ValueError('A task, save or stop operation is still pending')
+
+    def require_running(self):
+        if not self.running() or self.stopping_at is not None:
+            raise ValueError('No manager-owned navigation stack is running')
+
+    def start(self, args):
+        self.require_control()
+        self.require_idle()
+        if self.running() or self.external_navigation():
+            raise ValueError('Stop the existing navigation stack before launching another')
+        if self.count_publishers('/' + self.ns + '/livox/lidar') != 1:
+            raise ValueError('Expected exactly one live MID360 publisher; start hardware separately')
+        nodes = self.get_node_names_and_namespaces()
+        if sum(name == 'go2w_driver' and ns == '/' + self.ns for name, ns in nodes) != 1:
+            raise ValueError('Expected exactly one Go2-W driver in robot namespace')
+        mode = args.get('mode')
+        if mode not in MODES:
+            raise ValueError('Unsupported navigation mode')
+        cmd = ['ros2', 'launch', 'robot_launch', 'real.launch.py',
+               'nav_mode:=' + mode, 'robot_namespace:=' + self.ns,
+               'use_go2w_driver:=false', 'use_mid360:=false',
+               'use_foxglove:=false', 'use_sim_time:=false', 'mqtt:=false']
+        configured = self.get_parameter('params_file').value
+        if configured:
+            config = Path(configured).resolve(strict=True)
+            if not config.is_file():
+                raise ValueError('Invalid robot-side params_file')
+            cmd.append('params_file:=' + str(config))
+        active_map, source, expected_map = '', '', None
+        if mode == 'network_nav':
+            directory = directory_at(self.root, args.get('directory'))
+            source = args.get('source', 'auto')
+            if source not in ('auto', 'pcd', 'grid'):
+                raise ValueError('Invalid map source')
+            selected = args.get('pcd', '')
+            pcd = (_regular(directory, within(directory, selected), MAX_PCD_BYTES)
+                   if selected else map_pcd(directory))
+            if pcd and pcd.suffix.lower() != '.pcd':
+                raise ValueError('Invalid PCD selection')
+            source = ('pcd' if pcd else 'grid') if source == 'auto' else source
+            cmd += ['map_directory:=' + str(directory), 'map_source:=' + source]
+            if source == 'pcd':
+                if not pcd:
+                    raise ValueError('PCD not found')
+                expected_map = pcd.resolve()
+                cmd.append('map_path:=' + str(expected_map))
+                if args.get('tomogram'):
+                    tomogram = _regular(directory, within(directory, args['tomogram']), MAX_PCD_BYTES)
+                    if tomogram.suffix != '.pickle':
+                        raise ValueError('Invalid tomogram selection')
+                    cmd.append('tomogram_path:=' + str(tomogram))
+            else:
+                expected_map = _regular(directory, directory / 'map.yaml', 65536)
+                read_grid(self.root, directory.name)
+            active_map = directory.name
+        elif mode == 'lidar_mapping':
+            name = args.get('output', '')
+            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name):
+                raise ValueError('Specify a new mapping output directory name')
+            output = within(self.root, name)
+            if output.exists():
+                raise ValueError('Mapping output already exists')
+            cmd += ['map_output_dir:=' + str(output), 'pcd_only:=true',
+                    'enable_area_search:=' + str(bool(args.get('area_search', True))).lower()]
+            if args.get('directory'):
+                directory = directory_at(self.root, args['directory'])
+                selected = args.get('pcd', '')
+                pcd = (_regular(directory, within(directory, selected), MAX_PCD_BYTES)
+                       if selected else map_pcd(directory))
+                if not pcd or pcd.suffix.lower() != '.pcd':
+                    raise ValueError('Old PCD not found')
+                expected_map = pcd.resolve()
+                active_map, source = directory.name, 'pcd'
+                cmd.append('map_path:=' + str(expected_map))
+        self.ready, self.ready_at, self.costmap = False, 0., None
+        self.started_ns = self.get_clock().now().nanoseconds
+        self.proc = subprocess.Popen(cmd, cwd=self.workspace, stdin=subprocess.DEVNULL,
+                                     start_new_session=True)
+        self.mode, self.active_map, self.source, self.expected_map = mode, active_map, source, expected_map
+        self.task_state, self.task_id, self.task_message = 'idle', '', 'Launch requested; waiting for readiness'
+        self.save_state = 'idle'
+        self.progress = {}
+        return {'pid': self.proc.pid}
+
+    def make_pose(self, pose, args):
+        x, y, z = (number(args, key, 0. if key == 'z' else None) for key in ('x', 'y', 'z'))
+        yaw = math.radians(number(args, 'yaw_deg', 0.))
+        pose.position.x, pose.position.y, pose.position.z = x, y, z
+        pose.orientation.z, pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+
+    def validate_cell(self, x, y):
+        msg = self.costmap
+        if msg is None or time.monotonic() - self.costmap_at > 2.5:
+            return  # Backend owns unknown-space and path feasibility policies.
+        if msg.header.frame_id != self.frame:
+            raise ValueError('Fresh global costmap frame mismatch')
+        info = msg.info
+        if info.resolution <= 0 or len(msg.data) != info.width * info.height:
+            raise ValueError('Invalid fresh global costmap')
+        q = info.origin.orientation
+        yaw = math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
+        dx, dy = x-info.origin.position.x, y-info.origin.position.y
+        ix = math.floor((math.cos(yaw)*dx + math.sin(yaw)*dy) / info.resolution)
+        iy = math.floor((-math.sin(yaw)*dx + math.cos(yaw)*dy) / info.resolution)
+        if not 0 <= ix < info.width or not 0 <= iy < info.height:
+            raise ValueError('Goal outside current global costmap')
+        if msg.data[iy * info.width + ix] >= 99:
+            raise ValueError('Goal intersects hard obstacle in current global costmap')
+
+    def check_map(self, args, callback):
+        if self.expected_map is None or args.get('directory') != self.active_map:
+            raise ValueError('Selected map does not match manager-owned map')
+        client, key = ((self.map_param, 'map_path') if self.source == 'pcd'
+                       else (self.grid_param, 'yaml_filename'))
+        if not client.service_is_ready():
+            raise ValueError('Localization map parameter service is not ready')
+        req = GetParameters.Request(names=[key])
+        self.task_state = 'checking'
+        self.task_message = 'Checking actual localization map'
+        self.param_future = client.call_async(req)
+
+        def checked(future):
+            self.param_future = None
+            try:
+                values = future.result().values
+                if len(values) != 1 or values[0].type != 4 or Path(values[0].string_value).resolve() != self.expected_map:
+                    raise ValueError('Active localization map differs from selection')
+                if self.cancel_requested or not self.running() or self.stopping_at is not None:
+                    self.finish('canceled', 'Request canceled before dispatch')
+                else:
+                    callback()
+            except Exception as exc:
+                self.finish('error', str(exc))
+        self.param_future.add_done_callback(checked)
+
+    def request_pose(self, args, initial):
+        self.require_control(movement=not initial)
+        self.require_running()
+        self.require_idle()
+        if initial and (self.mode not in ('network_nav', 'lidar_mapping') or self.expected_map is None):
+            raise ValueError('Initial pose is only for an existing localization map')
+        if not initial and self.mode not in ('network_nav', 'gps_navigation'):
+            raise ValueError('NavigateToPose unavailable in mapping mode')
+        self.task_id = uuid.uuid4().hex
+        self.cancel_requested = False
+        self.progress = {}
+        if initial:
+            msg = PoseWithCovarianceStamped()
+            msg.header.frame_id = self.frame
+            self.make_pose(msg.pose.pose, args)
+            for i, v in enumerate((.0625, .0625, .0625, .01, .01, .0676)):
+                msg.pose.covariance[i*6+i] = v
+
+            def publish():
+                if self.initial_pub.get_subscription_count() < 1:
+                    raise ValueError('Initial pose subscriber is unavailable')
+                msg.header.stamp = self.get_clock().now().to_msg()
+                self.ready = False
+                self.initial_pub.publish(msg)
+                self.finish('idle', 'Initial pose published; wait for localization readiness')
+            self.check_map(args, publish)
+        else:
+            goal = NavigateToPose.Goal()
+            goal.pose.header.frame_id = self.frame
+            self.make_pose(goal.pose.pose, args)
+            def send():
+                self.send_nav(goal)
+            if self.mode == 'network_nav':
+                self.check_map(args, send)
+            else:
+                send()
+        return {'task_id': self.task_id}
+
+    def send_nav(self, goal):
+        if self.fresh_pose() is None or not self.nav.server_is_ready() or not self.follow.server_is_ready():
+            raise ValueError('Fresh localization or navigation Action is not ready')
+        if self.mode == 'network_nav':
+            if not self.planner.server_is_ready():
+                raise ValueError('Global planner Action is not ready')
+            self.validate_cell(goal.pose.pose.position.x, goal.pose.pose.position.y)
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        self.dispatch(self.nav, goal)
+
+    def request_gps(self, args):
+        self.require_control(movement=True)
+        self.require_running()
+        self.require_idle()
+        if self.mode != 'gps_navigation' or self.fresh_pose() is None or not self.gps_param.service_is_ready():
+            raise ValueError('GPS mode/localization/reference not ready')
+        lat, lon, alt = (number(args, k) for k in ('latitude', 'longitude', 'altitude'))
+        if abs(lat) > 90 or abs(lon) > 180:
+            raise ValueError('GPS coordinate out of range')
+        self.task_id = uuid.uuid4().hex
+        self.cancel_requested = False
+        self.task_state, self.task_message = 'checking', 'Reading active GPS reference'
+        self.progress = {}
+        req = GetParameters.Request(names=['reference_latitude', 'reference_longitude',
+                                           'reference_altitude', 'goal_output_frame'])
+        self.param_future = self.gps_param.call_async(req)
+        def checked(future):
+            self.param_future = None
+            try:
+                if self.cancel_requested or not self.running() or self.stopping_at is not None:
+                    self.finish('canceled', 'GPS request canceled')
+                    return
+                vals = future.result().values
+                if (len(vals) != 4 or any(v.type != 3 for v in vals[:3])
+                        or vals[3].type != 4 or vals[3].string_value != self.frame):
+                    raise ValueError('Active ENU reference/frame unavailable')
+                origin = [v.double_value for v in vals[:3]]
+                if not all(math.isfinite(v) for v in origin) or abs(origin[0]) > 90 or abs(origin[1]) > 180:
+                    raise ValueError('Invalid active GPS reference')
+                x, y, z = lla_to_enu(lat, lon, alt, *origin)
+                if not all(math.isfinite(v) for v in (x, y, z)) or math.hypot(x, y) > 5000:
+                    raise ValueError('GPS request exceeds supported 5 km local projection')
+                tf = self.fresh_pose()
+                if tf is None:
+                    raise ValueError('Localization expired while checking GPS origin')
+                goal = NavigateToPose.Goal()
+                goal.pose.header.frame_id = self.frame
+                yaw = math.degrees(math.atan2(y-tf.transform.translation.y, x-tf.transform.translation.x))
+                self.make_pose(goal.pose.pose, dict(x=x, y=y, z=z, yaw_deg=yaw))
+                self.send_nav(goal)
+            except Exception as exc:
+                self.finish('error', str(exc))
+        self.param_future.add_done_callback(checked)
+        return {'task_id': self.task_id}
+
+    def request_area(self, args):
+        self.require_control(movement=True)
+        self.require_running()
+        self.require_idle()
+        if self.mode != 'lidar_mapping' or not self.area.server_is_ready() or self.fresh_pose() is None:
+            raise ValueError('Mapping AreaSearch Action/localization not ready')
+        goal = AreaSearch.Goal()
+        self.task_id = uuid.uuid4().hex
+        goal.task_id = self.task_id
+        goal.area.coordinate_mode = 1
+        goal.area.center_enu.x, goal.area.center_enu.y = number(args, 'x'), number(args, 'y')
+        goal.area.length_m, goal.area.width_m = number(args, 'length'), number(args, 'width')
+        if not 0 < goal.area.length_m <= 1000 or not 0 < goal.area.width_m <= 1000:
+            raise ValueError('Area dimensions must be within (0,1000] m')
+        goal.area.yaw_deg = number(args, 'yaw_deg', 0.)
+        self.cancel_requested = False
+        self.progress = {}
+        self.dispatch(self.area, goal)
+        return {'task_id': self.task_id}
+
+    def dispatch(self, client, goal):
+        self.task_state, self.task_message = 'sending', 'Waiting for Action acceptance'
+        try:
+            future = client.send_goal_async(goal, feedback_callback=self.feedback)
+        except Exception:
+            self.finish('error', 'Action send failed')
+            raise
+
+        def accepted(response):
+            try:
+                handle = response.result()
+                if not handle.accepted:
+                    self.finish('rejected', 'Action server rejected goal')
+                    return
+                self.handle = handle
+                self.task_state, self.task_message = 'active', 'Action accepted'
+                handle.get_result_async().add_done_callback(self.completed)
+                if self.cancel_requested or self.stopping_at is not None:
+                    self.cancel()
+            except Exception as exc:
+                self.finish('error', str(exc))
+        future.add_done_callback(accepted)
+
+    def feedback(self, msg):
+        value = msg.feedback
+        if hasattr(value, 'distance_remaining'):
+            distance = float(value.distance_remaining)
+            self.progress = {'distance_remaining': distance if math.isfinite(distance) else None}
+        elif hasattr(value, 'progress'):
+            progress = float(value.progress)
+            self.progress = {'progress': progress if math.isfinite(progress) else None,
+                             'phase': str(value.phase)}
+
+    def completed(self, response):
+        try:
+            result = response.result()
+            state = {GoalStatus.STATUS_SUCCEEDED: 'succeeded', GoalStatus.STATUS_CANCELED: 'canceled',
+                     GoalStatus.STATUS_ABORTED: 'aborted'}.get(result.status, 'error')
+            if hasattr(result.result, 'success') and not result.result.success and state == 'succeeded':
+                state = 'aborted'
+            self.finish(state, str(getattr(result.result, 'message', state)))
+            if self.mode == 'lidar_mapping' and state == 'succeeded' and not self.stop_requested and not self.saving:
+                self.save(False)
+        except Exception as exc:
+            self.finish('error', str(exc))
+
+    def finish(self, state, message):
+        self.handle = None
+        self.task_state, self.task_message = state, message
+        self.cancel_requested = False
+        if self.stop_requested and self.running() and self.stopping_at is None:
+            self.stop_requested = False
+            try:
+                if self.mode == 'lidar_mapping':
+                    self.save(True)
+                else:
+                    self.begin_stop()
+            except Exception as exc:
+                self.task_message = 'Stop incomplete: ' + str(exc)
+
+    def cancel(self):
+        self.cancel_requested = True
+        if self.handle is not None:
+            if self.task_state == 'canceling':
+                return
+            self.task_state = 'canceling'
+            def canceled(future):
+                try:
+                    if not future.result().goals_canceling and self.handle is not None:
+                        self.task_message = 'Cancel rejected; wait for terminal result or stop owned stack'
+                        self.task_state = 'active'
+                except Exception as exc:
+                    self.task_message = 'Cancel response error: ' + str(exc)
+            self.handle.cancel_goal_async().add_done_callback(canceled)
+        elif self.task_state not in BUSY:
+            self.cancel_requested = False
+
+    def save(self, stop_after):
+        if self.mode != 'lidar_mapping' or self.task_state in BUSY or self.saving or not self.save_client.service_is_ready():
+            raise ValueError('Mapping save unavailable; cancel and wait for terminal task first')
+        self.saving, self.save_state = True, 'saving'
+        def saved(response):
+            self.saving = False
+            try:
+                result = response.result()
+                self.save_state = 'saved' if result.success else 'failed'
+                self.task_message = result.message
+                if result.success and stop_after:
+                    self.begin_stop()
+            except Exception as exc:
+                self.save_state = 'failed'
+                self.task_message = 'Save failed: ' + str(exc)
+        self.save_client.call_async(Trigger.Request()).add_done_callback(saved)
+
+    def begin_stop(self):
+        if self.running() and self.stopping_at is None:
+            os.killpg(self.proc.pid, signal.SIGINT)
+            self.stopping_at = time.monotonic()
+            self.task_message = 'Stopping manager-owned launch'
+
+    def stop(self, discard=False):
+        self.require_control()
+        self.require_running()
+        if discard:
+            self.stop_requested = False
+            self.cancel()
+            self.begin_stop()
+        elif self.saving:
+            raise ValueError('Wait for map save or explicitly stop without saving')
+        elif self.task_state in BUSY:
+            self.stop_requested = True
+            self.cancel()
+        elif self.mode == 'lidar_mapping':
+            self.save(True)
+        else:
+            self.begin_stop()
+
+    def tick(self):
+        if self.proc is not None:
+            rc = self.proc.poll()
+            if rc is not None:
+                self.proc = None
+                self.mode = self.source = self.active_map = ''
+                self.expected_map = None
+                self.ready = False
+                self.stopping_at = None
+                self.stop_requested = False
+                self.task_message = 'Owned launch exited: ' + str(rc)
+                # Do not allow a new launch while unresolved ROS requests remain.
+                if self.task_state in BUSY:
+                    self.cancel_requested = True
+            elif self.stopping_at is not None:
+                elapsed = time.monotonic() - self.stopping_at
+                try:
+                    if elapsed > 15:
+                        os.killpg(self.proc.pid, signal.SIGKILL)
+                    elif elapsed > 8:
+                        os.killpg(self.proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        self.status_pub.publish(String(data=json.dumps(self.status(), allow_nan=False)))
+
+    def command(self, request, response):
+        try:
+            if len(request.arguments_json) > 3_000_000:
+                raise ValueError('RPC argument size exceeds limit')
+            args = json.loads(request.arguments_json or '{}')
+            if not isinstance(args, dict):
+                raise ValueError('Arguments must be an object')
+            op = request.operation
+            data = {}
+            if op == 'status':
+                data = self.status()
+            elif op == 'list_maps':
+                data = {'maps': list_maps(self.root)}
+            elif op == 'load_grid':
+                directory_at(self.root, args.get('directory'))
+                data = read_grid(self.root, args['directory'])
+            elif op == 'preview_pcd':
+                # Loading a large file is an idle-only operation.
+                if self.running() or self.external_navigation():
+                    raise ValueError('Stop navigation before loading static PCD preview')
+                directory = directory_at(self.root, args.get('directory'))
+                pcd = (_regular(directory, within(directory, args['pcd']), MAX_PCD_BYTES)
+                       if args.get('pcd') else map_pcd(directory))
+                if not pcd or pcd.suffix.lower() != '.pcd':
+                    raise ValueError('PCD not found')
+                xyz = read_pcd(pcd)
+                header = Header(frame_id=self.frame, stamp=self.get_clock().now().to_msg())
+                self.preview_pub.publish(make_cloud(header, xyz))
+                data = {'points': len(xyz), 'file': pcd.name}
+            elif op == 'save_grid':
+                if not self.edit or self.running() or self.external_navigation():
+                    raise ValueError('Map writing disabled or navigation still running')
+                directory_at(self.root, args.get('directory'))
+                data = save_grid(self.root, args['directory'], args['revision'], args['cells'],
+                                 args['mask'], args['name'])
+            elif op == 'start':
+                data = self.start(args)
+            elif op == 'initialpose':
+                data = self.request_pose(args, True)
+            elif op == 'goal':
+                data = self.request_pose(args, False)
+            elif op == 'gps_goal':
+                data = self.request_gps(args)
+            elif op == 'area_search':
+                data = self.request_area(args)
+            elif op == 'cancel':
+                self.require_control()
+                self.cancel()
+            elif op == 'save_map':
+                self.require_control()
+                self.require_running()
+                self.save(False)
+            elif op == 'stop':
+                self.stop()
+            elif op == 'stop_without_save':
+                if args.get('confirm') != 'STOP WITHOUT SAVING':
+                    raise ValueError('Explicit discard confirmation required')
+                self.stop(True)
+            else:
+                raise ValueError('Unknown operator command')
+            response.success, response.message = True, 'Request processed; check status for asynchronous completion'
+            response.result_json = json.dumps(data, allow_nan=False)
+        except Exception as exc:
+            response.success, response.message, response.result_json = False, str(exc), '{}'
+        return response
+
+    def close(self):
+        if self.running():
+            for sig, timeout in ((signal.SIGINT, 5), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
+                try:
+                    os.killpg(self.proc.pid, sig)
+                    self.proc.wait(timeout=timeout)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+                except ProcessLookupError:
+                    break
+        os.close(self.lock_fd)
+
+
+def main():
+    rclpy.init()
+    node = Manager()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.close()
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
