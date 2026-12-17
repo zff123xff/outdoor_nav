@@ -1,0 +1,7 @@
+# Fixed operation allowlist in the robot manager; never arbitrary shell.
+string operation
+string arguments_json
+---
+bool success
+string message
+string result_json
