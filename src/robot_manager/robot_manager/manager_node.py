@@ -216,7 +216,7 @@ class RobotManager(Node):
             args = [
                 self.launch_executable, 'launch', 'robot_launch', 'real.launch.py',
                 f'nav_mode:={mode}', f'robot_namespace:={self.namespace}',
-                'use_go2w_driver:=false', 'use_mid360:=false', 'use_mavros:=false', 'use_foxglove:=false',
+                'use_go2w_driver:=false', 'use_mid360:=false', 'use_foxglove:=false',
                 'use_sim_time:=false',
             ]
             if self.params_file:

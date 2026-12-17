@@ -5,8 +5,8 @@ set -eo pipefail
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup_hardware.sh"
 
-if [ -z "${GO2W_NET_IFACE:-}" ]; then
-    echo "[setup_go2w] ERROR: GO2W_NET_IFACE is not set"
+if [ -z "${GO2W_NET_IFACE:-}" ] || [ ! -d "/sys/class/net/$GO2W_NET_IFACE" ]; then
+    echo "[setup_go2w] ERROR: GO2W_NET_IFACE is unset or does not exist: ${GO2W_NET_IFACE:-<unset>}"
     return 1 2>/dev/null || exit 1
 fi
 
