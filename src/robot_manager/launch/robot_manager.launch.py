@@ -1,53 +1,77 @@
-"""Start hardware once plus the always-on robot manager and Foxglove bridge."""
+"""Always-on robot manager, rate-limited telemetry and Foxglove WebSocket bridge."""
+import os
+
+from ament_index_python.packages import get_package_prefix
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, TextSubstitution
+from launch.substitutions import LaunchConfiguration, TextSubstitution
 from launch_ros.actions import Node
-from launch_ros.substitutions import FindPackageShare
-from robot_launch.bringup import mavros
-from robot_launch.bringup.source import ComponentSource
 
 
 def generate_launch_description():
-    ns = LaunchConfiguration('robot_namespace')
+    namespace = LaunchConfiguration('robot_namespace')
+    project_root = LaunchConfiguration('project_root')
+    params_file = LaunchConfiguration('navigation_params_file')
+    use_foxglove = LaunchConfiguration('use_foxglove')
+
+    def ns_pattern(suffix):
+        return [TextSubstitution(text='^/'), namespace, TextSubstitution(text=suffix + '$')]
+
+    topic_whitelist = [
+        '^/tf$', '^/tf_static$', '^/rosout$',
+        ns_pattern('/tf'), ns_pattern('/tf_static'),
+        ns_pattern('/map'), ns_pattern('/slam/occupancy_grid'), ns_pattern('/slam/map_pose'),
+        ns_pattern('/backend_status'), ns_pattern('/manager/status'), ns_pattern('/manager/log'),
+        ns_pattern('/odom'), ns_pattern('/Odometry'), ns_pattern('/cmd_vel'),
+        ns_pattern('/telemetry/pcd_map'), ns_pattern('/telemetry/lidar'), ns_pattern('/telemetry/odom'),
+        ns_pattern('/telemetry/local_costmap'), ns_pattern('/telemetry/global_costmap'),
+        ns_pattern('/telemetry/teb_local_plan'), ns_pattern('/telemetry/teb_global_plan'),
+        ns_pattern('/telemetry/teb_candidate_plan'), ns_pattern('/telemetry/teb_markers'),
+        ns_pattern('/teb_feedback'), ns_pattern('/teb_poses'), ns_pattern('/teb_local_plan'),
+        ns_pattern('/teb_global_plan'), ns_pattern('/teb_candidate_plan'), ns_pattern('/teb_markers'),
+        ns_pattern('/global_path'), ns_pattern('/global_plan'), ns_pattern('/received_global_plan'),
+        ns_pattern('/local_costmap/costmap'), ns_pattern('/global_costmap/costmap'), ns_pattern('/goal_pose'),
+    ]
+    manager_services = (
+        'get_status|list_maps|start_mode|stop_mode|set_initial_pose|send_goal|'
+        'send_gps_goal|start_area_search|cancel_task|save_map|load_editable_map|'
+        'save_editable_map|load_road_network|save_road_network'
+    )
+    service_whitelist = [ns_pattern('/manager/(' + manager_services + ')')]
+    workspace_root = os.path.dirname(os.path.dirname(get_package_prefix('robot_manager')))
+
     return LaunchDescription([
         DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
-        DeclareLaunchArgument('use_go2w_driver', default_value='true'),
-        DeclareLaunchArgument('use_mid360', default_value='true'),
-        DeclareLaunchArgument('use_foxglove', default_value='true'),
-        DeclareLaunchArgument('use_mavros', default_value='true', choices=['true', 'false']),
-        DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
-        DeclareLaunchArgument('foxglove_address', default_value='0.0.0.0'),
+        DeclareLaunchArgument('project_root', default_value=os.environ.get('OUTDOOR_NAV_ROOT', workspace_root)),
         DeclareLaunchArgument('navigation_params_file', default_value=''),
-        IncludeLaunchDescription(
-            ComponentSource(mavros.generate_launch_description),
-            launch_arguments={'robot_namespace': ns, 'fcu_url': LaunchConfiguration('fcu_url')}.items(),
-            condition=IfCondition(LaunchConfiguration('use_mavros'))),
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(PathJoinSubstitution([
-                FindPackageShare('go2w_driver'), 'launch', 'go2w_driver.launch.py'])),
-            launch_arguments={'robot_namespace': ns}.items(),
-            condition=IfCondition(LaunchConfiguration('use_go2w_driver'))),
-        Node(package='livox_ros_driver2', executable='livox_ros_driver2_node',
-             name='livox_lidar_publisher', namespace=ns, output='screen',
-             parameters=[{
-                 'xfer_format': 0, 'multi_topic': 0, 'data_src': 0,
-                 'publish_freq': 10.0, 'output_data_type': 0,
-                 'frame_id': [ns, TextSubstitution(text='/livox_frame')],
-                 'lvx_file_path': '/home/livox/livox_test.lvx',
-                 'user_config_path': PathJoinSubstitution([
-                     FindPackageShare('livox_ros_driver2'), 'config', 'MID360_config.json']),
-                 'cmdline_input_bd_code': 'livox0000000001',
-             }], condition=IfCondition(LaunchConfiguration('use_mid360'))),
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(PathJoinSubstitution([
-                FindPackageShare('robot_manager'), 'launch', 'robot_manager.launch.py'])),
-            launch_arguments={
-                'robot_namespace': ns,
-                'use_foxglove': LaunchConfiguration('use_foxglove'),
-                'navigation_params_file': LaunchConfiguration('navigation_params_file'),
-                'foxglove_address': LaunchConfiguration('foxglove_address'),
-            }.items()),
+        DeclareLaunchArgument('use_foxglove', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('foxglove_address', default_value='0.0.0.0'),
+        Node(
+            package='robot_manager', executable='robot_manager_node', name='robot_manager',
+            namespace=namespace, output='screen',
+            remappings=[('tf', '/tf'), ('tf_static', '/tf_static')],
+            parameters=[{'project_root': project_root, 'navigation_params_file': params_file,
+                         'max_editable_map_cells': 8000000, 'allow_unknown_goal_cells': True}],
+        ),
+        Node(
+            package='robot_manager', executable='telemetry_bridge_node', name='telemetry_bridge',
+            namespace=namespace, output='screen',
+            parameters=[{'cloud_input':'cloud_registered_body', 'cloud_input_fallback':'/cloud_registered_body',
+                         'max_cloud_points':15000, 'max_static_map_points':60000,
+                         'cloud_rate_hz':2.0, 'costmap_rate_hz':2.0,
+                         'path_rate_hz':5.0, 'odom_rate_hz':10.0}],
+        ),
+        Node(
+            package='foxglove_bridge', executable='foxglove_bridge', name='foxglove_bridge',
+            output='screen',
+            parameters=[{
+                'port':8765, 'address':LaunchConfiguration('foxglove_address'), 'topic_whitelist':topic_whitelist,
+                'service_whitelist':service_whitelist, 'client_topic_whitelist':['(?!)'],
+                'param_whitelist':['(?!)'], 'capabilities':['services','connectionGraph'],
+                'send_buffer_limit':24000000, 'max_qos_depth':1, 'num_threads':2,
+                'message_backlog_size':32, 'remote_access':False, 'tls':False,
+            }],
+            condition=IfCondition(use_foxglove),
+        ),
     ])
