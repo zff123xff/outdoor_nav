@@ -1,0 +1,21 @@
+[Unit]
+Description=Outdoor navigation independent Foxglove operator
+After=outdoor-real.service
+PartOf=outdoor-real.service
+
+[Service]
+Type=simple
+User=nhy
+WorkingDirectory=/home/nhy/ww/outdoor_nav_1111
+Environment=HOME=/home/nhy
+EnvironmentFile=/home/nhy/ww/outdoor_nav_1111/deploy/nx/autostart/robot.env
+ExecStart=/bin/bash /home/nhy/ww/outdoor_nav_1111/deploy/nx/autostart/start-operator.sh
+Restart=no
+KillSignal=SIGINT
+KillMode=control-group
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -2098,17 +2098,11 @@ QString MainWindow::navigationPath(const QString &path)
 QString MainWindow::remoteDdsEnvironment() const
 {
     return QStringLiteral(
-               "export RMW_IMPLEMENTATION=\"${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}\" && "
                "export GO2W_NET_IFACE=\"${GO2W_NET_IFACE:-%1}\" && "
-               "if [[ -r /sys/class/net/$GO2W_NET_IFACE/carrier && "
-               "\"$(cat /sys/class/net/$GO2W_NET_IFACE/carrier)\" == 1 ]]; then "
-               "export CYCLONEDDS_URI=\"file://$HOME/cyclonedds-dog.xml\"; "
-               "else "
-               "export CYCLONEDDS_URI=\"file://$HOME/cyclonedds-wifi.xml\"; "
-               "fi && "
+               "source /opt/ros/humble/setup.bash && "
                "_unitree_setup=\"$HOME/ww/3rd/unitree_ros2/cyclonedds_ws/install/local_setup.bash\" && "
                "if [[ -r \"$_unitree_setup\" ]]; then source \"$_unitree_setup\"; fi && "
-               "unset _unitree_setup && ")
+               "unset _unitree_setup && source ./setup_go2w.sh && ")
         .arg(QStringLiteral("enxc8a362614784"));
 }
 
@@ -2121,7 +2115,7 @@ QString MainWindow::remoteRosCommand(const QStringList &args) const
     const QString domain = remoteDomainEdit_->text().trimmed().isEmpty() ? QString() :
         QStringLiteral("export ROS_DOMAIN_ID=%1 && ").arg(shellQuote(remoteDomainEdit_->text().trimmed()));
     return QStringLiteral("cd %1 && %2 %3 source /opt/ros/humble/setup.bash && "
-                          "source install_teb/setup.bash && exec ros2 %4")
+                          "source install/setup.bash && exec ros2 %4")
         .arg(project, domain, remoteDdsEnvironment(), quoted.join(QLatin1Char(' ')));
 }
 
@@ -2360,7 +2354,7 @@ void MainWindow::connectRemote()
     const QString project = shellQuote(remoteProjectEdit_->text().trimmed());
     const QString check = QStringLiteral("cd %1 && test -f install/local_setup.bash && "
         "source /opt/ros/humble/setup.bash && "
-        "source install_teb/setup.bash && python3 -c 'import rclpy' && printf READY")
+        "source install/setup.bash && python3 -c 'import rclpy' && printf READY")
         .arg(project);
     QProcess verify;
     verify.start(QStringLiteral("ssh"), sshArguments(check));
@@ -2409,7 +2403,7 @@ void MainWindow::connectRemote()
     const QString domain = remoteDomainEdit_->text().trimmed().isEmpty() ? QString() :
         QStringLiteral("export ROS_DOMAIN_ID=%1 && ").arg(shellQuote(remoteDomainEdit_->text().trimmed()));
     const QString stream = QStringLiteral("cd %1 && %2 %3 source /opt/ros/humble/setup.bash && "
-        "source install_teb/setup.bash && exec python3 -u - --namespace %4")
+        "source install/setup.bash && exec python3 -u - --namespace %4")
         .arg(project, domain, remoteDdsEnvironment(), shellQuote(namespaceEdit_->text().trimmed()));
     startInProcessGroup(remoteTelemetry_, QStringLiteral("ssh"), sshArguments(stream));
     QFile script(QStringLiteral(":/remote_telemetry.py"));

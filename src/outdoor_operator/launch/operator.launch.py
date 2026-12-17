@@ -1,4 +1,4 @@
-"""Persistent operator RPC and read/limited-control Foxglove bridge."""
+"""Independent, SSH-tunneled operator API and bounded telemetry."""
 import os
 import re
 from launch import LaunchDescription
@@ -9,74 +9,61 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 
 def compose(context):
-    ns = LaunchConfiguration('robot_namespace').perform(context).strip('/')
-    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', ns):
+    ns=LaunchConfiguration('robot_namespace').perform(context).strip('/')
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',ns):
         raise ValueError('Invalid robot namespace')
-    p = '^/' + re.escape(ns) + '/'
-    names = ['map', 'odom', 'slam/occupancy_grid', 'slam/map_pose', 'map_to_odom',
-             'backend_status', 'navigation/localization_ready', 'navigation/localization_status',
-             'navigation/task_ownership', 'global_path', 'plan', 'teb_global_plan',
-             'teb_local_plan', 'teb_candidate_plan', 'teb_markers', 'teb_poses',
-             'teb_feedback', 'local_costmap/costmap', 'global_costmap/costmap',
-             'cmd_vel', 'goal_pose', 'manager/status', 'manager/log', 'operator/live_cloud', 'operator/preview_cloud']
-    settings = {k: LaunchConfiguration(k) for k in ('workspace', 'map_root', 'params_file')}
-    settings.update({k: ParameterValue(LaunchConfiguration(k), value_type=bool)
-                     for k in ('allow_control', 'allow_motion', 'allow_map_write')})
+    prefix='^/'+re.escape(ns)+'/'
+    names=['backend_status','navigation/localization_ready','navigation/localization_status',
+           'manager/status','manager/log','operator/live_cloud','operator/preview_cloud',
+           'telemetry/map','telemetry/mapping_grid','telemetry/odom','telemetry/cmd_vel',
+           'telemetry/map_pose','telemetry/map_to_odom','telemetry/local_costmap',
+           'telemetry/global_costmap','telemetry/global_path','telemetry/plan',
+           'telemetry/teb_global_plan','telemetry/teb_local_plan','telemetry/teb_candidate_plan',
+           'telemetry/teb_poses','telemetry/teb_markers']
+    services=('get_status','list_maps','start_mode','stop_mode','set_initial_pose','send_goal',
+              'send_gps_goal','start_area_search','cancel_task','save_map','load_editable_map',
+              'save_editable_map','load_road_network','save_road_network','preview_map')
+    settings={k:LaunchConfiguration(k) for k in ('workspace','map_root','params_file')}
+    settings.update({k:ParameterValue(LaunchConfiguration(k),value_type=bool)
+                     for k in ('allow_control','allow_motion','allow_map_write')})
     return [
-        Node(package='outdoor_operator', executable='robot_manager.py', namespace=ns,
-             name='robot_manager', parameters=[settings], output='screen'),
-        Node(package='outdoor_operator', executable='telemetry_bridge.py', namespace=ns,
-             name='operator_telemetry', parameters=[{
-                 'cloud_hz': ParameterValue(LaunchConfiguration('cloud_hz'), value_type=float),
-                 'max_points': ParameterValue(LaunchConfiguration('max_points'), value_type=int),
-             }], output='screen'),
-        Node(package='foxglove_bridge', executable='foxglove_bridge', name='foxglove_bridge',
-             output='screen', parameters=[{
-                 'address': '127.0.0.1', 'port': 8765, 'tls': False,
-                 'topic_whitelist': ['^/tf$', '^/tf_static$', '^/rosout$'] +
-                                    [p + name + '$' for name in names],
-                 'service_whitelist': [p + 'manager/(' +
-                    'get_status|list_maps|start_mode|stop_mode|set_initial_pose|send_goal|send_gps_goal|'
-                    'start_area_search|cancel_task|save_map|load_editable_map|save_editable_map|'
-                    'load_road_network|save_road_network|preview_map)
-                 'client_topic_whitelist': ['(?!)'], 'param_whitelist': ['(?!)'],
-                 'capabilities': ['connectionGraph', 'services'],
+        Node(package='outdoor_operator',executable='robot_manager.py',namespace=ns,
+             name='robot_manager',parameters=[settings],output='screen',
+             remappings=[('tf','/tf'),('tf_static','/tf_static')]),
+        Node(package='outdoor_operator',executable='telemetry_bridge.py',namespace=ns,
+             name='operator_telemetry',parameters=[{
+                 'cloud_hz':ParameterValue(LaunchConfiguration('cloud_hz'),value_type=float),
+                 'max_points':ParameterValue(LaunchConfiguration('max_points'),value_type=int),
+                 'path_hz':ParameterValue(LaunchConfiguration('path_hz'),value_type=float),
+                 'costmap_hz':ParameterValue(LaunchConfiguration('costmap_hz'),value_type=float),
+                 'odom_hz':ParameterValue(LaunchConfiguration('odom_hz'),value_type=float),
+             }],output='screen'),
+        Node(package='foxglove_bridge',executable='foxglove_bridge',name='foxglove_bridge',
+             output='screen',parameters=[{
+                 'address':'127.0.0.1','port':8765,'tls':False,
+                 'topic_whitelist':['^/tf$','^/tf_static$','^/rosout$']+[prefix+n+'$' for n in names],
+                 'service_whitelist':[prefix+'manager/'+n+'$' for n in services],
+                 'client_topic_whitelist':['(?!)'],'param_whitelist':['(?!)'],
+                 'capabilities':['connectionGraph','services'],
+                 'max_qos_depth':1,'send_buffer_limit':24000000,
              }])
     ]
 
 
 def generate_launch_description():
-    workspace = os.path.expanduser('~/ww/outdoor_nav_1111')
+    workspace=os.environ.get('OUTDOOR_NAV_ROOT',os.path.expanduser('~/ww/outdoor_nav_1111'))
     return LaunchDescription([
-        DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
-        DeclareLaunchArgument('workspace', default_value=workspace),
-        DeclareLaunchArgument('map_root', default_value=os.path.join(workspace, 'map')),
-        DeclareLaunchArgument('params_file', default_value=''),
-        DeclareLaunchArgument('allow_control', default_value='false'),
-        DeclareLaunchArgument('allow_motion', default_value='false'),
-        DeclareLaunchArgument('allow_map_write', default_value='false'),
-        DeclareLaunchArgument('cloud_hz', default_value='2.0'),
-        DeclareLaunchArgument('max_points', default_value='10000'),
-        OpaqueFunction(function=compose),
-    ])
-],
-                 'client_topic_whitelist': ['(?!)'], 'param_whitelist': ['(?!)'],
-                 'capabilities': ['connectionGraph', 'services'],
-             }])
-    ]
-
-
-def generate_launch_description():
-    workspace = os.path.expanduser('~/ww/outdoor_nav_1111')
-    return LaunchDescription([
-        DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
-        DeclareLaunchArgument('workspace', default_value=workspace),
-        DeclareLaunchArgument('map_root', default_value=os.path.join(workspace, 'map')),
-        DeclareLaunchArgument('params_file', default_value=''),
-        DeclareLaunchArgument('allow_control', default_value='false'),
-        DeclareLaunchArgument('allow_motion', default_value='false'),
-        DeclareLaunchArgument('allow_map_write', default_value='false'),
-        DeclareLaunchArgument('cloud_hz', default_value='2.0'),
-        DeclareLaunchArgument('max_points', default_value='10000'),
+        DeclareLaunchArgument('robot_namespace',default_value='robot_1'),
+        DeclareLaunchArgument('workspace',default_value=workspace),
+        DeclareLaunchArgument('map_root',default_value=os.path.join(workspace,'map')),
+        DeclareLaunchArgument('params_file',default_value=''),
+        DeclareLaunchArgument('allow_control',default_value='false'),
+        DeclareLaunchArgument('allow_motion',default_value='false'),
+        DeclareLaunchArgument('allow_map_write',default_value='false'),
+        DeclareLaunchArgument('cloud_hz',default_value='2.0'),
+        DeclareLaunchArgument('max_points',default_value='10000'),
+        DeclareLaunchArgument('path_hz',default_value='5.0'),
+        DeclareLaunchArgument('costmap_hz',default_value='2.0'),
+        DeclareLaunchArgument('odom_hz',default_value='10.0'),
         OpaqueFunction(function=compose),
     ])
