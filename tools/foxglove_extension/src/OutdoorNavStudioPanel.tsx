@@ -1,5 +1,6 @@
-import { MessageEvent, PanelExtensionContext } from "@foxglove/extension";
-import { CSSProperties, PointerEvent, ReactElement, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { MessageEvent, PanelExtensionContext } from "@foxglove/extension";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, PointerEvent, ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 
 type Grid = {

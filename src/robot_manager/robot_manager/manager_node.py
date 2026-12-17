@@ -428,8 +428,12 @@ class RobotManager(Node):
         if index >= len(grid.data):
             return False, 'occupancy grid data is incomplete'
         value = int(grid.data[index])
-        if value < 0 or value >= 80:
-            return False, f'goal cell is unknown or high-cost (occupancy={value})'
+        if value < 0 or value == 255:
+            if self.allow_unknown_goal_cells:
+                return True, 'goal cell is unknown; accepted because allow_unknown_goal_cells is enabled'
+            return False, 'goal cell is unknown and allow_unknown_goal_cells is disabled'
+        if value >= 80:
+            return False, f'goal cell is high-cost (occupancy={value})'
         return True, f'goal cell is traversable (occupancy={value})'
 
     def _send_goal(self, request, response):

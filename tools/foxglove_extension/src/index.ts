@@ -1,4 +1,4 @@
-import { ExtensionContext } from "@foxglove/extension";
+import type { ExtensionContext } from "@foxglove/extension";
 import { initOutdoorNavStudioPanel } from "./OutdoorNavStudioPanel";
 
 export function activate(extensionContext: ExtensionContext): void {
