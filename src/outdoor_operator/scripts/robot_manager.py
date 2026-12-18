@@ -199,6 +199,7 @@ class Manager(Node):
                     initial_pose_pending=self.initial_pending, backend_state=self.backend_state,
                     task_id=self.task_id, task_state=self.task_state, message=self.task_message,
                     progress=self.progress, save_state=self.save_state,
+                    save_service_ready=self.save_client.service_is_ready(),
                     stopping=self.stopping_at is not None,
                     external_nodes=self.external_navigation(),
                     preview_directory=self.map_preview.directory,
@@ -575,8 +576,14 @@ class Manager(Node):
             self.cancel_requested = False
 
     def save(self, stop_after):
-        if self.mode != 'lidar_mapping' or self.task_state in BUSY or self.saving or not self.save_client.service_is_ready():
-            raise ValueError('Mapping save unavailable; cancel and wait for terminal task first')
+        if self.mode != 'lidar_mapping':
+            raise ValueError('仅激光建图模式可保存优化 PCD')
+        if self.saving:
+            raise ValueError('正在优化并保存 PCD，请等待完成')
+        if self.task_state in BUSY:
+            raise ValueError(f'任务状态为 {self.task_state}，请等待任务结束或取消完成')
+        if not self.save_client.service_is_ready():
+            raise ValueError(f'保存服务 /{self.ns}/optimize_and_save_map 未就绪，请检查 lio_backend')
         self.saving, self.save_state = True, 'saving'
         def saved(response):
             self.saving = False
@@ -589,7 +596,13 @@ class Manager(Node):
             except Exception as exc:
                 self.save_state = 'failed'
                 self.task_message = 'Save failed: ' + str(exc)
-        self.save_client.call_async(Trigger.Request()).add_done_callback(saved)
+        try:
+            future = self.save_client.call_async(Trigger.Request())
+        except Exception as exc:
+            self.saving, self.save_state = False, 'failed'
+            self.task_message = '发送保存请求失败: ' + str(exc)
+            raise
+        future.add_done_callback(saved)
 
     def begin_stop(self):
         if self.running() and self.stopping_at is None:

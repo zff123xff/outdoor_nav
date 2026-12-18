@@ -309,7 +309,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const saveMapping=()=>runBusy("Saving optimized PCD map",async()=>{
     const response=await callService("save_map",{});
     if(!response.success)throw new Error(response.message);
-    setMessage(response.message);
+    setMessage("保存请求已受理，请查看建图保存状态。");
   });
 
   const loadEditableMap=()=>runBusy("Loading editable occupancy map",async()=>{
@@ -591,6 +591,11 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
 
   const running=Boolean(status.mode_running),activeMode=String(status.active_mode??"none");
   const taskBusy=["checking","sending","active","canceling"].includes(String(status.task_state));
+  const saveBlock=!fresh?"等待机器人状态更新":!control?"机器人未启用控制":
+    !running||activeMode!=="lidar_mapping"?"请先从面板启动激光建图":
+    status.stopping?"建图正在停止":status.save_state==="saving"?"正在优化并保存，请等待完成":
+    taskBusy?"请等待当前任务结束或取消完成":
+    status.save_service_ready===false?"/"+ns+"/optimize_and_save_map 未就绪，请检查 lio_backend":"";
   const dirs=useMemo(()=>directories.filter(name=>!name.startsWith(".")),[directories]);
 
   const openDirectory=(directory:string)=>void runBusy("读取项目目录",async()=>refreshDirectory(directory));
@@ -681,7 +686,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             <label><input type="checkbox" checked={discard} onChange={e=>setDiscard(e.target.checked)}/> {activeMode==="lidar_mapping"?"确认丢弃本次建图":"确认结束管理器启动的导航"}</label>
             <button style={{...styles.button,...styles.danger}} disabled={busy||!control||!discard} onClick={()=>void stopMode(true)}>{activeMode==="lidar_mapping"?"不保存退出（非急停）":"结束导航进程（非急停）"}</button>
           </details>}
-          {mode==="lidar_mapping"&&<button style={styles.button} disabled={busy||!running||!control||taskBusy||activeMode!=="lidar_mapping"} onClick={()=>void saveMapping()}>保存优化 PCD</button>}
+          {mode==="lidar_mapping"&&<button style={styles.button} disabled={busy||Boolean(saveBlock)} onClick={()=>void saveMapping()}>保存优化 PCD</button>}
+          {mode==="lidar_mapping"&&saveBlock&&<span style={styles.muted}>{saveBlock}</span>}
         </div>
       </div>
       {mode==="gps_navigation"&&<div style={styles.panel}><strong>GPS 目标</strong><div style={styles.row}>
