@@ -459,8 +459,8 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
       goal_idx == static_cast<int>(global_plan_.size()) - 1 &&
       std::hypot(transformed_plan.back().pose.position.x - robot_pose_.x(),
         transformed_plan.back().pose.position.y - robot_pose_.y()) <=
+        cfg_->goal_tolerance.xy_goal_tolerance;
     if (!near_goal && heading_alignment::pathHeading(nominal + 1,
-    if (!near_goal && heading_alignment::pathHeading(transformed_plan.size(),
         [&](size_t i) {return transformed_plan[i].pose.position;},
         robot_pose_.x(), robot_pose_.y(), heading_alignment_lookahead_, guide_heading)) {
       turn = heading_alignment_.update(guide_heading, robot_pose_.theta(),
