@@ -352,9 +352,11 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   struct PlanDisplayGuard {
     TebVisualizationPtr visual;
     bool candidate{false};
+    bool guide_staged{false};
     bool accepted{false};
     ~PlanDisplayGuard() noexcept {
       try {
+        if (!guide_staged) {visual->publishGuideCheck({}, {}, false, 0., 0., 0.);}
         if (!candidate) {visual->clearCandidatePlan();}
         if (!accepted) {visual->clearLocalPlan();}
       } catch (...) {} // diagnostic publication cannot mask control failure
@@ -554,9 +556,9 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     
   // Use the same padded footprint for the fixed endpoint and optimizer.
   refreshFootprint();
+  LethalFootprintChecker::Failure endpoint_hit;
+  bool endpoint_start_free = false;
   if (next_guide_distance > 0.) {
-    LethalFootprintChecker::Failure endpoint_hit;
-    bool start_free = false;
     {
       std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
       geometry_msgs::msg::Pose2D endpoint, start;
@@ -564,11 +566,31 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
       if (!costmap_model_->isFree(endpoint, footprint_spec_, &endpoint_hit) &&
           endpoint_hit.cell_x >= 0 && endpoint_hit.cell_y >= 0) {
         robot_pose_.toPoseMsg(start);
-        start_free = costmap_model_->isFree(start, footprint_spec_);
+        endpoint_start_free = costmap_model_->isFree(start, footprint_spec_);
       }
     }
-    if (collision_horizon_.extend(base_lookahead, next_guide_distance, start_free,
-        endpoint_hit.cell_x >= 0 && endpoint_hit.cell_y >= 0)) {
+  }
+  const bool endpoint_blocked = endpoint_hit.cell_x >= 0 && endpoint_hit.cell_y >= 0;
+  // Stage the exact truncated guide before a rejected endpoint can exit this cycle.
+  try {
+    visualization_->publishGuideCheck(transformed_plan, footprint_spec_, endpoint_blocked,
+      endpoint_hit.world_x, endpoint_hit.world_y, costmap_model_->resolution());
+    display.guide_staged = true;
+  } catch (...) {
+    // Visualization failures must not change the control result.
+  }
+  if (next_guide_distance > 0.) {
+    if (endpoint_blocked) {
+      NAV_ASYNC_WARN_THROTTLE(logger_, *clock_, 1000,
+        "[TEB_ENDPOINT_CHECK] endpoint=(%.3f,%.3f,%.3f) hit_cell=(%d,%d) "
+        "hit_world=(%.3f,%.3f) dist=%.3f guide_index=%d guide_size=%zu",
+        robot_goal_.x(), robot_goal_.y(), robot_goal_.theta(), endpoint_hit.cell_x,
+        endpoint_hit.cell_y, endpoint_hit.world_x, endpoint_hit.world_y,
+        std::hypot(robot_goal_.x()-endpoint_hit.world_x, robot_goal_.y()-endpoint_hit.world_y),
+        goal_idx, transformed_plan.size());
+    }
+    if (collision_horizon_.extend(base_lookahead, next_guide_distance, endpoint_start_free,
+        endpoint_blocked)) {
       collision_feedback_.remember({endpoint_hit.world_x, endpoint_hit.world_y});
       planner_->clearPlanner();
       last_cmd_ = cmd_vel.twist;

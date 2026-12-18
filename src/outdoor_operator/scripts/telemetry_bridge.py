@@ -7,7 +7,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from geometry_msgs.msg import Twist, PoseStamped, PoseArray, TransformStamped
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from sensor_msgs.msg import PointCloud2, PointField
-from visualization_msgs.msg import Marker
+from visualization_msgs.msg import Marker, MarkerArray
 from cloud_utils import sample_xyz
 
 
@@ -55,6 +55,11 @@ class Telemetry(Node):
                         ('teb_local_plan','telemetry/teb_local_plan'),
                         ('teb_candidate_plan','telemetry/teb_candidate_plan')):
             self.add(Path,src,dst,rates['path'],max_age=2.)
+        # Relay both diagnostics at control cadence so a one-cycle endpoint
+        # rejection is not overwritten by the slower path sampler.
+        for typ, name in ((Path, 'teb_local_guide'), (MarkerArray, 'teb_endpoint_check')):
+            pub = self.create_publisher(typ, 'telemetry/' + name, self.qos)
+            self.create_subscription(typ, name, pub.publish, self.qos)
         self.add(PoseArray,'teb_poses','telemetry/teb_poses',rates['path'],max_age=2.)
         for src,dst in (('local_costmap/costmap','telemetry/local_costmap'),
                         ('global_costmap/costmap','telemetry/global_costmap')):
