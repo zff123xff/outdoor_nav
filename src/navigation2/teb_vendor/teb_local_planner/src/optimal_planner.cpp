@@ -489,7 +489,6 @@ void TebOptimalPlanner::AddTEBVertices()
   RCLCPP_DEBUG_EXPRESSION(node_->get_logger(), cfg_->optim.optimization_verbose, "Adding TEB vertices ...");
   unsigned int id_counter = 0; // used for vertices ids
   obstacles_per_vertex_.resize(teb_.sizePoses());
-  auto iter_obstacle = obstacles_per_vertex_.begin();
   for (int i=0; i<teb_.sizePoses(); ++i)
   {
     teb_.PoseVertex(i)->setId(id_counter++);
@@ -499,8 +498,7 @@ void TebOptimalPlanner::AddTEBVertices()
       teb_.TimeDiffVertex(i)->setId(id_counter++);
       optimizer_->addVertex(teb_.TimeDiffVertex(i));
     }
-    iter_obstacle->clear();
-    (iter_obstacle++)->reserve(obstacles_->size());
+    obstacles_per_vertex_[i].clear();
   }
 }
 
@@ -521,7 +519,7 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
   information_inflated(1,1) = cfg_->optim.weight_inflation;
   information_inflated(0,1) = information_inflated(1,0) = 0;
 
-  auto iter_obstacle = obstacles_per_vertex_.begin();
+
 
   auto create_edge = [inflated, &information, &information_inflated, this] (int index, const Obstacle* obstacle) {
     if (inflated)
@@ -575,6 +573,7 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
   const int first_vertex = cfg_->optim.weight_velocity_obstacle_ratio == 0 ? 1 : 0;
   for (int i = first_vertex; i < teb_.sizePoses() - 1; ++i)
   {    
+      auto & associated = obstacles_per_vertex_[i];
       double left_min_dist = std::numeric_limits<double>::max();
       double right_min_dist = std::numeric_limits<double>::max();
       ObstaclePtr left_obstacle;
@@ -601,7 +600,7 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
           // force considering obstacle if really close to the current pose
         if (dist < cfg_->obstacles.min_obstacle_dist*cfg_->obstacles.obstacle_association_force_inclusion_factor)
           {
-              iter_obstacle->push_back(obst);
+              associated.push_back(obst);
               continue;
           }
           // cut-off distance
@@ -628,21 +627,16 @@ void TebOptimalPlanner::AddEdgesObstacles(double weight_multiplier)
       }   
       
       if (left_obstacle)
-        iter_obstacle->push_back(left_obstacle);
+        associated.push_back(left_obstacle);
       if (right_obstacle)
-        iter_obstacle->push_back(right_obstacle);
+        associated.push_back(right_obstacle);
 
       // continue here to ignore obstacles for the first pose, but use them later to create the EdgeVelocityObstacleRatio edges
-      if (i == 0)
-      {
-        ++iter_obstacle;
-        continue;
-      }
+      if (i == 0) continue;
 
       // create obstacle edges
-      for (const ObstaclePtr obst : *iter_obstacle)
+      for (const auto & obst : associated)
         create_edge(i, obst.get());
-      ++iter_obstacle;
   }
   NAV_ASYNC_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
     "[TEB_ASSOC_PERF] indexed=%d poses=%d obstacles=%zu exact_calls=%zu full_pairs=%zu elapsed_ms=%.2f",
@@ -684,7 +678,7 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
   information(1,1)=cfg_->optim.weight_inflation;
   std::vector<std::size_t> candidates;
   std::size_t segments=0, samples=0, pairs=0, exact_calls=0, edges=0;
-  std::size_t relevant=0, contacts=0, feedback_only=0;
+  std::size_t relevant=0, contacts=0, feedback_only=0, discounted=0;
   for (int i=0;i+1<teb_.sizePoses();++i) {
     const auto &pa=teb_.Pose(i), &pb=teb_.Pose(i+1);
     const segment_sampling::Pose a{pa.x(),pa.y(),pa.theta()}, b{pb.x(),pb.y(),pb.theta()};
@@ -735,12 +729,28 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
     for (const auto &chosen:selection.selected()) {
       const auto *cell=static_cast<const GridCellObstacle*>((*obstacles_)[chosen.index].get());
       const auto &center=cell->getCentroid();
-      // Preserve the exact residual and frozen alpha. Only ordinary
-      // non-contact associations are reduced; all hard checks remain.
+      double scale = 1.;
+      const double floor_scale = cfg_->obstacles.segment_overlap_scale;
+      if (floor_scale < 1. && !cfg_->obstacles.legacy_obstacle_association &&
+          !chosen.feedback && chosen.distance > segment_association::contact_epsilon) {
+        const auto unary_distance = [&](int vertex) {
+          if (vertex == 0 || vertex + 1 == teb_.sizePoses()) {
+            return std::numeric_limits<double>::infinity();
+          }
+          const auto & associated = obstacles_per_vertex_[vertex];
+          if (std::find(associated.begin(), associated.end(), (*obstacles_)[chosen.index]) == associated.end()) {
+            return std::numeric_limits<double>::infinity();
+          }
+          return polygon->calculateDistance(teb_.Pose(vertex), cell);
+        };
+        scale = segment_association::overlapScale(
+          chosen, unary_distance(i), unary_distance(i+1), step, floor_scale);
+        if (scale < 1.) ++discounted;
+      }
       auto *edge=new EdgeSegmentObstacle;
       edge->setVertex(0,teb_.PoseVertex(i));
       edge->setVertex(1,teb_.PoseVertex(i+1));
-      edge->setInformation(information);
+      edge->setInformation(scale * information);
       edge->setParameters(*cfg_,polygon,cell,chosen.alpha);
       if (!optimizer_->addEdge(edge)) {delete edge; return false;}
       last_segment_associations_.push_back({i,center.x(),center.y(),chosen.alpha});
@@ -748,10 +758,10 @@ bool TebOptimalPlanner::AddEdgesSegmentObstacles(double weight_multiplier)
     }
   }
   NAV_ASYNC_INFO_THROTTLE(node_->get_logger(),*node_->get_clock(),1000,
-    "[TEB_SEGMENT_PERF] segments=%zu samples=%zu candidates=%zu exact_calls=%zu edges=%zu elapsed_ms=%.2f relevant=%zu contacts=%zu feedback_only=%zu ordinary=%zu pruned=%zu",
+    "[TEB_SEGMENT_PERF] segments=%zu samples=%zu candidates=%zu exact_calls=%zu edges=%zu elapsed_ms=%.2f relevant=%zu contacts=%zu feedback_only=%zu ordinary=%zu pruned=%zu discounted=%zu",
     segments,samples,pairs,exact_calls,edges,
     std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),
-    relevant,contacts,feedback_only,edges-contacts-feedback_only,relevant-edges);
+    relevant,contacts,feedback_only,edges-contacts-feedback_only,relevant-edges,discounted);
   return true;
 }
 
