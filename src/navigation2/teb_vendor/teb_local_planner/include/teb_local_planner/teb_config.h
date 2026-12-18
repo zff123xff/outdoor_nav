@@ -130,6 +130,7 @@ public:
   struct Obstacles
   {
     bool segment_obstacle_constraints{false}; //!< Startup-only sampled binary obstacle edges
+    double segment_overlap_scale{1.0}; //!< Minimum information scale for redundant interior samples
     double segment_sample_step{0.}; //!< Runtime half-grid step, supplied by controller
     double min_obstacle_dist; //!< Minimum desired separation from obstacles
     double inflation_dist; //!< buffer zone around obstacles with non-zero penalty costs (should be larger than min_obstacle_dist in order to take effect)

@@ -48,3 +48,41 @@ TEST(CommandSweepHorizon, ExactlyOneConfiguredCycle)
   EXPECT_DOUBLE_EQ(commandSweepHorizon(std::numeric_limits<double>::infinity()), 0.);
   EXPECT_DOUBLE_EQ(commandSweepHorizon(std::numeric_limits<double>::quiet_NaN()), 0.);
 }
+
+TEST(CollisionHorizon, SearchesForwardThenBackWithoutReplacingMissionGoal)
+{
+  const std::vector<double> arc{0., 0.3, 2.8, 3., 3.2, 4., 6.1};
+  CollisionHorizon h;
+  EXPECT_EQ(h.selectEndpoint(arc, 3, 3., false, [](auto i) {return i == 5;}), 5u);
+  EXPECT_DOUBLE_EQ(h.effective(3.), 4.);
+  h.reset();
+  EXPECT_EQ(h.selectEndpoint(arc, 3, 3., false, [](auto i) {return i < 3;}), 2u);
+  EXPECT_EQ(h.selectEndpoint(arc, 3, 3., false, [](auto i) {return i < 2 || i == 6;}), 3u);
+  EXPECT_EQ(h.selectEndpoint(arc, 6, 3., true, [](auto i) {return i < 6;}), 6u);
+  EXPECT_EQ(h.selectEndpoint(arc, 3, 3., false, [](auto) {return true;}), 3u);
+}
+
+TEST(CollisionHorizon, BoundsRetriesAndDecaysAfterSuccess)
+{
+  CollisionHorizon h;
+  EXPECT_TRUE(h.extend(3., 4., true, true));
+  for (int i = 0; i < 4; ++i) h.accepted();
+  EXPECT_DOUBLE_EQ(h.effective(3.), 4.);
+  EXPECT_TRUE(h.retryCollision(true));
+  EXPECT_FALSE(h.retryCollision(true));
+  for (int i = 0; i < 5; ++i) h.accepted();
+  EXPECT_DOUBLE_EQ(h.effective(3.), 3.5);
+  EXPECT_FALSE(h.retryCollision(false));
+  EXPECT_TRUE(h.retryCollision(true));
+  h.reset();
+  EXPECT_TRUE(h.retryCollision(true));
+}
+
+TEST(CollisionHorizon, BacktrackingReleasesBlockedExtension)
+{
+  CollisionHorizon h;
+  EXPECT_TRUE(h.extend(3., 6., true, true));
+  const std::vector<double> arc{0., 2., 3., 4., 5., 6.};
+  EXPECT_EQ(h.selectEndpoint(arc, 5, 3., false, [](auto i) {return i == 3;}), 3u);
+  EXPECT_DOUBLE_EQ(h.effective(3.), 4.);
+}

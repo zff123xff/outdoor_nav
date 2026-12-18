@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <limits>
 #include "teb_local_planner/segment_association.h"
 using namespace teb_local_planner::segment_association;
 
@@ -42,4 +43,27 @@ TEST(SegmentAssociation, DirectionWrapAndTie)
   ASSERT_EQ(a.size(),2u);
   EXPECT_EQ(a.front().index,2u);
   EXPECT_DOUBLE_EQ(a.front().alpha,.75);
+}
+
+TEST(SegmentAssociation, DiscountOnlyOverlappingUnaryCoverage)
+{
+  const double absent = std::numeric_limits<double>::infinity();
+  Candidate c{0, .25, .125, 0., false};
+  EXPECT_DOUBLE_EQ(overlapScale(c, absent, absent, .0625, .5), 1.);
+  EXPECT_DOUBLE_EQ(overlapScale(c, .125, .125, .0625, .5), .5);
+  EXPECT_DOUBLE_EQ(overlapScale(c, .125, absent, .0625, .5), .625);
+  EXPECT_DOUBLE_EQ(overlapScale(c, absent, .125, .0625, .5), .875);
+  EXPECT_DOUBLE_EQ(overlapScale(c, .25, .25, .0625, .5), 1.);
+  EXPECT_DOUBLE_EQ(overlapScale(c, .125, .125, .0625, 1.), 1.);
+}
+
+TEST(SegmentAssociation, ProtectFeedbackAndFadeNearContact)
+{
+  Candidate c{0, .5, .125, 0., true};
+  EXPECT_DOUBLE_EQ(overlapScale(c, 0., 0., .0625, .5), 1.);
+  c.feedback = false;
+  c.distance = .03125;
+  EXPECT_DOUBLE_EQ(overlapScale(c, 0., 0., .0625, .5), .75);
+  c.distance = -.01;
+  EXPECT_DOUBLE_EQ(overlapScale(c, 0., 0., .0625, .5), 1.);
 }

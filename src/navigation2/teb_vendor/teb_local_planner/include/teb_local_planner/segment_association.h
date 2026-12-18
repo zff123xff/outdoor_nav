@@ -19,6 +19,21 @@ struct Candidate
   double alpha, distance, bearing;
   bool feedback;
 };
+// Only discount the portion already covered by unary edges. Restore full
+// information when the interior is closer by a sampling step, or in contact.
+inline double overlapScale(const Candidate & sample, double left, double right,
+                           double step, double minimum_scale)
+{
+  if (sample.feedback || sample.distance <= contact_epsilon || !(step > 0.)) return 1.;
+  const auto coverage = [&](double endpoint_distance) {
+    if (!std::isfinite(endpoint_distance)) return 0.;
+    return std::clamp(1. - (endpoint_distance - sample.distance) / step, 0., 1.);
+  };
+  const double overlap = (1. - sample.alpha) * coverage(left) + sample.alpha * coverage(right);
+  const double fade = std::min(1., sample.distance / step);
+  return 1. - (1. - minimum_scale) * overlap * fade;
+}
+
 inline std::size_t sector(double bearing)
 {
   constexpr double pi=3.14159265358979323846;

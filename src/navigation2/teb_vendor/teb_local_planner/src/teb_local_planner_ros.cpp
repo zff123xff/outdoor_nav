@@ -415,7 +415,9 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   const double base_lookahead = cfg_->trajectory.max_global_plan_lookahead_dist;
   const double active_lookahead = collision_horizon_.effective(base_lookahead);
   geometry_msgs::msg::TransformStamped tf_plan_to_global;
-  if (!transformGlobalPlan(global_plan_, robot_pose, *costmap_, cfg_->map_frame, active_lookahead,
+  const double search_limit = base_lookahead > 0. ?
+    base_lookahead + CollisionHorizon::max_extra : base_lookahead;
+  if (!transformGlobalPlan(global_plan_, robot_pose, *costmap_, cfg_->map_frame, search_limit,
                            transformed_plan, &goal_idx, &tf_plan_to_global, &next_guide_distance))
   {
     throw nav2_core::PlannerException(
@@ -423,6 +425,24 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     );
   }
 
+  if (transformed_plan.empty()) {
+    throw nav2_core::PlannerException("TEB empty guide");
+  }
+  const auto & anchor = transformed_plan.front().pose.position;
+  std::vector<double> arc(transformed_plan.size());
+  arc[0] = std::hypot(anchor.x - robot_pose_.x(), anchor.y - robot_pose_.y());
+  for (std::size_t i = 1; i < arc.size(); ++i) {
+    const auto & a = transformed_plan[i-1].pose.position;
+    const auto & b = transformed_plan[i].pose.position;
+    arc[i] = arc[i-1] + std::hypot(b.x-a.x, b.y-a.y);
+  }
+  std::size_t nominal = arc.size()-1;
+  while (nominal > 0 && active_lookahead > 0. && arc[nominal] > active_lookahead) {
+    --nominal;
+  }
+  if (nominal == 0 && arc.size() > 1) {
+    throw nav2_core::PlannerException("TEB no forward vertex within active horizon");
+  }
   probe.mark("transform_guide");
   // Heading alignment precedes recovery shortening and TEB optimization.
   // The goal checker still owns final mission position/yaw; near the final
@@ -439,7 +459,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
       goal_idx == static_cast<int>(global_plan_.size()) - 1 &&
       std::hypot(transformed_plan.back().pose.position.x - robot_pose_.x(),
         transformed_plan.back().pose.position.y - robot_pose_.y()) <=
-        cfg_->goal_tolerance.xy_goal_tolerance;
+    if (!near_goal && heading_alignment::pathHeading(nominal + 1,
     if (!near_goal && heading_alignment::pathHeading(transformed_plan.size(),
         [&](size_t i) {return transformed_plan[i].pose.position;},
         robot_pose_.x(), robot_pose_.y(), heading_alignment_lookahead_, guide_heading)) {
@@ -512,44 +532,61 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     }
   }
 
-  // Keep the complete selected guide. Real lethal collisions may extend the
-  // next cycle along the source path; failures never truncate the guide.
   configureOscillationRecovery();
-  if (!custom_via_points_active_)
-    updateViaPointsContainer(transformed_plan, cfg_->trajectory.global_plan_viapoint_sep);
-    
-  // Return false if the transformed global plan is empty
-  if (transformed_plan.empty())
-  {
-    throw nav2_core::PlannerException(
-      std::string("Transformed plan is empty. Cannot determine a local plan.")
-    );
-  }
-              
-  // Get current goal point (last point of the transformed plan)
-  const geometry_msgs::msg::PoseStamped &goal_point = transformed_plan.back();
-  robot_goal_.x() = goal_point.pose.position.x;
-  robot_goal_.y() = goal_point.pose.position.y;
-  // Local horizon endpoint yaw follows the guide. Only FollowTarget
-  // at the mission endpoint carries a mandatory final yaw.
-  double goal_yaw = tf2::getYaw(goal_point.pose.orientation);
-  if (goal_idx != static_cast<int>(global_plan_.size()) - 1 || !require_goal_heading_) {
-    goal_yaw = robot_pose_.theta();
-    const auto & end = goal_point.pose.position;
-    for (size_t j = transformed_plan.size() - 1; j > 0; --j) {
-      const auto & prev = transformed_plan[j - 1].pose.position;
-      if (std::hypot(end.x - prev.x, end.y - prev.y) > 1e-5) {
-        goal_yaw = std::atan2(end.y - prev.y, end.x - prev.x);
-        break;
+  refreshFootprint();
+  const auto endpointAt = [&](std::size_t index) {
+    geometry_msgs::msg::Pose2D result;
+    const auto & end = transformed_plan[index].pose;
+    result.x = end.position.x;
+    result.y = end.position.y;
+    result.theta = robot_pose_.theta();
+    if (require_goal_heading_ && index + 1 == global_plan_.size()) {
+      result.theta = tf2::getYaw(end.orientation);
+    } else {
+      for (std::size_t j = index; j > 0; --j) {
+        const auto & prev = transformed_plan[j-1].pose.position;
+        if (std::hypot(result.x-prev.x, result.y-prev.y) > 1e-5) {
+          result.theta = std::atan2(result.y-prev.y, result.x-prev.x);
+          break;
+        }
+      }
+      if (!index && std::hypot(result.x-robot_pose_.x(), result.y-robot_pose_.y()) > 1e-5) {
+        result.theta = std::atan2(result.y-robot_pose_.y(), result.x-robot_pose_.x());
       }
     }
-    if (transformed_plan.size() == 1 &&
-        std::hypot(end.x - robot_pose_.x(), end.y - robot_pose_.y()) > 1e-5) {
-      goal_yaw = std::atan2(end.y - robot_pose_.y(), end.x - robot_pose_.x());
-    }
+    return result;
+  };
+  LethalFootprintChecker::Failure endpoint_hit;
+  bool endpoint_free = false;
+  std::size_t selected;
+  {
+    std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
+    selected = collision_horizon_.selectEndpoint(arc, nominal, base_lookahead,
+      nominal + 1 == global_plan_.size(), [&](std::size_t index) {
+        const auto endpoint = endpointAt(index);
+        endpoint_free = costmap_model_->isFree(endpoint, footprint_spec_,
+          index == nominal ? &endpoint_hit : nullptr);
+        return endpoint_free;
+      });
   }
-  robot_goal_.theta() = goal_yaw;
-  tf2::Quaternion goal_q; goal_q.setRPY(0., 0., goal_yaw);
+  if (selected != nominal) {
+    NAV_ASYNC_INFO_THROTTLE(logger_, *clock_, 1000,
+      "[TEB_ENDPOINT_RESELECT] nominal=%.3f selected=%.3f hit=(%.3f,%.3f)",
+      arc[nominal], arc[selected], endpoint_hit.world_x, endpoint_hit.world_y);
+    endpoint_hit = LethalFootprintChecker::Failure{};
+  }
+  if (selected + 1 < arc.size()) next_guide_distance = arc[selected + 1];
+  const auto target = endpointAt(selected);
+  goal_idx = static_cast<int>(selected);
+  transformed_plan.resize(selected + 1);
+  if (!custom_via_points_active_) {
+    updateViaPointsContainer(transformed_plan, cfg_->trajectory.global_plan_viapoint_sep);
+  }
+  robot_goal_.x() = target.x;
+  robot_goal_.y() = target.y;
+  robot_goal_.theta() = target.theta;
+  tf2::Quaternion goal_q;
+  goal_q.setRPY(0., 0., target.theta);
   transformed_plan.back().pose.orientation = tf2::toMsg(goal_q);
 
   // overwrite/update start of the transformed plan with the actual robot position (allows using the plan as initial trajectory)
@@ -560,22 +597,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   //tf::poseTFToMsg(robot_pose, transformed_plan.front().pose); // update start;
   transformed_plan.front() = robot_pose;
     
-  // Use the same padded footprint for the fixed endpoint and optimizer.
-  refreshFootprint();
-  LethalFootprintChecker::Failure endpoint_hit;
-  bool endpoint_start_free = false;
-  if (next_guide_distance > 0.) {
-    {
-      std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap_->getMutex());
-      geometry_msgs::msg::Pose2D endpoint, start;
-      robot_goal_.toPoseMsg(endpoint);
-      if (!costmap_model_->isFree(endpoint, footprint_spec_, &endpoint_hit) &&
-          endpoint_hit.cell_x >= 0 && endpoint_hit.cell_y >= 0) {
-        robot_pose_.toPoseMsg(start);
-        endpoint_start_free = costmap_model_->isFree(start, footprint_spec_);
-      }
-    }
-  }
   const bool endpoint_blocked = endpoint_hit.cell_x >= 0 && endpoint_hit.cell_y >= 0;
   // Stage the exact truncated guide before a rejected endpoint can exit this cycle.
   try {
@@ -585,7 +606,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   } catch (...) {
     // Visualization failures must not change the control result.
   }
-  if (next_guide_distance > 0.) {
+  if (!endpoint_free) {
     if (endpoint_blocked) {
       NAV_ASYNC_WARN_THROTTLE(logger_, *clock_, 1000,
         "[TEB_ENDPOINT_CHECK] endpoint=(%.3f,%.3f,%.3f) hit_cell=(%d,%d) "
@@ -595,16 +616,10 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
         std::hypot(robot_goal_.x()-endpoint_hit.world_x, robot_goal_.y()-endpoint_hit.world_y),
         goal_idx, transformed_plan.size());
     }
-    if (collision_horizon_.extend(base_lookahead, next_guide_distance, endpoint_start_free,
-        endpoint_blocked)) {
-      collision_feedback_.remember({endpoint_hit.world_x, endpoint_hit.world_y});
-      planner_->clearPlanner();
-      last_cmd_ = cmd_vel.twist;
-      NAV_ASYNC_WARN_THROTTLE(logger_, *clock_, 1000,
-        "[TEB_HORIZON_EXTEND] reason=local_endpoint previous=%.2f next=%.2f cell_world=(%.3f,%.3f)",
-        active_lookahead, collision_horizon_.effective(base_lookahead), endpoint_hit.world_x, endpoint_hit.world_y);
-      throw nav2_core::PlannerException("TEB local endpoint collision; extending guide next cycle");
-    }
+    collision_horizon_.retryCollision(false);
+    planner_->clearPlanner();
+    last_cmd_ = geometry_msgs::msg::Twist{};
+    throw nav2_core::PlannerException("TEB no free fixed endpoint; holding position");
   }
 
   // clear currently existing obstacles
@@ -682,7 +697,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     robot_inscribed_radius_, robot_circumscribed_radius,
     extended ? -1 : cfg_->trajectory.feasibility_check_no_poses,
     extended ? -1. : cfg_->trajectory.feasibility_check_lookahead_distance, &collision);
-  if (!feasible && next_guide_distance > 0. && collision.cell_x >= 0 && collision.cell_y >= 0) {
+    if (!feasible && collision.cell_x >= 0 && collision.cell_y >= 0) {
     geometry_msgs::msg::Pose2D start;
     robot_pose_.toPoseMsg(start);
     start_free = costmap_model_->isFree(start, footprint_spec_);
@@ -707,7 +722,9 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
         "[TEB_COLLISION_FEEDBACK] cell_world=(%.3f,%.3f) in_optimizer_input=%d new=%d retained=%zu",
         cell.x, cell.y, in_optimizer_input, inserted, collision_feedback_.size());
     }
-    if (collision_horizon_.extend(base_lookahead, next_guide_distance, start_free,
+    const bool retry = collision_horizon_.retryCollision(start_free &&
+      !cfg_->hcp.enable_homotopy_class_planning && collision.cell_x >= 0 && collision.cell_y >= 0);
+    if (!retry && collision_horizon_.extend(base_lookahead, next_guide_distance, start_free,
         collision.cell_x >= 0 && collision.cell_y >= 0)) {
       NAV_ASYNC_WARN_THROTTLE(logger_, *clock_, 1000,
         "[TEB_HORIZON_EXTEND] reason=trajectory_collision previous=%.2f next=%.2f cell_world=(%.3f,%.3f)",
@@ -715,12 +732,12 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     }
     cmd_vel.twist.linear.x = cmd_vel.twist.linear.y = cmd_vel.twist.angular.z = 0;
    
-    // now we reset everything to start again with the initialization of new trajectories.
-    planner_->clearPlanner();
+    // A rejected band is only an initial guess. Never issue its command.
+    if (!retry) planner_->clearPlanner();
     last_cmd_ = cmd_vel.twist;
     
     throw nav2_core::PlannerException(
-      std::string("TebLocalPlannerROS: trajectory is not feasible. Resetting planner...")
+      retry ? "TEB collision; retrying from rejected band" : "TEB collision; resetting band"
     );
   }
 
@@ -760,6 +777,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   }
   
   checkCommandSweep(cmd_vel.twist, control_period);
+  collision_horizon_.accepted();
   probe.mark("command_sweep");
   const double command_ms = perf_elapsed(perf_start);
   const auto & v = cmd_vel.twist;
