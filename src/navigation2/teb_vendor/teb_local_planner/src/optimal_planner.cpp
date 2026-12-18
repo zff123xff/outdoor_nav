@@ -260,11 +260,30 @@ bool TebOptimalPlanner::optimizeTEB(int iterations_innerloop, int iterations_out
     probe.mark("cost_clear");
     weight_multiplier *= cfg_->optim.weight_adapt_factor;
   }
+  // Reject a numerically invalid band before it can be reused as a warm start.
+  if (teb_.sizeTimeDiffs() < 1 || teb_.sizeTimeDiffs() + 1 != teb_.sizePoses()) {
+    optimized_ = false;
+    return false;
+  }
+  double dt_min = teb_.TimeDiff(0), dt_max = dt_min;
+  for (int k = 0; k < teb_.sizePoses(); ++k) {
+    const auto & p = teb_.Pose(k);
+    const double dt = k < teb_.sizeTimeDiffs() ? teb_.TimeDiff(k) : dt_min;
+    if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.theta()) ||
+        !std::isfinite(dt) || dt <= 0.) {
+      optimized_ = false;
+      NAV_ASYNC_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+        "[TEB_INVALID_BAND] pose=%d dt=%.6f", k, dt);
+      return false;
+    }
+    dt_min = std::min(dt_min, dt);
+    dt_max = std::max(dt_max, dt);
+  }
   probe.mark("optimizer_other");
   NAV_ASYNC_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
-    "[TEB_OPT_PERF] poses_max=%d edges_max=%zu outer=%d inner=%d resize_ms=%.2f graph_ms=%.2f solve_ms=%.2f cost_clear_ms=%.2f",
+    "[TEB_OPT_PERF] poses_max=%d edges_max=%zu outer=%d inner=%d resize_ms=%.2f graph_ms=%.2f solve_ms=%.2f cost_clear_ms=%.2f dt_min=%.4f dt_max=%.4f",
     max_poses, max_edges, iterations_outerloop, iterations_innerloop,
-    resize_ms, graph_ms, solve_ms, cost_clear_ms);
+    resize_ms, graph_ms, solve_ms, cost_clear_ms, dt_min, dt_max);
   probe.mark("existing_opt_log");
   probe.complete();
 
@@ -435,7 +454,7 @@ bool TebOptimalPlanner::optimizeGraph(int no_iterations,bool clear_after)
   //  g2o::OptimizationAlgorithmLevenberg* lm = dynamic_cast<g2o::OptimizationAlgorithmLevenberg*> (optimizer_->solver());
   //  lm->solver()->saveHessian("~/MasterThesis/Matlab/Hessian.txt");
 
-  if(!iter)
+  if (iter <= 0)
   {
     RCLCPP_ERROR(node_->get_logger(), "optimizeGraph(): Optimization failed! iter=%i", iter);
 	return false;
