@@ -214,16 +214,17 @@ local_costmap:
       resolution: 0.1
       footprint: "[ [0.35, 0.215], [0.35, -0.215], [-0.35, -0.215], [-0.35, 0.215] ]"
       footprint_padding: 0.05
-      track_unknown_space: false  # unknown is traversable; never erase retained lethal evidence
+      track_unknown_space: false  # unknown is traversable; obstacle lifetime is managed by the layer
       plugins: ["obstacle_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
-        clear_before_update: false  # retain the obstacle grid; current-scan rays clear stale cells
+        clear_before_update: false  # update changed cells, including expired obstacles
         min_points_per_cell: 5  # accumulated valid returns per XY cell
         point_count_window_s: 0.0  # disable legacy history replay
         temporal_evidence_enabled: true
-        evidence_hit_window_s: 0.5
+        evidence_window_frames: 10  # distinct processed scans; 0 restores ray-based retention
+        evidence_hit_window_s: 1.0  # maximum history relative to newest scan
         evidence_clear_frames: 3
         evidence_clear_max_gap_s: 1.0  # base gap; 1/2/4/6x by sensor range
         evidence_clear_height_tolerance: 0.05  # half-width of each actual 10 cm odom-Z voxel
@@ -250,7 +251,7 @@ local_costmap:
           # A vertical column is occupied if any non-ground return is in this band.
           min_obstacle_height: 0.2
           max_obstacle_height: 1.5
-          clearing: true
+          clearing: true  # required by temporal input; ray clearing only in mode 0
           marking: true
           data_type: "PointCloud2"
           observation_persistence: 0.0  # only the latest scan, no history replay
