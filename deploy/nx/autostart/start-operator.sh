@@ -10,7 +10,6 @@ export OUTDOOR_NAV_ROOT="$workspace"
 exec ros2 launch outdoor_operator operator.launch.py \
     robot_namespace:="${NAMESPACE:-robot_1}" \
     workspace:="$workspace" \
-    map_root:="$workspace/map" \
     allow_control:="${OPERATOR_ALLOW_CONTROL:-false}" \
     allow_motion:="${OPERATOR_ALLOW_MOTION:-false}" \
     allow_map_write:="${OPERATOR_ALLOW_MAP_WRITE:-false}"

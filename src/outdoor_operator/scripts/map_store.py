@@ -18,6 +18,18 @@ MAX_PCD_BYTES = 512 * 1024 * 1024
 MAX_MAPS = 500
 
 
+def resolve_map_root(workspace, configured=''):
+    """Default to the project itself; an explicit narrower root remains optional."""
+    workspace = Path(workspace).resolve(strict=True)
+    if not workspace.is_dir():
+        raise ValueError('Workspace must be a directory')
+    root = (workspace / configured).resolve(strict=True) if configured else workspace
+    root.relative_to(workspace)
+    if not root.is_dir():
+        raise ValueError('Map browsing root must be a directory')
+    return root
+
+
 def within(root, value):
     root = Path(root).resolve(strict=True)
     raw = Path(str(value))

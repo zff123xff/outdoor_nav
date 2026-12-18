@@ -56,7 +56,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('robot_namespace',default_value='robot_1'),
         DeclareLaunchArgument('workspace',default_value=workspace),
-        DeclareLaunchArgument('map_root',default_value=os.path.join(workspace,'map')),
+        DeclareLaunchArgument('map_root',default_value='',description='Optional narrower browsing root; empty uses workspace'),
         DeclareLaunchArgument('params_file',default_value=''),
         DeclareLaunchArgument('allow_control',default_value='false'),
         DeclareLaunchArgument('allow_motion',default_value='false'),

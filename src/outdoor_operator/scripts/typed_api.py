@@ -5,6 +5,7 @@ import json
 import math
 import os
 import uuid
+from pathlib import Path
 
 import numpy as np
 from nav_msgs.msg import OccupancyGrid
@@ -61,6 +62,8 @@ class TypedAPI:
         return invoke
 
     def path(self, value, exists=True):
+        if any(part.startswith('.') for part in Path(value).parts):
+            raise ValueError('Hidden paths and parent traversal are not supported')
         path = within(self.m.workspace, value)
         path.relative_to(self.m.root)
         if exists and not path.exists():

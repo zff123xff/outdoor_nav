@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from map_store import read_grid, save_grid, within
+from map_store import read_grid, save_grid, within, resolve_map_root
 from contracts import validate_road_graph
 
 
@@ -16,6 +16,19 @@ class MapTest(unittest.TestCase):
         (source / 'map.yaml').write_text('image: map.pgm\nresolution: 0.2\norigin: [1, 2, 0]\n')
         (source / 'map.pgm').write_bytes(b'P5\n2 2\n255\n' + bytes([254, 205, 0, 254]))
         return source
+
+    def test_project_root_without_map_subdirectory(self):
+        with tempfile.TemporaryDirectory() as root:
+            project = Path(root) / 'project'
+            project.mkdir()
+            self.assertFalse((project / 'map').exists())
+            self.assertEqual(resolve_map_root(project), project)
+            source = self.create_bundle(project, 'data/survey/a')
+            self.assertEqual(within(resolve_map_root(project), 'data/survey/a'), source)
+            self.assertEqual(read_grid(resolve_map_root(project), 'data/survey/a')['width'], 2)
+            self.assertEqual(resolve_map_root(project, 'data'), project / 'data')
+            with self.assertRaises(ValueError):
+                resolve_map_root(project, root)
 
     def test_version_and_mask(self):
         with tempfile.TemporaryDirectory() as root:
