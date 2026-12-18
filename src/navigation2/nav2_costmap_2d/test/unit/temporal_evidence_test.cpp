@@ -153,3 +153,34 @@ TEST(TemporalEvidence, RearCropIsBoundedInAllThreeAxes)
   box.min.clear();
   EXPECT_FALSE(box.valid());
 }
+
+TEST(TemporalEvidence, SlidingWindowCountsDistinctScansAndClearsExpiredCells)
+{
+  struct Hit {int count;};
+  std::unordered_map<unsigned int, Hit> hits{{3, {3}}};
+  ScanWindow window;
+  Cells cells;
+  std::vector<int> changes;
+  auto scan = [&](int64_t stamp) {
+      window.update(cells, hits, stamp, 10, s, 5,
+        [&](unsigned int idx, bool on) {changes.push_back(on ? int(idx) : -int(idx));});
+    };
+  scan(s);
+  scan(s);
+  EXPECT_TRUE(changes.empty());
+  scan(s + 1);
+  hits.clear();
+  for (int i = 2; i < 10; ++i) {scan(s + i);}
+  EXPECT_EQ(changes, (std::vector<int>{3}));
+  scan(s + 10);
+  EXPECT_EQ(changes, (std::vector<int>{3, -3}));
+  scan(s + 11);
+  EXPECT_TRUE(cells.empty());
+  hits[3] = {5};
+  scan(2*s);
+  hits.clear();
+  shift(cells, 10, 10, 1, 0);
+  scan(3*s);
+  EXPECT_EQ(changes.back(), -2);
+  EXPECT_TRUE(cells.empty());
+}

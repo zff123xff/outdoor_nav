@@ -215,6 +215,43 @@ void traceXY(
 
 using Cells = std::unordered_map<unsigned int, Cell>;
 
+// One timestamp per accepted acquisition, including scans with no marking hits.
+// Store per-cell counts in odom, so rolling-window shifts move the history too.
+class ScanWindow
+{
+public:
+  void clear() {stamps_.clear();}
+
+  template<class Hits, class Mark>
+  void update(Cells & cells, const Hits & hits, int64_t stamp, unsigned int frames,
+    int64_t max_age, int threshold, Mark mark)
+  {
+    if (!frames || (!stamps_.empty() && stamp <= stamps_.back())) {return;}
+    stamps_.push_back(stamp);
+    while (stamps_.size() > frames || (stamps_.size() > 1 && stamp - stamps_.front() >= max_age)) {
+      stamps_.erase(stamps_.begin());
+    }
+    for (const auto & hit : hits) {
+      cells[hit.first].pending.push_back({stamp, hit.second.count, {}});
+    }
+    for (auto it = cells.begin(); it != cells.end();) {
+      auto & cell = it->second;
+      auto & samples = cell.pending;
+      samples.erase(samples.begin(), std::find_if(samples.begin(), samples.end(),
+        [&](const HitSample & h) {return h.stamp >= stamps_.front();}));
+      int64_t count = 0;
+      for (const auto & sample : samples) {count += sample.count;}
+      const bool occupied = count >= threshold;
+      if (occupied != cell.occupied) {mark(it->first, occupied);}
+      cell.occupied = occupied;
+      if (samples.empty()) {it = cells.erase(it);} else {++it;}
+    }
+  }
+
+private:
+  std::vector<int64_t> stamps_;
+};
+
 inline void shift(Cells & cells, int width, int height, int dx, int dy)
 {
   if (dx == 0 && dy == 0) {return;}
