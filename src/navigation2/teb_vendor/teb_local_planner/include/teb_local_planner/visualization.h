@@ -72,6 +72,7 @@
 #include <std_msgs/msg/color_rgba.hpp>
 #include <tf2/transform_datatypes.h>
 #include <visualization_msgs/msg/marker.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 namespace teb_local_planner
 {
@@ -122,6 +123,9 @@ public:
    */
   void publishLocalPlanAndPoses(const TimedElasticBand& teb) const;
   bool publishCandidatePlan(const TimedElasticBand& teb) const;
+  void publishGuideCheck(const std::vector<geometry_msgs::msg::PoseStamped>& guide,
+    const std::vector<geometry_msgs::msg::Point>& footprint, bool hit,
+    double hit_x, double hit_y, double resolution) const;
   void clearCandidatePlan() const;
   void clearLocalPlan() const;
   
@@ -256,6 +260,8 @@ protected:
   
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr global_plan_pub_; //!< Publisher for the global plan
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr candidate_plan_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr guide_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<visualization_msgs::msg::MarkerArray>::SharedPtr check_pub_;
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr local_plan_pub_; //!< Publisher for the local plan
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::PoseArray>::SharedPtr teb_poses_pub_; //!< Publisher for the trajectory pose sequence
   rclcpp_lifecycle::LifecyclePublisher<visualization_msgs::msg::Marker>::SharedPtr teb_marker_pub_; //!< Publisher for visualization markers

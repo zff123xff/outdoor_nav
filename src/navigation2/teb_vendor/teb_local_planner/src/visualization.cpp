@@ -134,6 +134,57 @@ void TebVisualization::publishLocalPlan(const std::vector<geometry_msgs::msg::Po
   if (!local_plan.empty()) stageMessage(local_plan_pub_, makePlan(local_plan));
 }
 
+void TebVisualization::publishGuideCheck(
+    const std::vector<geometry_msgs::msg::PoseStamped>& guide,
+    const std::vector<geometry_msgs::msg::Point>& footprint, bool hit,
+    double hit_x, double hit_y, double resolution) const
+{
+  using Marker = visualization_msgs::msg::Marker;
+  auto path = makePlan(guide);
+  path.header.frame_id = cfg_->map_frame;
+  path.header.stamp = nh_->now();
+  for (auto & pose : path.poses) {
+    pose.header = path.header;
+  }
+
+  visualization_msgs::msg::MarkerArray checks;
+  Marker outline;
+  outline.header = path.header;
+  outline.ns = "endpoint_footprint";
+  outline.type = Marker::LINE_STRIP;
+  outline.action = Marker::DELETE;
+  outline.pose.orientation.w = 1.;
+  outline.scale.x = 0.035;
+  outline.color.r = 1.f;
+  outline.color.g = hit ? 0.f : 0.8f;
+  outline.color.a = 1.f;
+  outline.lifetime.sec = 1;
+  if (!guide.empty() && !footprint.empty()) {
+    outline.action = Marker::ADD;
+    outline.pose = guide.back().pose;
+    outline.points = footprint;
+    outline.points.push_back(footprint.front());
+  }
+  checks.markers.push_back(std::move(outline));
+
+  Marker cell;
+  cell.header = path.header;
+  cell.ns = "endpoint_lethal_cell";
+  cell.type = Marker::CUBE;
+  cell.action = hit ? Marker::ADD : Marker::DELETE;
+  cell.pose.orientation.w = 1.;
+  cell.pose.position.x = hit_x;
+  cell.pose.position.y = hit_y;
+  if (!guide.empty()) cell.pose.position.z = guide.back().pose.position.z;
+  cell.scale.x = cell.scale.y = resolution;
+  cell.scale.z = 0.08;
+  cell.color.r = cell.color.a = 1.f;
+  cell.lifetime.sec = 1;
+  checks.markers.push_back(std::move(cell));
+  stageMessage(guide_pub_, std::move(path));
+  stageMessage(check_pub_, std::move(checks));
+}
+
 bool TebVisualization::publishCandidatePlan(const TimedElasticBand& teb) const
 {
   if (!candidate_plan_pub_ || !candidate_plan_pub_->is_activated() || teb.sizePoses() < 2) {
@@ -619,6 +670,8 @@ nav2_util::CallbackReturn TebVisualization::on_configure()
   global_plan_pub_ = nh_->create_publisher<nav_msgs::msg::Path>("teb_global_plan", 1);;
   local_plan_pub_ = nh_->create_publisher<nav_msgs::msg::Path>("teb_local_plan",1);
   candidate_plan_pub_ = nh_->create_publisher<nav_msgs::msg::Path>("teb_candidate_plan",1);
+  guide_pub_ = nh_->create_publisher<nav_msgs::msg::Path>("teb_local_guide", 1);
+  check_pub_ = nh_->create_publisher<visualization_msgs::msg::MarkerArray>("teb_endpoint_check", 1);
   teb_poses_pub_ = nh_->create_publisher<geometry_msgs::msg::PoseArray>("teb_poses", 1);
   teb_marker_pub_ = nh_->create_publisher<visualization_msgs::msg::Marker>("teb_markers", 1);
   feedback_pub_ = nh_->create_publisher<teb_msgs::msg::FeedbackMsg>("teb_feedback", 1);
@@ -633,6 +686,8 @@ TebVisualization::on_activate()
   global_plan_pub_->on_activate();
   local_plan_pub_->on_activate();
   candidate_plan_pub_->on_activate();
+  guide_pub_->on_activate();
+  check_pub_->on_activate();
   teb_poses_pub_->on_activate();
   teb_marker_pub_->on_activate();
   feedback_pub_->on_activate();
@@ -648,6 +703,7 @@ TebVisualization::on_deactivate()
   // snapshot, then join before touching lifecycle publisher state.
   beginCycle();
   try {
+    publishGuideCheck({}, {}, false, 0., 0., 0.);
     clearCandidatePlan();
     clearLocalPlan();
   } catch (...) {}
@@ -655,6 +711,8 @@ TebVisualization::on_deactivate()
   stopWorker(true);
   global_plan_pub_->on_deactivate();
   candidate_plan_pub_->on_deactivate();
+  guide_pub_->on_deactivate();
+  check_pub_->on_deactivate();
   local_plan_pub_->on_deactivate();
   teb_poses_pub_->on_deactivate();
   teb_marker_pub_->on_deactivate();
@@ -670,6 +728,8 @@ TebVisualization::on_cleanup()
   global_plan_pub_.reset();
   local_plan_pub_.reset();
   candidate_plan_pub_.reset();
+  guide_pub_.reset();
+  check_pub_.reset();
   teb_poses_pub_.reset();
   teb_marker_pub_.reset();
   feedback_pub_.reset();

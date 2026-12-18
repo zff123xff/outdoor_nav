@@ -9,19 +9,29 @@
           "visible": true
         },
         "/robot_1/telemetry/global_path": {
-          "visible": true
+          "visible": true,
+          "color": "#39ba65"
         },
         "/robot_1/telemetry/plan": {
           "visible": false
         },
+        "/robot_1/telemetry/teb_local_guide": {
+          "visible": true,
+          "color": "#ffcf33"
+        },
+        "/robot_1/telemetry/teb_endpoint_check": {
+          "visible": true
+        },
         "/robot_1/telemetry/teb_candidate_plan": {
-          "visible": false
+          "visible": true,
+          "color": "#ff822e"
         },
         "/robot_1/telemetry/teb_global_plan": {
           "visible": false
         },
         "/robot_1/telemetry/teb_local_plan": {
-          "visible": true
+          "visible": true,
+          "color": "#348aff"
         },
         "/robot_1/telemetry/odom": {
           "visible": true
