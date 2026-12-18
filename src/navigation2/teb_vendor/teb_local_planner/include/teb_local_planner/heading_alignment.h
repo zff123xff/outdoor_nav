@@ -79,9 +79,11 @@ struct MotionConfig
   double resume_stop_speed{0.15}; // filtered m/s, while turning
   double hard_stop_speed{0.25};  // instantaneous m/s
   double filter_tau{0.15};       // s
-  double settle_time{0.15};      // s
+  double settle_time{0.15};      // retained for config compatibility; unused by debounced path
   double opposite_yaw_rate{0.05}; // rad/s
   double max_sample_gap{0.20};   // s
+  int stop_confirm_count{3};     // consecutive low cycles before allowing turn
+  int resume_confirm_count{3};   // consecutive high cycles before stopping turn
 
   bool valid() const {
     return std::isfinite(stop_speed) && std::isfinite(resume_stop_speed) &&
@@ -90,19 +92,21 @@ struct MotionConfig
       std::isfinite(max_sample_gap) && stop_speed > 0. &&
       resume_stop_speed > stop_speed && hard_stop_speed >= resume_stop_speed &&
       filter_tau > 0. && settle_time > 0. && opposite_yaw_rate > 0. &&
-      max_sample_gap > 0.;
+      max_sample_gap > 0. && stop_confirm_count >= 1 &&
+      resume_confirm_count >= 1;
   }
 };
 
 class MotionGate
 {
 public:
-  void reset() {turning_=false; initialized_=false; filtered_=0.; settled_=0.;}
+  void reset() {
+    turning_=false; initialized_=false; filtered_=0.;
+    low_count_=0; high_count_=0;
+  }
   bool turning() const {return turning_;}
   double filteredSpeed() const {return filtered_;}
-  // A raw hard limit and opposing yaw always override the filter.
-  // Stop confirmation accumulates only while both raw and filtered speeds
-  // are below the entry threshold. A missing/late cycle requires re-confirmation.
+
   bool update(double speed, double yaw_rate, double turn, double dt, const MotionConfig &c)
   {
     if (!c.valid() || !std::isfinite(speed) || speed < 0. ||
@@ -111,22 +115,40 @@ public:
     if (dt > c.max_sample_gap) {reset(); dt=0.;}
     if (!initialized_) {filtered_=speed; initialized_=true; dt=0.;}
     else {filtered_ += -std::expm1(-dt/c.filter_tau)*(speed-filtered_);}
+
     const bool opposing = yaw_rate*turn < 0. && std::abs(yaw_rate) > c.opposite_yaw_rate;
-    if (speed >= c.hard_stop_speed || opposing ||
-        (turning_ && filtered_ >= c.resume_stop_speed)) {
-      turning_=false; settled_=0.; return false;
+    // Hard limits stay single-cycle: they must not wait for debounce.
+    if (speed >= c.hard_stop_speed || opposing) {
+      turning_=false; low_count_=0; high_count_=0; return false;
     }
-    if (!turning_) {
-      if (speed <= c.stop_speed && filtered_ <= c.stop_speed) {
-        settled_ += dt;
-        if (settled_ >= c.settle_time) turning_=true;
-      } else {settled_=0.;}
+
+    // Consecutive high samples: stop turning.
+    if (filtered_ > c.resume_stop_speed) {
+      high_count_ += 1;
+      low_count_ = 0;
+      if (high_count_ >= c.resume_confirm_count) {
+        high_count_ = 0;
+        turning_ = false;
+      }
     }
+    // Consecutive low samples (raw and filtered both below stop_speed): allow turning.
+    else if (speed <= c.stop_speed && filtered_ <= c.stop_speed) {
+      low_count_ += 1;
+      high_count_ = 0;
+      if (low_count_ >= c.stop_confirm_count) {
+        low_count_ = 0;
+        turning_ = true;
+      }
+    }
+    // Hysteresis band between stop_speed and resume_stop_speed:
+    // neither counter advances, current state is preserved.
+
     return turning_;
   }
 private:
   bool turning_{false}, initialized_{false};
-  double filtered_{0.}, settled_{0.};
+  double filtered_{0.};
+  int low_count_{0}, high_count_{0};
 };
 
 // Bound adjacent corner displacement by half a costmap cell, independent

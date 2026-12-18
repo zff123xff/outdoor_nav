@@ -313,10 +313,15 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   });
 
   const loadEditableMap=()=>runBusy("Loading editable occupancy map",async()=>{
-    const response=await callService("load_editable_map",{relative_directory:mapDirectory});
+    const response=await callService("load_editable_map",{relative_directory:mapDirectory, pcd_path:pcdPath});
     if(!response.success)throw new Error(response.message);
     const loaded=normalizeGrid(response.map);
     const road=await callService("load_road_network",{relative_directory:mapDirectory});
+    setGraph(road.success
+      ? JSON.parse(road.graph_json) as RoadGraph
+      : {version:1,frame_id:mapFrame,nodes:[],edges:[]});
+    setGraphDirectory(mapDirectory);
+    setGraphRevision(road.success ? road.revision : "");
     if(!road.success)throw new Error(road.message);
     if(!loaded.info.width||!loaded.info.height||loaded.data.length!==loaded.info.width*loaded.info.height)
       throw new Error("Returned OccupancyGrid is invalid.");

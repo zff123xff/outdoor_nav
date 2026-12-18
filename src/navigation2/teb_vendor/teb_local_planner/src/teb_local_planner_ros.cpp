@@ -114,6 +114,10 @@ void TebLocalPlannerROS::initialize(nav2_util::LifecycleNode::SharedPtr node)
     node->get_parameter(name_ + ".heading_alignment_filter_tau", alignment_motion_config_.filter_tau);
     declare_parameter_if_not_declared(node, name_ + ".heading_alignment_settle_time", rclcpp::ParameterValue(0.15));
     node->get_parameter(name_ + ".heading_alignment_settle_time", alignment_motion_config_.settle_time);
+    declare_parameter_if_not_declared(node, name_ + ".heading_alignment_stop_confirm_count",rclcpp::ParameterValue(3));
+    node->get_parameter(name_ + ".heading_alignment_stop_confirm_count",alignment_motion_config_.stop_confirm_count);
+    declare_parameter_if_not_declared(node, name_ + ".heading_alignment_resume_confirm_count",rclcpp::ParameterValue(3));
+    node->get_parameter(name_ + ".heading_alignment_resume_confirm_count",alignment_motion_config_.resume_confirm_count);
     declare_parameter_if_not_declared(node, name_ + ".heading_alignment_opposite_yaw_rate", rclcpp::ParameterValue(0.05));
     node->get_parameter(name_ + ".heading_alignment_opposite_yaw_rate", alignment_motion_config_.opposite_yaw_rate);
     declare_parameter_if_not_declared(node, name_ + ".heading_alignment_max_sample_gap", rclcpp::ParameterValue(0.20));
@@ -132,11 +136,13 @@ void TebLocalPlannerROS::initialize(nav2_util::LifecycleNode::SharedPtr node)
     RCLCPP_INFO(logger_, "TEB heading alignment enabled=%d enter=%.3f exit=%.3f lookahead=%.2f",
       heading_alignment_enabled_, heading_alignment_enter_angle_,
       heading_alignment_exit_angle_, heading_alignment_lookahead_);
-    RCLCPP_INFO(logger_, "TEB alignment motion: stop=%.3f resume_stop=%.3f hard_stop=%.3f tau=%.3f settle=%.3f opposite_yaw=%.3f max_gap=%.3f",
+    RCLCPP_INFO(logger_, "TEB alignment motion: stop=%.3f resume_stop=%.3f hard_stop=%.3f tau=%.3f "
+      "settle=%.3f opposite_yaw=%.3f max_gap=%.3f stop_n=%d resume_n=%d",
       alignment_motion_config_.stop_speed, alignment_motion_config_.resume_stop_speed,
       alignment_motion_config_.hard_stop_speed, alignment_motion_config_.filter_tau,
       alignment_motion_config_.settle_time, alignment_motion_config_.opposite_yaw_rate,
-      alignment_motion_config_.max_sample_gap);
+      alignment_motion_config_.max_sample_gap,
+      alignment_motion_config_.stop_confirm_count, alignment_motion_config_.resume_confirm_count);
     // This integration has one obstacle source: the live local costmap.
     if (!cfg_->obstacles.include_costmap_obstacles || cfg_->obstacles.include_dynamic_obstacles) {
       throw nav2_core::PlannerException("TEB requires lethal costmap obstacles and no external dynamic obstacles");
