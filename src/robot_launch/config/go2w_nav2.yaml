@@ -82,6 +82,8 @@ controller_server:
       heading_alignment_settle_time: 0.15        # s: continuous stopped confirmation
       heading_alignment_opposite_yaw_rate: 0.05  # rad/s: opposing rotation stop
       heading_alignment_max_sample_gap: 0.20     # s: re-confirm after control gap
+      heading_alignment_stop_confirm_count: 5
+      heading_alignment_resume_confirm_count: 5
       # Time-parameterized local trajectory; the mission path remains in map.
       teb_autosize: 1.0
       dt_ref: 0.35
