@@ -245,6 +245,8 @@ protected:
   dynamicParametersCallback(std::vector<rclcpp::Parameter> parameters);
 
   double inflation_radius_, inscribed_radius_, cost_scaling_factor_;
+  bool enable_corridor_penalty_{false};
+  double corridor_angle_{135.0}, corridor_weight_{0.5};
   bool use_cell_boundary_distance_{false};
   bool inflate_unknown_, inflate_around_unknown_;
   unsigned int cell_inflation_radius_;

@@ -193,6 +193,9 @@ global_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         enabled: true
         use_cell_boundary_distance: true  # distance to occupied square, in global map only
+        enable_corridor_penalty: true  # soft costs only, requires square distance
+        corridor_opposite_angle_deg: 135.0
+        corridor_penalty_weight: 0.5
         inflation_radius: 1.0
         cost_scaling_factor: 3.0
         inflate_unknown: true

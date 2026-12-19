@@ -86,6 +86,9 @@ InflationLayer::~InflationLayer()
 void
 InflationLayer::onInitialize()
 {
+  declareParameter("enable_corridor_penalty", rclcpp::ParameterValue(false));
+  declareParameter("corridor_opposite_angle_deg", rclcpp::ParameterValue(135.0));
+  declareParameter("corridor_penalty_weight", rclcpp::ParameterValue(0.5));
   declareParameter("use_cell_boundary_distance", rclcpp::ParameterValue(false));
   declareParameter("enabled", rclcpp::ParameterValue(true));
   declareParameter("inflation_radius", rclcpp::ParameterValue(0.55));
@@ -97,6 +100,12 @@ InflationLayer::onInitialize()
     auto node = node_.lock();
     if (!node) {
       throw std::runtime_error{"Failed to lock node"};
+    }
+    node->get_parameter(name_ + ".enable_corridor_penalty", enable_corridor_penalty_);
+    node->get_parameter(name_ + ".corridor_opposite_angle_deg", corridor_angle_);
+    node->get_parameter(name_ + ".corridor_penalty_weight", corridor_weight_);
+    if (!square_inflation::validCorridor(corridor_angle_, corridor_weight_)) {
+      throw std::invalid_argument("Corridor angle must be in (90,180] and weight in [0,1]");
     }
     node->get_parameter(name_ + ".use_cell_boundary_distance", use_cell_boundary_distance_);
     enabled_ = node->get_parameter(name_ + "." + "enabled").as_bool();
@@ -230,7 +239,7 @@ InflationLayer::updateCosts(
         } else {
           old = std::max(old, value);
         }
-      });
+      }, enable_corridor_penalty_ ? corridor_weight_ : 0., corridor_angle_);
     current_ = true;
     return;
   }
@@ -470,6 +479,21 @@ InflationLayer::dynamicParametersCallback(
   std::lock_guard<Costmap2D::mutex_t> guard(*getMutex());
   rcl_interfaces::msg::SetParametersResult result;
 
+  double angle = corridor_angle_, weight = corridor_weight_;
+  for (const auto & p : parameters) {
+    if (p.get_name() == name_ + ".corridor_opposite_angle_deg") {angle = p.as_double();}
+    if (p.get_name() == name_ + ".corridor_penalty_weight") {weight = p.as_double();}
+  }
+  if (!square_inflation::validCorridor(angle, weight)) {
+    result.successful = false;
+    result.reason = "Corridor angle must be in (90,180] and weight in [0,1]";
+    return result;
+  }
+  if (angle != corridor_angle_ || weight != corridor_weight_) {
+    corridor_angle_ = angle;
+    corridor_weight_ = weight;
+    need_reinflation_ = true;
+  }
   bool need_cache_recompute = false;
 
   for (auto parameter : parameters) {
@@ -491,7 +515,10 @@ InflationLayer::dynamicParametersCallback(
         need_cache_recompute = true;
       }
     } else if (param_type == ParameterType::PARAMETER_BOOL) {
-      if (param_name == name_ + ".use_cell_boundary_distance") {
+      if (param_name == name_ + ".enable_corridor_penalty") {
+        enable_corridor_penalty_ = parameter.as_bool();
+        need_reinflation_ = true;
+      } else if (param_name == name_ + ".use_cell_boundary_distance") {
         use_cell_boundary_distance_ = parameter.as_bool();
         need_reinflation_ = true;
         need_cache_recompute = true;

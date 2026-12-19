@@ -51,3 +51,47 @@ TEST(SquareInflation, MatchesExhaustiveSquareProjection)
     }
   }
 }
+
+namespace
+{
+int middle(const std::vector<std::pair<int, int>> & walls, double weight = .5, double angle = 135.)
+{
+  std::vector<unsigned char> map(25 * 25, 0);
+  for (auto p : walls) {map[25 * (12 + p.second) + 12 + p.first] = 254;}
+  sq::apply(25, 25, 12, 12, 13, 13, 10,
+    [&](size_t i) {return map[i] == 254;},
+    [](int x, int y) -> unsigned char {
+      const auto d = sq::distance(x, y) * .1;
+      if (d == 0.) {return 254;}
+      if (d <= .265) {return 253;}
+      return d > 1. ? 0 : static_cast<unsigned char>(252 * std::exp(-3 * (d - .265)));
+    },
+    [&](size_t i, unsigned char value) {map[i] = value;}, weight, angle);
+  return map[312];
+}
+}  // namespace
+
+TEST(SquareInflation, TwoWallsOnly)
+{
+  const int single = middle({{6,0}});
+  EXPECT_EQ(middle({{6,0},{6,1},{6,-1}}), single);
+  EXPECT_EQ(middle({{6,0},{0,6}}), single);
+  EXPECT_EQ(middle({{6,0},{-6,0}}), single + single / 2);
+  EXPECT_EQ(middle({{6,0},{-6,0},{-7,0}}), single + single / 2);
+  EXPECT_EQ(middle({{6,0},{-6,0}}, 0.), single);
+  EXPECT_EQ(middle({{6,0},{-11,0}}), single);
+  EXPECT_EQ(middle({{6,0},{-8,0}}), single + middle({{-8,0}}) / 2);
+  EXPECT_TRUE(middle({{6,0},{-6,6}}) > single);
+  EXPECT_EQ(middle({{6,0},{-6,6}}, .5, 136.), single);
+}
+
+TEST(SquareInflation, NoNewHardCosts)
+{
+  EXPECT_EQ(middle({{4,0},{-4,0}}), 252);
+  EXPECT_EQ(middle({{3,0},{-4,0}}), 253);
+  EXPECT_EQ(middle({{0,0}}), 254);
+  EXPECT_EQ(middle({}), 0);
+  EXPECT_TRUE(sq::validCorridor(135., .5));
+  EXPECT_FALSE(sq::validCorridor(90., .5));
+  EXPECT_FALSE(sq::validCorridor(180., -1.));
+}
