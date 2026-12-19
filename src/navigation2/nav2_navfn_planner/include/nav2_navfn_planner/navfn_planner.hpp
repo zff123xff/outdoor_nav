@@ -205,6 +205,8 @@ protected:
   std::weak_ptr<nav2_costmap_2d::Costmap2DROS> footprint_source_;
   bool check_footprint_{false};
   int footprint_retries_{2};
+  double footprint_block_radius_{0.30};
+  double footprint_repeat_distance_{0.30};
 
   bool checkFootprint(
     const geometry_msgs::msg::Pose & start, const nav_msgs::msg::Path & path,

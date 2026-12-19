@@ -36,6 +36,7 @@
 #include "builtin_interfaces/msg/duration.hpp"
 #include "nav2_navfn_planner/navfn.hpp"
 #include "nav2_navfn_planner/rectangle_sweep.hpp"
+#include "nav2_navfn_planner/temporary_block.hpp"
 #include <stdexcept>
 #include "nav2_util/costmap.hpp"
 #include "nav2_util/node_utils.hpp"
@@ -99,6 +100,16 @@ NavfnPlanner::configure(
   declare_parameter_if_not_declared(node, name + ".footprint_retries", rclcpp::ParameterValue(2));
   node->get_parameter(name + ".check_footprint", check_footprint_);
   node->get_parameter(name + ".footprint_retries", footprint_retries_);
+  declare_parameter_if_not_declared(node, name + ".footprint_block_radius", rclcpp::ParameterValue(0.30));
+  node->get_parameter(name + ".footprint_block_radius", footprint_block_radius_);
+  if (!std::isfinite(footprint_block_radius_) || footprint_block_radius_ < 0.) {
+    throw std::invalid_argument("footprint_block_radius must be finite and nonnegative");
+  }
+  declare_parameter_if_not_declared(node, name + ".footprint_repeat_distance", rclcpp::ParameterValue(0.30));
+  node->get_parameter(name + ".footprint_repeat_distance", footprint_repeat_distance_);
+  if (!std::isfinite(footprint_repeat_distance_) || footprint_repeat_distance_ < 0.) {
+    throw std::invalid_argument("footprint_repeat_distance must be finite and nonnegative");
+  }
   if (footprint_retries_ < 0 || footprint_retries_ > 5) {
     throw std::invalid_argument("footprint_retries must be in [0,5]");
   }
@@ -322,23 +333,6 @@ NavfnPlanner::makePlan(
     planner_->setNavArr(snapshot_nx, snapshot_ny);
   }
   planner_->setCostmap(costmap_->getCharMap(), true, allow_unknown_);
-  // Penalize the conflicting robot center in this request only. Never
-  // downgrade impassable cells or write into the shared global costmap.
-  for (const auto & p : conflicts) {
-    unsigned int cx, cy;
-    if (!worldToMap(p.x, p.y, cx, cy)) {continue;}
-    for (int dy = -2; dy <= 2; ++dy) {
-      for (int dx = -2; dx <= 2; ++dx) {
-        const int x = int(cx)+dx, y = int(cy)+dy;
-        if (x < 0 || y < 0 || x >= int(snapshot_nx) || y >= int(snapshot_ny) ||
-          dx*dx+dy*dy > 4) {continue;}
-        auto & value = planner_->costarr[y*snapshot_nx+x];
-        if (value < COST_OBS) {value = COST_OBS - 1;}
-      }
-    }
-  }
-  planner_->costarr[my * snapshot_nx + mx] = COST_NEUTRAL;
-
   int map_start[2];
   map_start[0] = mx;
   map_start[1] = my;
@@ -357,6 +351,22 @@ NavfnPlanner::makePlan(
   int map_goal[2];
   map_goal[0] = mx;
   map_goal[1] = my;
+
+  for (std::size_t i = 0; i < conflicts.size(); ++i) {
+    const auto & p = conflicts[i];
+    unsigned int cx, cy;
+    if (!worldToMap(p.x, p.y, cx, cy)) {continue;}
+    const bool repeat = temporary_block::repeated(conflicts, i, footprint_repeat_distance_);
+    if (temporary_block::apply(
+        planner_->costarr, snapshot_nx, snapshot_ny, cx, cy, map_start, map_goal,
+        repeat ? footprint_block_radius_ / snapshot_res : 0., COST_OBS))
+    {
+      RCLCPP_INFO(
+        logger_, "[NAVFN_TEMP_BLOCK] retry=%zu center=(%.3f,%.3f) radius=%.3f",
+        conflicts.size(), p.x, p.y, footprint_block_radius_);
+    }
+  }
+  planner_->costarr[map_start[1] * snapshot_nx + map_start[0]] = COST_NEUTRAL;
 
   const auto original_goal_cost = costmap_->getCost(mx, my);
   planner_->setStart(map_goal);

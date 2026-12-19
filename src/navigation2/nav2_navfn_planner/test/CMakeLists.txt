@@ -11,3 +11,6 @@ target_link_libraries(test_dynamic_parameters
 
 ament_add_gtest(test_rectangle_sweep test_rectangle_sweep.cpp)
 target_include_directories(test_rectangle_sweep PRIVATE ../include)
+
+ament_add_gtest(test_temporary_block test_temporary_block.cpp)
+target_include_directories(test_temporary_block PRIVATE ../include)

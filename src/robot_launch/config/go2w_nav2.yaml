@@ -169,6 +169,8 @@ planner_server:
       plugin: "nav2_navfn_planner/NavfnPlanner"
       check_footprint: true
       footprint_retries: 2
+      footprint_repeat_distance: 0.30  # m between two footprint conflicts in one request
+      footprint_block_radius: 0.30  # m, 0 keeps soft penalties only
       tolerance: 0.25
       use_astar: true
       allow_unknown: true
