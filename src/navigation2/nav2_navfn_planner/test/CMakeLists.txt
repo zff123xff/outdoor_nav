@@ -14,3 +14,7 @@ target_include_directories(test_rectangle_sweep PRIVATE ../include)
 
 ament_add_gtest(test_temporary_block test_temporary_block.cpp)
 target_include_directories(test_temporary_block PRIVATE ../include)
+
+
+ament_add_gtest(test_omni_astar test_omni_astar.cpp)
+target_include_directories(test_omni_astar PRIVATE ../include)

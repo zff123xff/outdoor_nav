@@ -84,7 +84,7 @@ public:
    * @param v_eps Threshold for the average normalized linear velocity in (0,1) that must not be exceded (e.g. 0.1)
    * @param omega_eps Threshold for the average normalized angular velocity in (0,1) that must not be exceded (e.g. 0.1)
    */
-  void update(const geometry_msgs::msg::Twist& twist, double v_max, double v_backwards_max, double omega_max, double v_eps, double omega_eps);
+  void update(const geometry_msgs::msg::Twist& twist, double v_max, double v_backwards_max, double omega_max, double v_eps, double omega_eps, double vy_max = 0.);
   
   /**
    * @brief Check if the robot got stucked
@@ -108,6 +108,7 @@ protected:
     struct VelMeasurement
     {
         double v = 0;
+        double vy = 0;
         double omega = 0;
     };
     
@@ -132,3 +133,4 @@ private:
 } // namespace teb_local_planner
 
 #endif /* RECOVERY_BEHAVIORS_H__ */
+

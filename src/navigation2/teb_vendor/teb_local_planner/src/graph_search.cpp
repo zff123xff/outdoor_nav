@@ -177,7 +177,7 @@ void lrKeyPointGraph::createGraph(const PoseSE2& start, const PoseSE2& goal, dou
 
 
       // Check start angle to nearest obstacle
-      if (obstacle_heading_threshold && *it_i==start_vtx && min_dist!=DBL_MAX)
+      if (cfg_->robot.max_vel_y == 0 && obstacle_heading_threshold && *it_i==start_vtx && min_dist!=DBL_MAX)
       {
         if (*it_j == nearest_obstacle.first || *it_j == nearest_obstacle.second)
         {
@@ -350,3 +350,4 @@ void ProbRoadmapGraph::createGraph(const PoseSE2& start, const PoseSE2& goal, do
 }
 
 } // end namespace
+

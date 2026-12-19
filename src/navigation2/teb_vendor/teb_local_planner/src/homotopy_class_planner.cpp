@@ -466,7 +466,7 @@ TebOptimalPlannerPtr HomotopyClassPlanner::addAndInitNewTeb(const std::vector<ge
   TebOptimalPlannerPtr candidate = TebOptimalPlannerPtr( new TebOptimalPlanner(node_, *cfg_, obstacles_, visualization_));
 
   candidate->teb().initTrajectoryToGoal(initial_plan, cfg_->robot.max_vel_x, cfg_->robot.max_vel_theta,
-    cfg_->trajectory.global_plan_overwrite_orientation, cfg_->trajectory.min_samples, cfg_->trajectory.allow_init_with_backwards_motion);
+    cfg_->trajectory.global_plan_overwrite_orientation, cfg_->trajectory.min_samples, cfg_->trajectory.allow_init_with_backwards_motion, cfg_->robot.max_vel_y, cfg_->robot.max_vel_x_backwards);
 
   if (start_velocity)
     candidate->setVelocityStart(*start_velocity);
@@ -896,3 +896,4 @@ bool HomotopyClassPlanner::computeStartOrientation(const TebOptimalPlannerPtr pl
 
 
 } // end namespace
+

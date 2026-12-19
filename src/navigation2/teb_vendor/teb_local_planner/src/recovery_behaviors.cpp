@@ -43,18 +43,21 @@
 #include <numeric>
 #include <g2o/stuff/misc.h>
 
+#include <cmath>
+
 namespace teb_local_planner
 {
 
 // ============== FailureDetector Implementation ===================
 
-void FailureDetector::update(const geometry_msgs::msg::Twist& twist, double v_max, double v_backwards_max, double omega_max, double v_eps, double omega_eps)
+void FailureDetector::update(const geometry_msgs::msg::Twist& twist, double v_max, double v_backwards_max, double omega_max, double v_eps, double omega_eps, double vy_max)
 {
     if (buffer_.capacity() == 0)
         return;
     
     VelMeasurement measurement;
-    measurement.v = twist.linear.x; // just consider linear velocity in x-direction in the robot frame for now
+    measurement.v = twist.linear.x;
+    measurement.vy = vy_max > 0. ? twist.linear.y / vy_max : 0.;
     measurement.omega = twist.angular.z;
     
     if (measurement.v > 0 && v_max>0)
@@ -92,20 +95,22 @@ bool FailureDetector::detect(double v_eps, double omega_eps)
     double n = (double)buffer_.size();
             
     // compute mean for v and omega
-    double v_mean=0;
+    double v_mean=0, vy_mean=0;
     double omega_mean=0;
     int omega_zero_crossings = 0;
     for (int i=0; i < n; ++i)
     {
         v_mean += buffer_[i].v;
+        vy_mean += buffer_[i].vy;
         omega_mean += buffer_[i].omega;
         if ( i>0 && g2o::sign(buffer_[i].omega) != g2o::sign(buffer_[i-1].omega) )
             ++omega_zero_crossings;
     }
     v_mean /= n;
+    vy_mean /= n;
     omega_mean /= n;
 
-    if (std::abs(v_mean) < v_eps && std::abs(omega_mean) < omega_eps && omega_zero_crossings>1 ) 
+    if (std::hypot(v_mean,vy_mean) < v_eps && std::abs(omega_mean) < omega_eps && omega_zero_crossings>1 )
     {
         oscillating_ = true;
     }
@@ -116,3 +121,4 @@ bool FailureDetector::detect(double v_eps, double omega_eps)
     
 
 } // namespace teb_local_planner
+

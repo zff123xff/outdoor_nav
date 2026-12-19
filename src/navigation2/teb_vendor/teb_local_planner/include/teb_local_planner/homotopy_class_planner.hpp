@@ -75,9 +75,39 @@ TebOptimalPlannerPtr HomotopyClassPlanner::addAndInitNewTeb(BidirIter path_start
 {
   TebOptimalPlannerPtr candidate = TebOptimalPlannerPtr( new TebOptimalPlanner(node_, *cfg_, obstacles_));
 
-  candidate->teb().initTrajectoryToGoal(path_start, path_end, fun_position, cfg_->robot.max_vel_x, cfg_->robot.max_vel_theta,
-                                 cfg_->robot.acc_lim_x, cfg_->robot.acc_lim_theta, start_orientation, goal_orientation, cfg_->trajectory.min_samples,
-                                 cfg_->trajectory.allow_init_with_backwards_motion);
+  if (cfg_->robot.max_vel_y > 0. && !cfg_->trajectory.global_plan_overwrite_orientation) {
+    // Alternative topology seeds have positions only. Interpolate body yaw
+    // independently rather than forcing the robot to follow each chord.
+    std::vector<geometry_msgs::msg::PoseStamped> poses;
+    double total = 0.;
+    for (auto it=path_start; it!=path_end; ++it) {
+      const auto point=fun_position(*it);
+      geometry_msgs::msg::PoseStamped p;
+      p.pose.position.x=point.x(); p.pose.position.y=point.y();
+      if (!poses.empty()) {
+        total+=std::hypot(p.pose.position.x-poses.back().pose.position.x,
+                         p.pose.position.y-poses.back().pose.position.y);
+      }
+      poses.push_back(p);
+    }
+    double arc=0.;
+    for (std::size_t i=0;i<poses.size();++i) {
+      if (i>0) {
+        arc+=std::hypot(poses[i].pose.position.x-poses[i-1].pose.position.x,
+                       poses[i].pose.position.y-poses[i-1].pose.position.y);
+      }
+      const double f=total>1e-9 ? arc/total : (i+1==poses.size() ? 1. : 0.);
+      const double yaw=start_orientation+f*g2o::normalize_theta(goal_orientation-start_orientation);
+      poses[i].pose.orientation.z=std::sin(.5*yaw);
+      poses[i].pose.orientation.w=std::cos(.5*yaw);
+    }
+    candidate->teb().initTrajectoryToGoal(poses, cfg_->robot.max_vel_x, cfg_->robot.max_vel_theta,
+      false, cfg_->trajectory.min_samples, false, cfg_->robot.max_vel_y, cfg_->robot.max_vel_x_backwards);
+  } else {
+    candidate->teb().initTrajectoryToGoal(path_start, path_end, fun_position, cfg_->robot.max_vel_x, cfg_->robot.max_vel_theta,
+      cfg_->robot.acc_lim_x, cfg_->robot.acc_lim_theta, start_orientation, goal_orientation, cfg_->trajectory.min_samples,
+      cfg_->trajectory.allow_init_with_backwards_motion);
+  }
 
   if (start_velocity)
     candidate->setVelocityStart(*start_velocity);
@@ -100,4 +130,5 @@ TebOptimalPlannerPtr HomotopyClassPlanner::addAndInitNewTeb(BidirIter path_start
 }
   
 } // namespace teb_local_planner
+
 

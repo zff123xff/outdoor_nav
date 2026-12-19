@@ -2,4 +2,8 @@
 	<class name="nav2_navfn_planner/NavfnPlanner" type="nav2_navfn_planner::NavfnPlanner" base_class_type="nav2_core::GlobalPlanner">
 	  <description></description>
 	</class>
+  <class name="nav2_navfn_planner/OmniAStarPlanner" type="nav2_navfn_planner::OmniAStarPlanner" base_class_type="nav2_core::GlobalPlanner">
+    <description>Omnidirectional SE(2) lattice A* with swept rectangle checks.</description>
+  </class>
 </library>
+

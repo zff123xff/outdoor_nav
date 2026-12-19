@@ -46,6 +46,7 @@ set(dependencies
 add_library(${library_name} SHARED
   src/navfn_planner.cpp
   src/navfn.cpp
+  src/omni_astar_planner.cpp
 )
 
 ament_target_dependencies(${library_name}
@@ -79,3 +80,4 @@ ament_export_include_directories(include)
 ament_export_libraries(${library_name})
 ament_export_dependencies(${dependencies})
 ament_package()
+

@@ -69,8 +69,13 @@ controller_server:
     FollowPath: &teb_controller
       plugin: "teb_local_planner::TebLocalPlannerROS"
       require_goal_heading: false
-      # Turn in place before TEB when the local guide points behind the robot.
-      heading_alignment_enabled: true
+      # Preserve SE(2) guide yaw, including explicit in-place turns.
+      # Disable forced tangent alignment for omnidirectional motion.
+      respect_guide_orientation: true
+      global_plan_overwrite_orientation: false
+      guide_rotation_xy_tolerance: 0.08
+      guide_rotation_yaw_tolerance: 0.08
+      heading_alignment_enabled: false
       heading_alignment_enter_angle: 1.5707963267948966
       heading_alignment_exit_angle: 0.3490658503988659
       heading_alignment_lookahead: 0.6
@@ -96,7 +101,7 @@ controller_server:
       feasibility_check_no_poses: -1
       feasibility_check_lookahead_distance: -1.0  # check the full optimized band, including endpoint
       control_look_ahead_poses: 1
-      allow_init_with_backwards_motion: false
+      allow_init_with_backwards_motion: true
       free_goal_vel: false
       # Physical footprint fallback. Segment mode uses the actual padded
       # costmap footprint for both optimization and hard checks.
@@ -104,10 +109,11 @@ controller_server:
         type: "polygon"
         vertices: "[[0.35, 0.215], [0.35, -0.215], [-0.35, -0.215], [-0.35, 0.215]]"
       max_vel_x: 1.5
-      max_vel_x_backwards: 0.1
-      max_vel_y: 0.0
+      max_vel_x_backwards: 0.3
+      max_vel_y: 0.4  # initial conservative hardware test limit
       max_vel_theta: 0.4  # preserve former RPP rotation limit for first tests
       acc_lim_x: 1.0
+      acc_lim_y: 0.4
       acc_lim_theta: 0.2
       min_turning_radius: 0.0
       # Only live lethal costmap cells participate in obstacle optimization.
@@ -120,8 +126,10 @@ controller_server:
       weight_obstacle: 300.0
       weight_inflation: 1.0
       weight_viapoint: 1.0
-      weight_kinematics_nh: 1000.0
-      weight_kinematics_forward_drive: 100.0
+      weight_kinematics_nh: 0.0
+      weight_kinematics_forward_drive: 0.0
+      weight_max_vel_y: 2.0
+      weight_acc_lim_y: 2.0
       weight_optimaltime: 1.0
       no_inner_iterations: 4
       no_outer_iterations: 3
@@ -166,7 +174,16 @@ planner_server:
     expected_planner_frequency: 1.0
     planner_plugins: [GridBased]
     GridBased:
-      plugin: "nav2_navfn_planner/NavfnPlanner"
+      plugin: "nav2_navfn_planner/OmniAStarPlanner"
+      angle_bins: 36
+      cost_penalty: 2.0
+      rotate_penalty: 0.5  # equivalent metres per radian
+      lateral_penalty: 0.5
+      reverse_penalty: 0.1
+      max_planning_time: 1.0
+      max_iterations: 200000
+      require_goal_heading: false  # general position-only goal checker
+      # Legacy NavFn settings below retained for switching plugins.
       check_footprint: true
       footprint_retries: 2
       footprint_repeat_distance: 0.30  # m between two footprint conflicts in one request
@@ -322,3 +339,4 @@ nav2_input_bridge:
     goal_output_frame: "map"
     require_nav_sat_fix: false  # accept status=0 manual pub; production sends status=1 anyway
     goal_yaw_from_bearing: false
+

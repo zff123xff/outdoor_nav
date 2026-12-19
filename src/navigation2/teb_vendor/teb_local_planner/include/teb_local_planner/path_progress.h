@@ -60,4 +60,39 @@ std::optional<Match> nearest(std::size_t count, GetPoint get, double rx, double 
   }
   return best;
 }
+// Limit positional matching to the first unfinished in-place turn. A run of
+// same-XY poses with monotone yaw is one turn, split before a half revolution.
+struct RotationWindow
+{
+  std::size_t begin, end;  // inclusive begin, exclusive end
+  bool turning;
+};
+
+template<class GetPose>
+RotationWindow rotationWindow(std::size_t count, GetPose get, double rx, double ry,
+  double yaw, double xy_tol, double yaw_tol)
+{
+  const auto wrap = [](double a) {return std::remainder(a, 2.*std::acos(-1.));};
+  std::size_t begin=0;
+  for (std::size_t i=0;i+1<count;++i) {
+    const auto p=get(i), q=get(i+1);
+    double delta=wrap(q.yaw-p.yaw);
+    if (std::hypot(q.x-p.x,q.y-p.y)>1e-6 || std::abs(delta)<1e-6) {continue;}
+    std::size_t last=i+1;
+    while (last+1<count) {
+      const auto a=get(last), b=get(last+1);
+      const double turn=wrap(b.yaw-a.yaw);
+      if (std::hypot(b.x-p.x,b.y-p.y)>1e-6 || delta*turn<=0. ||
+          std::abs(delta+turn)>=std::acos(-1.)-1e-6) {break;}
+      delta+=turn;
+      ++last;
+    }
+    if (std::hypot(rx-p.x,ry-p.y)>xy_tol) {return {begin,i+1,false};}
+    if (std::abs(wrap(yaw-get(last).yaw))>yaw_tol) {return {i,last+1,true};}
+    begin=last;
+    i=last-1;
+  }
+  return {begin,count,false};
+}
 }  // namespace teb_local_planner::path_progress
+

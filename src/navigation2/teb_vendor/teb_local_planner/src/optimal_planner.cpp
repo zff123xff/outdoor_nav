@@ -310,7 +310,7 @@ bool TebOptimalPlanner::plan(const std::vector<geometry_msgs::msg::PoseStamped>&
   if (!teb_.isInit())
   {
     teb_.initTrajectoryToGoal(initial_plan, cfg_->robot.max_vel_x, cfg_->robot.max_vel_theta, cfg_->trajectory.global_plan_overwrite_orientation,
-      cfg_->trajectory.min_samples, cfg_->trajectory.allow_init_with_backwards_motion);
+      cfg_->trajectory.min_samples, cfg_->trajectory.allow_init_with_backwards_motion, cfg_->robot.max_vel_y, cfg_->robot.max_vel_x_backwards);
   }
   else // warm start
   {
@@ -325,7 +325,7 @@ bool TebOptimalPlanner::plan(const std::vector<geometry_msgs::msg::PoseStamped>&
       RCLCPP_DEBUG(node_->get_logger(), "New goal: distance to existing goal is higher than the specified threshold. Reinitalizing trajectories.");
       teb_.clearTimedElasticBand();
       teb_.initTrajectoryToGoal(initial_plan, cfg_->robot.max_vel_x, cfg_->robot.max_vel_theta, cfg_->trajectory.global_plan_overwrite_orientation,
-        cfg_->trajectory.min_samples, cfg_->trajectory.allow_init_with_backwards_motion);
+        cfg_->trajectory.min_samples, cfg_->trajectory.allow_init_with_backwards_motion, cfg_->robot.max_vel_y, cfg_->robot.max_vel_x_backwards);
     }
   }
   if (start_vel)
@@ -416,10 +416,12 @@ bool TebOptimalPlanner::buildGraph(double weight_multiplier)
 
   AddEdgesShortestPath();
   
-  if (cfg_->robot.min_turning_radius == 0 || cfg_->optim.weight_kinematics_turning_radius == 0)
-    AddEdgesKinematicsDiffDrive(); // we have a differential drive robot
-  else
-    AddEdgesKinematicsCarlike(); // we have a carlike robot since the turning radius is bounded from below.
+  if (cfg_->robot.max_vel_y == 0) {
+    if (cfg_->robot.min_turning_radius == 0 || cfg_->optim.weight_kinematics_turning_radius == 0)
+      AddEdgesKinematicsDiffDrive();
+    else
+      AddEdgesKinematicsCarlike();
+  } // Omni velocity/acceleration edges already model all three planar DOFs.
 
   AddEdgesPreferRotDir();
 
@@ -987,7 +989,8 @@ void TebOptimalPlanner::AddEdgesVelocity()
 
 void TebOptimalPlanner::AddEdgesAcceleration()
 {
-  if (cfg_->optim.weight_acc_lim_x==0  && cfg_->optim.weight_acc_lim_theta==0) 
+  if (cfg_->optim.weight_acc_lim_x==0 && cfg_->optim.weight_acc_lim_theta==0 &&
+      (cfg_->robot.max_vel_y==0 || cfg_->optim.weight_acc_lim_y==0))
     return; // if weight equals zero skip adding edges!
 
   int n = teb_.sizePoses();  
@@ -1581,3 +1584,4 @@ bool TebOptimalPlanner::isPoseValid(geometry_msgs::msg::Pose2D pose2d, LethalFoo
 }
 
 } // namespace teb_local_planner
+

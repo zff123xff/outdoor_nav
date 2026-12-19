@@ -48,18 +48,25 @@ namespace
    * Assumes constant velocity for the motion.
    */
   double estimateDeltaT(const PoseSE2& start, const PoseSE2& end,
-                        double max_vel_x, double max_vel_theta)
+                        double max_vel_x, double max_vel_theta, double max_vel_y, double max_vel_x_backwards)
   {
     double dt_constant_motion = 0.1;
     if (max_vel_x > 0) {
       double trans_dist = (end.position() - start.position()).norm();
       dt_constant_motion = trans_dist / max_vel_x;
+      if (max_vel_y > 0.) {
+        const double dx=end.x()-start.x(), dy=end.y()-start.y();
+        const double vx=std::cos(start.theta())*dx+std::sin(start.theta())*dy;
+        const double vy=-std::sin(start.theta())*dx+std::cos(start.theta())*dy;
+        const double x_limit=vx<0. && max_vel_x_backwards>0. ? max_vel_x_backwards : max_vel_x;
+        dt_constant_motion=std::max(std::abs(vx)/x_limit,std::abs(vy)/max_vel_y);
+      }
     }
     if (max_vel_theta > 0) {
       double rot_dist = std::abs(g2o::normalize_theta(end.theta() - start.theta()));
       dt_constant_motion = std::max(dt_constant_motion, rot_dist / max_vel_theta);
     }
-    return dt_constant_motion;
+    return std::max(0.05, dt_constant_motion);
   }
 } // namespace
 
@@ -358,13 +365,13 @@ bool TimedElasticBand::initTrajectoryToGoal(const PoseSE2& start, const PoseSE2&
         // simple strategy: interpolate between the current pose and the goal
         PoseSE2 intermediate_pose = PoseSE2::average(BackPose(), goal);
         if (max_vel_x > 0) timestep = (intermediate_pose.position()-BackPose().position()).norm()/max_vel_x;
-        addPoseAndTimeDiff( intermediate_pose, timestep ); // let the optimier correct the timestep (TODO: better initialization
+        addPoseAndTimeDiff( intermediate_pose, std::max(0.05, timestep) ); // let the optimier correct the timestep (TODO: better initialization
       }
     }
 
     // add goal
     if (max_vel_x > 0) timestep = (goal.position()-BackPose().position()).norm()/max_vel_x;
-    addPoseAndTimeDiff(goal,timestep); // add goal point
+    addPoseAndTimeDiff(goal,std::max(0.05, timestep)); // add goal point
     setPoseVertexFixed(sizePoses()-1,true); // GoalConf is a fixed constraint during optimization
   }
   else // size!=0
@@ -379,7 +386,7 @@ bool TimedElasticBand::initTrajectoryToGoal(const PoseSE2& start, const PoseSE2&
 }
 
 
-bool TimedElasticBand::initTrajectoryToGoal(const std::vector<geometry_msgs::msg::PoseStamped>& plan, double max_vel_x, double max_vel_theta, bool estimate_orient, int min_samples, bool guess_backwards_motion)
+bool TimedElasticBand::initTrajectoryToGoal(const std::vector<geometry_msgs::msg::PoseStamped>& plan, double max_vel_x, double max_vel_theta, bool estimate_orient, int min_samples, bool guess_backwards_motion, double max_vel_y, double max_vel_x_backwards)
 {
 
   if (!isInit())
@@ -412,7 +419,7 @@ bool TimedElasticBand::initTrajectoryToGoal(const std::vector<geometry_msgs::msg
             yaw = tf2::getYaw(plan[i].pose.orientation);
         }
         PoseSE2 intermediate_pose(plan[i].pose.position.x, plan[i].pose.position.y, yaw);
-        double dt = estimateDeltaT(BackPose(), intermediate_pose, max_vel_x, max_vel_theta);
+        double dt = estimateDeltaT(BackPose(), intermediate_pose, max_vel_x, max_vel_theta, max_vel_y, max_vel_x_backwards);
         addPoseAndTimeDiff(intermediate_pose, dt);
     }
 
@@ -425,13 +432,13 @@ bool TimedElasticBand::initTrajectoryToGoal(const std::vector<geometry_msgs::msg
       {
         // simple strategy: interpolate between the current pose and the goal
         PoseSE2 intermediate_pose = PoseSE2::average(BackPose(), goal);
-        double dt = estimateDeltaT(BackPose(), intermediate_pose, max_vel_x, max_vel_theta);
+        double dt = estimateDeltaT(BackPose(), intermediate_pose, max_vel_x, max_vel_theta, max_vel_y, max_vel_x_backwards);
         addPoseAndTimeDiff( intermediate_pose, dt ); // let the optimier correct the timestep (TODO: better initialization
       }
     }
 
     // Now add final state with given orientation
-    double dt = estimateDeltaT(BackPose(), goal, max_vel_x, max_vel_theta);
+    double dt = estimateDeltaT(BackPose(), goal, max_vel_x, max_vel_theta, max_vel_y, max_vel_x_backwards);
     addPoseAndTimeDiff(goal, dt);
     setPoseVertexFixed(sizePoses()-1,true); // GoalConf is a fixed constraint during optimization
   }
@@ -628,3 +635,4 @@ bool TimedElasticBand::isTrajectoryInsideRegion(double radius, double max_dist_b
 
 
 } // namespace teb_local_planner
+

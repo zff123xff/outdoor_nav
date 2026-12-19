@@ -95,6 +95,20 @@ void TebLocalPlannerROS::initialize(nav2_util::LifecycleNode::SharedPtr node)
     cfg_->loadRosParamFromNodeHandle(node, name_);
     declare_parameter_if_not_declared(node, name_ + ".require_goal_heading", rclcpp::ParameterValue(false));
     node->get_parameter(name_ + ".require_goal_heading", require_goal_heading_);
+    declare_parameter_if_not_declared(node, name_ + ".respect_guide_orientation", rclcpp::ParameterValue(false));
+    node->get_parameter(name_ + ".respect_guide_orientation", respect_guide_orientation_);
+    declare_parameter_if_not_declared(node, name_ + ".guide_rotation_xy_tolerance", rclcpp::ParameterValue(0.08));
+    node->get_parameter(name_ + ".guide_rotation_xy_tolerance", guide_rotation_xy_tolerance_);
+    declare_parameter_if_not_declared(node, name_ + ".guide_rotation_yaw_tolerance", rclcpp::ParameterValue(0.08));
+    node->get_parameter(name_ + ".guide_rotation_yaw_tolerance", guide_rotation_yaw_tolerance_);
+    if (respect_guide_orientation_ &&
+        (!(cfg_->robot.max_vel_y > 0.) || !(cfg_->robot.acc_lim_y > 0.) ||
+         cfg_->trajectory.global_plan_overwrite_orientation ||
+         !(guide_rotation_xy_tolerance_ > 0.) || !std::isfinite(guide_rotation_xy_tolerance_) ||
+         !(guide_rotation_yaw_tolerance_ > 0.) || !std::isfinite(guide_rotation_yaw_tolerance_) ||
+         guide_rotation_yaw_tolerance_ >= heading_alignment::pi)) {
+      throw nav2_core::PlannerException("Invalid orientation-aware omnidirectional TEB configuration");
+    }
     declare_parameter_if_not_declared(node, name_ + ".heading_alignment_enabled", rclcpp::ParameterValue(false));
     declare_parameter_if_not_declared(node, name_ + ".heading_alignment_enter_angle", rclcpp::ParameterValue(heading_alignment::pi / 2.));
     declare_parameter_if_not_declared(node, name_ + ".heading_alignment_exit_angle", rclcpp::ParameterValue(heading_alignment::pi / 9.));
@@ -349,6 +363,12 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   }
   std::lock_guard<std::mutex> cfg_lock(cfg_->configMutex());
   probe.mark("config_lock");
+  if (respect_guide_orientation_ &&
+      (!(cfg_->robot.max_vel_y > 0.) || !(cfg_->robot.acc_lim_y > 0.) ||
+       cfg_->trajectory.global_plan_overwrite_orientation ||
+       cfg_->robot.cmd_angle_instead_rotvel || cfg_->robot.min_turning_radius != 0.)) {
+    throw nav2_core::PlannerException("TEB orientation-aware guide requires holonomic configuration");
+  }
   std::lock_guard<std::mutex> via_lock(via_point_mutex_);
   probe.mark("via_lock");
   visualization_->beginCycle();
@@ -540,7 +560,15 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     result.x = end.position.x;
     result.y = end.position.y;
     result.theta = robot_pose_.theta();
-    if (require_goal_heading_ && index + 1 == global_plan_.size()) {
+    if (respect_guide_orientation_) {
+      result.theta = tf2::getYaw(end.orientation);
+      // Position-only straight/GPS guides may carry an unconstrained final quaternion.
+      if (!require_goal_heading_ && index > 0 && index + 1 == global_plan_.size() &&
+          std::hypot(end.position.x-transformed_plan[index-1].pose.position.x,
+                     end.position.y-transformed_plan[index-1].pose.position.y) > 1e-6) {
+        result.theta = tf2::getYaw(transformed_plan[index-1].pose.orientation);
+      }
+    } else if (require_goal_heading_ && index + 1 == global_plan_.size()) {
       result.theta = tf2::getYaw(end.orientation);
     } else {
       for (std::size_t j = index; j > 0; --j) {
@@ -580,7 +608,8 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   goal_idx = static_cast<int>(selected);
   transformed_plan.resize(selected + 1);
   if (!custom_via_points_active_) {
-    updateViaPointsContainer(transformed_plan, cfg_->trajectory.global_plan_viapoint_sep);
+    if (guide_rotation_active_) {via_points_.clear();}
+    else {updateViaPointsContainer(transformed_plan, cfg_->trajectory.global_plan_viapoint_sep);}
   }
   robot_goal_.x() = target.x;
   robot_goal_.y() = target.y;
@@ -596,6 +625,9 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   }
   //tf::poseTFToMsg(robot_pose, transformed_plan.front().pose); // update start;
   transformed_plan.front() = robot_pose;
+  if (guide_rotation_active_ && transformed_plan.size() > 2) {
+    transformed_plan.erase(transformed_plan.begin()+1, transformed_plan.end()-1);
+  }
     
   const bool endpoint_blocked = endpoint_hit.cell_x >= 0 && endpoint_hit.cell_y >= 0;
   // Stage the exact truncated guide before a rejected endpoint can exit this cycle.
@@ -1067,19 +1099,34 @@ bool TebLocalPlannerROS::transformGlobalPlan(std::vector<geometry_msgs::msg::Pos
   const bool reacquire = progress_fraction_ < 0.;
   const double advance = cfg_->trajectory.global_plan_prune_distance;
   if (!std::isfinite(advance) || !(advance > 0.)) {return false;}
-  const auto match = path_progress::nearest(guide.poses.size(),
-    [&](std::size_t i) {return guide.poses[i].pose.position;}, rx, ry,
-    reacquire ? 0. : progress_fraction_,
+  path_progress::RotationWindow window{0, guide.poses.size(), false};
+  if (respect_guide_orientation_) {
+    struct GuidePose {double x,y,yaw;};
+    window = path_progress::rotationWindow(guide.poses.size(),
+      [&](std::size_t i) {
+        const auto & p = guide.poses[i].pose;
+        return GuidePose{p.position.x,p.position.y,tf2::getYaw(p.orientation)};
+      }, rx, ry, tf2::getYaw(global_pose.pose.orientation),
+      guide_rotation_xy_tolerance_, guide_rotation_yaw_tolerance_);
+  }
+  const auto match = path_progress::nearest(window.end-window.begin,
+    [&](std::size_t i) {return guide.poses[window.begin+i].pose.position;}, rx, ry,
+    reacquire || window.begin != 0 || window.turning ? 0. : progress_fraction_,
     reacquire ? std::numeric_limits<double>::infinity() : advance);
   if (!match) {return false;}
-  const size_t first = match->index;
+  const size_t first = window.begin + match->index;
   const double best = match->distance;
   auto anchor = guide.poses[first];
   if (match->fraction > 0. && first + 1 < guide.poses.size()) {
     const auto & next = guide.poses[first+1].pose.position;
     auto & p = anchor.pose.position;
     const double f = match->fraction;
-    const double yaw = std::atan2(next.y-p.y, next.x-p.x);
+    double yaw = std::atan2(next.y-p.y, next.x-p.x);
+    if (respect_guide_orientation_) {
+      const double previous_yaw = tf2::getYaw(anchor.pose.orientation);
+      yaw = previous_yaw + f*heading_alignment::wrap(
+        tf2::getYaw(guide.poses[first+1].pose.orientation)-previous_yaw);
+    }
     p.x += f*(next.x-p.x);
     p.y += f*(next.y-p.y);
     p.z += f*(next.z-p.z);
@@ -1100,7 +1147,7 @@ bool TebLocalPlannerROS::transformGlobalPlan(std::vector<geometry_msgs::msg::Pos
     // The interpolated anchor replaces (not inserts before) its segment's
     // start vertex, preserving the one-to-one endpoint index arithmetic.
     transformed_plan.push_back(anchor);
-    for (size_t i = first + 1; i < guide.poses.size(); ++i) {
+    for (size_t i = first + 1; i < window.end; ++i) {
       const auto & p = guide.poses[i].pose.position;
       const auto & prev = transformed_plan.back().pose.position;
       length += std::hypot(p.x-prev.x, p.y-prev.y);
@@ -1114,7 +1161,13 @@ bool TebLocalPlannerROS::transformGlobalPlan(std::vector<geometry_msgs::msg::Pos
     }
   }
   // A synthetic anchor alone is not a valid new local target.
-  if (transformed_plan.size() == 1 && first + 1 < guide.poses.size()) {return false;}
+  if (transformed_plan.size() == 1 && first + 1 < window.end) {return false;}
+  if (guide_rotation_active_ != window.turning) {
+    planner_->clearPlanner();
+    collision_feedback_.clear();
+    collision_horizon_.reset();
+    guide_rotation_active_ = window.turning;
+  }
   // Commit only after a valid local guide was constructed. Retain the actual
   // source vertex, not the synthetic anchor, so reprojection is exact.
   global_plan.erase(global_plan.begin(), global_plan.begin() + first);
@@ -1259,7 +1312,7 @@ void TebLocalPlannerROS::configureOscillationRecovery()
             max_vel_theta = cfg_->robot.max_vel_theta;
         
         failure_detector_.update(last_cmd_, cfg_->robot.max_vel_x, cfg_->robot.max_vel_x_backwards, max_vel_theta,
-                               cfg_->recovery.oscillation_v_eps, cfg_->recovery.oscillation_omega_eps);
+                               cfg_->recovery.oscillation_v_eps, cfg_->recovery.oscillation_omega_eps, cfg_->robot.max_vel_y);
         
         bool oscillating = failure_detector_.isOscillating();
         bool recently_oscillated = (clock_->now()-time_last_oscillation_).seconds() < cfg_->recovery.oscillation_recovery_min_duration; // check if we have already detected an oscillation recently
@@ -1295,19 +1348,19 @@ void TebLocalPlannerROS::setSpeedLimit(
   if (speed_limit == nav2_costmap_2d::NO_SPEED_LIMIT) {
     // Restore default value
     cfg_->robot.max_vel_x = cfg_->robot.base_max_vel_x;
-    cfg_->robot.base_max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards;
-    cfg_->robot.base_max_vel_y = cfg_->robot.base_max_vel_y;
-    cfg_->robot.base_max_vel_theta = cfg_->robot.base_max_vel_theta;
+    cfg_->robot.max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards;
+    cfg_->robot.max_vel_y = cfg_->robot.base_max_vel_y;
+    cfg_->robot.max_vel_theta = cfg_->robot.base_max_vel_theta;
   } else {
     if (percentage) {
       // Speed limit is expressed in % from maximum speed of robot
       cfg_->robot.max_vel_x = cfg_->robot.base_max_vel_x * speed_limit / 100.0;
-      cfg_->robot.base_max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards * speed_limit / 100.0;
-      cfg_->robot.base_max_vel_y = cfg_->robot.base_max_vel_y * speed_limit / 100.0;
-      cfg_->robot.base_max_vel_theta = cfg_->robot.base_max_vel_theta * speed_limit / 100.0;
+      cfg_->robot.max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards * speed_limit / 100.0;
+      cfg_->robot.max_vel_y = cfg_->robot.base_max_vel_y * speed_limit / 100.0;
+      cfg_->robot.max_vel_theta = cfg_->robot.base_max_vel_theta * speed_limit / 100.0;
     } else {
       // Speed limit is expressed in absolute value
-      double max_speed_xy = std::max(
+      double max_speed_xy = std::hypot(
             std::max(cfg_->robot.base_max_vel_x,cfg_->robot.base_max_vel_x_backwards),cfg_->robot.base_max_vel_y);
       if (speed_limit < max_speed_xy) {
         // Handling components and angular velocity changes:
@@ -1317,9 +1370,14 @@ void TebLocalPlannerROS::setSpeedLimit(
         // G. Doisy: not sure if that's applicable to base_max_vel_x_backwards.
         const double ratio = speed_limit / max_speed_xy;
         cfg_->robot.max_vel_x = cfg_->robot.base_max_vel_x * ratio;
-        cfg_->robot.base_max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards * ratio;
-        cfg_->robot.base_max_vel_y = cfg_->robot.base_max_vel_y * ratio;
-        cfg_->robot.base_max_vel_theta = cfg_->robot.base_max_vel_theta * ratio;
+        cfg_->robot.max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards * ratio;
+        cfg_->robot.max_vel_y = cfg_->robot.base_max_vel_y * ratio;
+        cfg_->robot.max_vel_theta = cfg_->robot.base_max_vel_theta * ratio;
+      } else {
+        cfg_->robot.max_vel_x = cfg_->robot.base_max_vel_x;
+        cfg_->robot.max_vel_x_backwards = cfg_->robot.base_max_vel_x_backwards;
+        cfg_->robot.max_vel_y = cfg_->robot.base_max_vel_y;
+        cfg_->robot.max_vel_theta = cfg_->robot.base_max_vel_theta;
       }
     }
   }
@@ -1387,3 +1445,4 @@ void TebLocalPlannerROS::cleanup() {
 
 // register this planner as a nav2_core::Controller plugin
 PLUGINLIB_EXPORT_CLASS(teb_local_planner::TebLocalPlannerROS, nav2_core::Controller)
+

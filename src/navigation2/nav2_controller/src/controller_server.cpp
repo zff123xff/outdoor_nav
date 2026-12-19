@@ -822,7 +822,7 @@ void ControllerServer::computeAndPublishVelocity(
     cmd_vel_2d.header.stamp = pose.header.stamp;
     cmd_vel_2d.header.frame_id = costmap_ros_->getBaseFrameID();
     feedback->speed = std::hypot(v.linear.x, v.linear.y);
-    if (std::abs(v.linear.x) < 1e-4 && std::abs(v.angular.z) < 1e-4) {
+    if (std::hypot(v.linear.x, v.linear.y) < 1e-4 && std::abs(v.angular.z) < 1e-4) {
       NAV_ASYNC_WARN_THROTTLE(
         get_logger(), *get_clock(), 2000,
         "zero_cmd reason=controller_output_zero controller=%s pose=(%.3f,%.3f) "
