@@ -192,6 +192,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         enabled: true
+        use_cell_boundary_distance: true  # distance to occupied square, in global map only
         inflation_radius: 1.0
         cost_scaling_factor: 3.0
         inflate_unknown: true

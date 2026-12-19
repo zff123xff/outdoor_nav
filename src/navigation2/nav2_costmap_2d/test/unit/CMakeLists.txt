@@ -72,3 +72,6 @@ target_include_directories(lethal_grid_conversion_test PRIVATE ../../include)
 
 ament_add_gtest(observation_freshness_test observation_freshness_test.cpp)
 target_include_directories(observation_freshness_test PRIVATE ../../include)
+
+ament_add_gtest(square_inflation_test square_inflation_test.cpp)
+target_include_directories(square_inflation_test PRIVATE ../../include)

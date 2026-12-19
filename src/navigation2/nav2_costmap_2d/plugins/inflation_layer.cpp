@@ -44,6 +44,7 @@
 #include <utility>
 
 #include "nav2_costmap_2d/costmap_math.hpp"
+#include "nav2_costmap_2d/square_inflation.hpp"
 #include "nav2_costmap_2d/footprint.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "rclcpp/parameter_events_filter.hpp"
@@ -85,6 +86,7 @@ InflationLayer::~InflationLayer()
 void
 InflationLayer::onInitialize()
 {
+  declareParameter("use_cell_boundary_distance", rclcpp::ParameterValue(false));
   declareParameter("enabled", rclcpp::ParameterValue(true));
   declareParameter("inflation_radius", rclcpp::ParameterValue(0.55));
   declareParameter("cost_scaling_factor", rclcpp::ParameterValue(10.0));
@@ -96,6 +98,7 @@ InflationLayer::onInitialize()
     if (!node) {
       throw std::runtime_error{"Failed to lock node"};
     }
+    node->get_parameter(name_ + ".use_cell_boundary_distance", use_cell_boundary_distance_);
     enabled_ = node->get_parameter(name_ + "." + "enabled").as_bool();
     node->get_parameter(name_ + "." + "inflation_radius", inflation_radius_);
     node->get_parameter(name_ + "." + "cost_scaling_factor", cost_scaling_factor_);
@@ -155,10 +158,11 @@ InflationLayer::updateBounds(
     last_min_y_ = *min_y;
     last_max_x_ = *max_x;
     last_max_y_ = *max_y;
-    *min_x = std::min(tmp_min_x, *min_x) - inflation_radius_;
-    *min_y = std::min(tmp_min_y, *min_y) - inflation_radius_;
-    *max_x = std::max(tmp_max_x, *max_x) + inflation_radius_;
-    *max_y = std::max(tmp_max_y, *max_y) + inflation_radius_;
+    const double reach = inflation_radius_ + (use_cell_boundary_distance_ ? 0.5 * resolution_ : 0.);
+    *min_x = std::min(tmp_min_x, *min_x) - reach;
+    *min_y = std::min(tmp_min_y, *min_y) - reach;
+    *max_x = std::max(tmp_max_x, *max_x) + reach;
+    *max_y = std::max(tmp_max_y, *max_y) + reach;
   }
 }
 
@@ -210,6 +214,26 @@ InflationLayer::updateCosts(
 
   unsigned char * master_array = master_grid.getCharMap();
   unsigned int size_x = master_grid.getSizeInCellsX(), size_y = master_grid.getSizeInCellsY();
+
+  if (use_cell_boundary_distance_) {
+    square_inflation::apply(
+      size_x, size_y, min_i, min_j, max_i, max_j, cell_inflation_radius_,
+      [&](size_t idx) {
+        return master_array[idx] == LETHAL_OBSTACLE ||
+               (inflate_around_unknown_ && master_array[idx] == NO_INFORMATION);
+      },
+      [&](int dx, int dy) {return cached_costs_[dx * cache_length_ + dy];},
+      [&](size_t idx, unsigned char value) {
+        auto & old = master_array[idx];
+        if (old == NO_INFORMATION) {
+          if (inflate_unknown_ || value >= INSCRIBED_INFLATED_OBSTACLE) {old = value;}
+        } else {
+          old = std::max(old, value);
+        }
+      });
+    current_ = true;
+    return;
+  }
 
   if (seen_.size() != size_x * size_y) {
     RCLCPP_WARN(
@@ -379,7 +403,11 @@ InflationLayer::computeCaches()
 
   for (unsigned int i = 0; i < cache_length_; ++i) {
     for (unsigned int j = 0; j < cache_length_; ++j) {
-      cached_costs_[i * cache_length_ + j] = computeCost(cached_distances_[i * cache_length_ + j]);
+      const double distance = use_cell_boundary_distance_ ?
+        square_inflation::distance(i, j) : cached_distances_[i * cache_length_ + j];
+      cached_costs_[i * cache_length_ + j] =
+        use_cell_boundary_distance_ && distance * resolution_ > inflation_radius_ ?
+        FREE_SPACE : computeCost(distance);
     }
   }
 
@@ -463,7 +491,11 @@ InflationLayer::dynamicParametersCallback(
         need_cache_recompute = true;
       }
     } else if (param_type == ParameterType::PARAMETER_BOOL) {
-      if (param_name == name_ + "." + "enabled" && enabled_ != parameter.as_bool()) {
+      if (param_name == name_ + ".use_cell_boundary_distance") {
+        use_cell_boundary_distance_ = parameter.as_bool();
+        need_reinflation_ = true;
+        need_cache_recompute = true;
+      } else if (param_name == name_ + "." + "enabled" && enabled_ != parameter.as_bool()) {
         enabled_ = parameter.as_bool();
         need_reinflation_ = true;
         current_ = false;
