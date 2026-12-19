@@ -50,6 +50,8 @@ void GraphSearchInterface::DepthFirst(HcGraph& g, std::vector<HcGraphVertexType>
   if ((int)hcp_->getTrajectoryContainer().size() >= cfg_->hcp.max_number_classes)
     return; // We do not need to search for further possible alternative homotopy classes.
 
+  if (budget.exhausted()) return;
+  ++budget.expansions;
   HcGraphVertexType back = visited.back();
 
   /// Examine adjacent nodes
@@ -64,8 +66,9 @@ void GraphSearchInterface::DepthFirst(HcGraph& g, std::vector<HcGraphVertexType>
       visited.push_back(*it);
 
       // Add new TEB, if this path belongs to a new homotopy class
+      ++budget.paths;
       hcp_->addAndInitNewTeb(visited.begin(), visited.end(), std::bind(getVector2dFromHcGraph, std::placeholders::_1, boost::cref(graph_)),
-                             start_orientation, goal_orientation, start_velocity);
+                             start_orientation, goal_orientation, start_velocity, free_goal_vel);
 
       visited.pop_back();
       break;
@@ -82,6 +85,7 @@ void GraphSearchInterface::DepthFirst(HcGraph& g, std::vector<HcGraphVertexType>
     visited.push_back(*it);
 
     // recursion step
+    if (budget.exhausted()) {visited.pop_back(); return;}
     DepthFirst(g, visited, goal, start_orientation, goal_orientation, start_velocity, free_goal_vel);
 
     visited.pop_back();
@@ -160,6 +164,7 @@ void lrKeyPointGraph::createGraph(const PoseSE2& start, const PoseSE2& goal, dou
   {
     for (boost::tie(it_j,end_j) = boost::vertices(graph_); it_j!=end_j; ++it_j) // check all forward connections
     {
+      if (budget.exhausted()) return;
       if (it_i==it_j)
         continue;
       // TODO: make use of knowing in which order obstacles are inserted and that for each obstacle 2 vertices are added,
@@ -308,6 +313,7 @@ void ProbRoadmapGraph::createGraph(const PoseSE2& start, const PoseSE2& goal, do
   {
     for (boost::tie(it_j,end_j) = boost::vertices(graph_); it_j!=end_j; ++it_j) // check all forward connections
     {
+      if (budget.exhausted()) return;
       if (it_i==it_j) // same vertex found
         continue;
 

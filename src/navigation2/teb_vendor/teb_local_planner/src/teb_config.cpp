@@ -136,6 +136,10 @@ void TebConfig::declareParameters(const nav2_util::LifecycleNode::SharedPtr nh, 
   declare_parameter_if_not_declared(nh, name + "." + "enable_multithreading", rclcpp::ParameterValue(hcp.enable_multithreading));
   declare_parameter_if_not_declared(nh, name + "." + "simple_exploration", rclcpp::ParameterValue(hcp.simple_exploration));
   declare_parameter_if_not_declared(nh, name + "." + "max_number_classes", rclcpp::ParameterValue(hcp.max_number_classes));
+  declare_parameter_if_not_declared(nh, name + "." + "use_winding_signature", rclcpp::ParameterValue(hcp.use_winding_signature));
+  declare_parameter_if_not_declared(nh, name + "." + "max_candidate_paths", rclcpp::ParameterValue(hcp.max_candidate_paths));
+  declare_parameter_if_not_declared(nh, name + "." + "max_graph_expansions", rclcpp::ParameterValue(hcp.max_graph_expansions));
+  declare_parameter_if_not_declared(nh, name + "." + "homotopy_search_budget_ms", rclcpp::ParameterValue(hcp.homotopy_search_budget_ms));
   declare_parameter_if_not_declared(nh, name + "." + "selection_obst_cost_scale", rclcpp::ParameterValue(hcp.selection_obst_cost_scale));
   declare_parameter_if_not_declared(nh, name + "." + "selection_prefer_initial_plan", rclcpp::ParameterValue(hcp.selection_prefer_initial_plan));
   declare_parameter_if_not_declared(nh, name + "." + "selection_viapoint_cost_scale", rclcpp::ParameterValue(hcp.selection_viapoint_cost_scale));
@@ -269,6 +273,14 @@ void TebConfig::loadRosParamFromNodeHandle(const nav2_util::LifecycleNode::Share
   nh->get_parameter_or(name + "." + "enable_multithreading", hcp.enable_multithreading, hcp.enable_multithreading);
   nh->get_parameter_or(name + "." + "simple_exploration", hcp.simple_exploration, hcp.simple_exploration);
   nh->get_parameter_or(name + "." + "max_number_classes", hcp.max_number_classes, hcp.max_number_classes);
+  nh->get_parameter_or(name + "." + "use_winding_signature", hcp.use_winding_signature, hcp.use_winding_signature);
+  nh->get_parameter_or(name + "." + "max_candidate_paths", hcp.max_candidate_paths, hcp.max_candidate_paths);
+  nh->get_parameter_or(name + "." + "max_graph_expansions", hcp.max_graph_expansions, hcp.max_graph_expansions);
+  nh->get_parameter_or(name + "." + "homotopy_search_budget_ms", hcp.homotopy_search_budget_ms, hcp.homotopy_search_budget_ms);
+  if (hcp.max_candidate_paths < 1 || hcp.max_graph_expansions < 1 ||
+      !(hcp.homotopy_search_budget_ms > 0. && hcp.homotopy_search_budget_ms <= 1000.)) {
+    throw std::invalid_argument("Invalid homotopy search budget");
+  }
   nh->get_parameter_or(name + "." + "selection_obst_cost_scale", hcp.selection_obst_cost_scale, hcp.selection_obst_cost_scale);
   nh->get_parameter_or(name + "." + "selection_prefer_initial_plan", hcp.selection_prefer_initial_plan, hcp.selection_prefer_initial_plan);
   nh->get_parameter_or(name + "." + "selection_viapoint_cost_scale", hcp.selection_viapoint_cost_scale, hcp.selection_viapoint_cost_scale);

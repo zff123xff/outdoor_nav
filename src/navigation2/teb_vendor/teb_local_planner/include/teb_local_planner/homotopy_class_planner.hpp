@@ -47,6 +47,14 @@ template<typename BidirIter, typename Fun>
 EquivalenceClassPtr HomotopyClassPlanner::calculateEquivalenceClass(BidirIter path_start, BidirIter path_end, Fun fun_cplx_point, const ObstContainer* obstacles,
                                                                     boost::optional<TimeDiffSequence::iterator> timediff_start, boost::optional<TimeDiffSequence::iterator> timediff_end)
 {
+  if (winding_basis_) {
+    winding::Points path;
+    for (auto it = path_start; it != path_end; ++it) {
+      const auto p = fun_cplx_point(*it);
+      path.push_back({double(p.real()), double(p.imag())});
+    }
+    return std::make_shared<winding::Signature>(winding_basis_, path);
+  }
   if(cfg_->obstacles.include_dynamic_obstacles)
   {
     HSignature3d* H = new HSignature3d(*cfg_);

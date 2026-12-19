@@ -563,6 +563,7 @@ protected:
   EquivalenceClassContainer equivalence_classes_; //!< Store all known quivalence classes (e.g. h-signatures) to allow checking for duplicates after finding and adding new ones.
                                                                             //   The second parameter denotes whether to exclude the class from detour deletion or not (true: force keeping).
 
+  std::shared_ptr<const winding::Points> winding_basis_;
   std::shared_ptr<GraphSearchInterface> graph_search_;
 
   rclcpp::Time last_eq_class_switching_time_; //!< Store the time at which the equivalence class changed recently

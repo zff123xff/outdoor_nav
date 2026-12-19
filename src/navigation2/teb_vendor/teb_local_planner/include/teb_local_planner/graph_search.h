@@ -51,6 +51,7 @@
 #endif
 
 #include <boost/graph/graph_traits.hpp>
+#include "teb_local_planner/winding_signature.h"
 #include <boost/graph/depth_first_search.hpp>
 #include <boost/utility.hpp>
 #include <boost/random.hpp>
@@ -117,6 +118,7 @@ public:
 
   // HcGraph graph() const {return graph_;}
   // Workaround. graph_ is public for now, beacuse otherwise the compilation fails with the same boost bug mentioned above.
+  winding::SearchBudget budget;
   HcGraph graph_; //!< Store the graph that is utilized to find alternative homotopy classes.
 
 protected:

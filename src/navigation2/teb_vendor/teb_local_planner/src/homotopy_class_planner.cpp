@@ -39,6 +39,7 @@
 #include "teb_local_planner/homotopy_class_planner.h"
 
 #include <limits>
+#include "teb_local_planner/grid_cell_obstacle.h"
 
 namespace teb_local_planner
 {
@@ -114,6 +115,29 @@ bool HomotopyClassPlanner::plan(const PoseSE2& start, const PoseSE2& goal, const
 {
   TEB_ASSERT_MSG(initialized_, "Call initialize() first.");
 
+  using Clock = std::chrono::steady_clock;
+  const auto begin = Clock::now();
+  winding_basis_.reset();
+  if (cfg_->hcp.use_winding_signature && !cfg_->obstacles.include_dynamic_obstacles) {
+    winding::Points cells, extra;
+    double step = 0.;
+    if (obstacles_) for (const auto & obst : *obstacles_) {
+      const auto & p = obst->getCentroid();
+      const auto * grid = dynamic_cast<const GridCellObstacle *>(obst.get());
+      if (grid && grid->halfExtent() > 0. && (!step || step == 2. * grid->halfExtent())) {
+        step = 2. * grid->halfExtent();
+        cells.push_back({p.x(), p.y()});
+      } else {
+        extra.push_back({p.x(), p.y()});
+      }
+    }
+    auto reps = winding::components(cells, step);
+    reps.insert(reps.end(), extra.begin(), extra.end());
+    winding_basis_ = std::make_shared<winding::Points>(std::move(reps));
+    best_teb_eq_class_.reset();
+    initial_plan_eq_class_.reset();
+  }
+  const auto clustered = Clock::now();
   // Update old TEBs with new start, goal and velocity
   updateAllTEBs(&start, &goal, start_vel);
 
@@ -121,13 +145,22 @@ bool HomotopyClassPlanner::plan(const PoseSE2& start, const PoseSE2& goal, const
   exploreEquivalenceClassesAndInitTebs(start, goal, cfg_->obstacles.min_obstacle_dist, start_vel, free_goal_vel);
   // update via-points if activated
   updateReferenceTrajectoryViaPoints(cfg_->hcp.viapoints_all_candidates);
+  const auto explored = Clock::now();
   // Optimize all trajectories in alternative homotopy classes
   optimizeAllTEBs(cfg_->optim.no_inner_iterations, cfg_->optim.no_outer_iterations);
   // Select which candidate (based on alternative homotopy classes) should be used
   selectBestTeb();
 
-  initial_plan_ = nullptr; // clear pointer to any previous initial plan (any previous plan is useless regarding the h-signature);
-  return true;
+  if (winding_basis_) {
+    const auto & budget = graph_search_->budget;
+    const auto ms = [](Clock::duration dt) {return std::chrono::duration<double, std::milli>(dt).count();};
+    RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+      "[TEB_HCP_PERF] raw=%zu reps=%zu expansions=%d paths=%d classes=%zu cluster_ms=%.2f explore_ms=%.2f optimize_select_ms=%.2f",
+      obstacles_ ? obstacles_->size() : size_t(0), winding_basis_->size(), budget.expansions,
+      budget.paths, tebs_.size(), ms(clustered-begin), ms(explored-clustered), ms(Clock::now()-explored));
+  }
+  initial_plan_ = nullptr;
+  return bestTeb() != nullptr;
 }
 
 bool HomotopyClassPlanner::getVelocityCommand(double& vx, double& vy, double& omega, int look_ahead_poses) const
@@ -205,6 +238,7 @@ bool HomotopyClassPlanner::addEquivalenceClassIfNew(const EquivalenceClassPtr& e
 
   if (hasEquivalenceClass(eq_class))
   {
+    if (winding_basis_) return false;
     // Allow up to configured number of Tebs that are in the same homotopy
     // class as the current (best) Teb to avoid being stuck in a local minimum
     if (!isInBestTebClass(eq_class) || numTebsInBestTebClass() >= cfg_->hcp.max_number_plans_in_current_class)
@@ -231,7 +265,12 @@ void HomotopyClassPlanner::renewAndAnalyzeOldTebs(bool delete_detours)
     best_teb_eq_class_ = calculateEquivalenceClass(best_teb_->teb().poses().begin(),
       best_teb_->teb().poses().end(), getCplxFromVertexPosePtr , obstacles_,
       best_teb_->teb().timediffs().begin(), best_teb_->teb().timediffs().end());
-    addEquivalenceClassIfNew(best_teb_eq_class_);
+    if (!addEquivalenceClassIfNew(best_teb_eq_class_)) {
+      tebs_.erase(tebs_.begin());
+      best_teb_.reset();
+      best_teb_eq_class_.reset();
+      has_best_teb = false;
+    }
   }
   // Collect h-signatures for all existing TEBs and store them together with the corresponding iterator / pointer:
 //   typedef std::list< std::pair<TebOptPlannerContainer::iterator, std::complex<long double> > > TebCandidateType;
@@ -331,7 +370,7 @@ void HomotopyClassPlanner::updateReferenceTrajectoryViaPoints(bool all_trajector
     // enable via-points for teb in the same hommotopy class as the initial_plan and deactivate it for all other ones
     for (std::size_t i=0; i < equivalence_classes_.size(); ++i)
     {
-      if(initial_plan_eq_class_->isEqual(*equivalence_classes_[i].first))
+      if(initial_plan_eq_class_ && initial_plan_eq_class_->isEqual(*equivalence_classes_[i].first))
         tebs_[i]->setViaPoints(via_points_);
       else
         tebs_[i]->setViaPoints(NULL);
@@ -358,6 +397,11 @@ void HomotopyClassPlanner::exploreEquivalenceClassesAndInitTebs(const PoseSE2& s
   }
 
   // now explore new homotopy classes and initialize tebs if new ones are found. The appropriate createGraph method is chosen via polymorphism.
+  graph_search_->budget = winding::SearchBudget{};
+  if (winding_basis_) {
+    graph_search_->budget.start(cfg_->hcp.max_graph_expansions, cfg_->hcp.max_candidate_paths,
+      cfg_->hcp.homotopy_search_budget_ms);
+  }
   graph_search_->createGraph(start,goal,dist_to_obst,cfg_->hcp.obstacle_heading_threshold, start_vel, free_goal_vel);
 }
 
@@ -419,8 +463,6 @@ int HomotopyClassPlanner::numTebsInBestTebClass() const
 
 TebOptimalPlannerPtr HomotopyClassPlanner::addAndInitNewTeb(const std::vector<geometry_msgs::msg::PoseStamped>& initial_plan, const geometry_msgs::msg::Twist* start_velocity, bool free_goal_vel)
 {
-  if(tebs_.size() >= cfg_->hcp.max_number_classes)
-    return TebOptimalPlannerPtr();
   TebOptimalPlannerPtr candidate = TebOptimalPlannerPtr( new TebOptimalPlanner(node_, *cfg_, obstacles_, visualization_));
 
   candidate->teb().initTrajectoryToGoal(initial_plan, cfg_->robot.max_vel_x, cfg_->robot.max_vel_theta,
@@ -436,7 +478,7 @@ TebOptimalPlannerPtr HomotopyClassPlanner::addAndInitNewTeb(const std::vector<ge
   initial_plan_eq_class_ = calculateEquivalenceClass(candidate->teb().poses().begin(), candidate->teb().poses().end(), getCplxFromVertexPosePtr, obstacles_,
                                                      candidate->teb().timediffs().begin(), candidate->teb().timediffs().end());
 
-  if(addEquivalenceClassIfNew(initial_plan_eq_class_, true)) // also prevent candidate from deletion
+  if(tebs_.size() < static_cast<size_t>(cfg_->hcp.max_number_classes) && addEquivalenceClassIfNew(initial_plan_eq_class_, true)) // also prevent candidate from deletion
   {
     tebs_.push_back(candidate);
     return tebs_.back();
