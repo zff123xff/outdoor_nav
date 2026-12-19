@@ -1293,7 +1293,39 @@ class Backend : public rclcpp::Node {
       return "ndt_call_budget_exhausted";
     return nullptr;
   }
+  // Called with state_mutex_ held. Keep the original click time across retries.
+  void advance_mapping_click() {
+    if (!mapping_click_) return;
+    const auto &click = *mapping_click_;
+    if (monotonic_now_ns() >= click.deadline) {
+      RCLCPP_WARN(get_logger(), "[RELOCALIZATION_FAILED] request_id=%zu mode=mapping_prior_map "
+          "reason=data_wait_timeout waiting_for=%s", click.id, click.waiting);
+      mapping_click_.reset();
+      publish_status("localization_failed");
+      return;
+    }
+    if (!ensure_sensor_transforms()) {
+      mapping_click_->waiting = "static_sensor_tf";
+      return;
+    }
+    const auto odom_base = odom_base_at(click.stamp, base_from_imu_);
+    if (!odom_base) {
+      mapping_click_->waiting = "click_odom_not_bracketed";
+      return;
+    }
+    candidate_map_to_odom_ = click.base * odom_base->inverse();
+    initialpose_clicked_base_ = click.base;
+    search_pending_ = true;
+    RCLCPP_INFO(get_logger(), "[RELOCALIZATION_CLICK_READY] request_id=%zu mode=mapping_prior_map",
+        click.id);
+    mapping_click_.reset();
+  }
   void watch_relocalization() {
+    if (mode_ == "mapping") {
+      std::unique_lock<std::mutex> lock(state_mutex_, std::try_to_lock);
+      if (lock.owns_lock()) advance_mapping_click();
+      return;
+    }
     std::lock_guard<std::mutex> request_lock(request_mutex_);
     if (!active_request_) return;
     const int64_t current = monotonic_now_ns();
@@ -1630,7 +1662,8 @@ class Backend : public rclcpp::Node {
     if (stats_.enabled) stats_.record("online.stamp_age_at_pair", (now().nanoseconds() - key) * 1e-6);
     if (item.request_generation != relocation_generation_.load()) return;
     std::unique_lock<std::mutex> lock(state_mutex_);
-    if (item.map_generation != map_generation_.load()) return;
+    if (item.map_generation != map_generation_.load() ||
+        item.request_generation != relocation_generation_.load() || mapping_click_) return;
     LIO_DETAIL(debug_stream_.get(), get_logger(), "Consuming synchronized odometry/cloud at stamp=%lld",
         static_cast<long long>(key));
     if (cloud_msg.header.frame_id != imu_frame_ || odom.child_frame_id != imu_frame_) {
@@ -2842,33 +2875,19 @@ class Backend : public rclcpp::Node {
       return;
     }
     if (mode_ == "mapping") {
-      Pose base_from_imu;
-      {
-        std::lock_guard<std::mutex> state_lock(state_mutex_);
-        if (!ensure_sensor_transforms()) {
-          RCLCPP_WARN(get_logger(), "[RELOCALIZATION_WAITING_DATA] request_id=%zu reason=static_sensor_tf",
-              id);
-          return;
-        }
-        base_from_imu = base_from_imu_;
-      }
-      const auto odom_base = odom_base_at(click_reference_stamp, base_from_imu);
-      if (!odom_base) {
-        RCLCPP_WARN(get_logger(), "[RELOCALIZATION_FAILED] request_id=%zu reason=click_odom_not_bracketed",
-            id);
-        return;
-      }
-      {
-        std::lock_guard<std::mutex> state_lock(state_mutex_);
-        ++correction_generation_;
-        candidate_map_to_odom_ = clicked_base * odom_base->inverse();
-        initialpose_clicked_base_ = clicked_base;
-        search_pending_ = true;
-        relocation_generation_.fetch_add(1);
-      }
+      std::lock_guard<std::mutex> state_lock(state_mutex_);
+      ++correction_generation_;
+      relocation_generation_.fetch_add(1);
+      candidate_map_to_odom_.reset();
+      initialpose_clicked_base_.reset();
+      search_pending_result_.reset();
+      search_pending_ = false;
+      mapping_click_ = MappingClick{id, click_reference_stamp,
+        monotonic_now_ns() + static_cast<int64_t>(data_wait_timeout_s_ * 1e9), clicked_base, "sensor_data"};
       publish_status("relocalization_in_progress");
       RCLCPP_INFO(get_logger(), "[RELOCALIZATION_REQUESTED] request_id=%zu mode=mapping_prior_map "
           "click_reference_stamp_ns=%lld", id, static_cast<long long>(click_reference_stamp));
+      advance_mapping_click();
       return;
     }
     const int64_t start = monotonic_now_ns();
@@ -3712,6 +3731,13 @@ class Backend : public rclcpp::Node {
   double search_xy_ = 2.0, search_step_ = 1.0, search_yaw_deg_ = 15.0, search_yaw_step_deg_ = 15.0;
   double local_search_xy_ = 0.5, local_search_step_ = 0.5;
   double local_search_yaw_deg_ = 5.0, local_search_yaw_step_deg_ = 5.0;
+  struct MappingClick {
+    size_t id;
+    int64_t stamp, deadline;
+    Pose base;
+    const char *waiting;
+  };
+  std::optional<MappingClick> mapping_click_;
   bool search_pending_ = false;
   std::optional<NdtResult> search_pending_result_;
   double ray_max_length_, ray_step_ratio_, ray_endpoint_margin_ratio_, ndt_overlap_distance_;
