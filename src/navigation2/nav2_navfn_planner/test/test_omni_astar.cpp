@@ -71,7 +71,7 @@ TEST(OmniAStar, ExactTurnAndBoundedFailure)
   const auto res=omni::plan(g,{2.,2.,0.},{2.,2.,omni::pi/2},.4,.265,opt);
   ASSERT_FALSE(res.path.empty());
   EXPECT_NEAR(res.path.back().yaw,omni::pi/2,1e-8);
-  opt.max_expansions=1; opt.tolerance=0.;
+  opt.max_expansions=1; opt.tolerance=0.; opt.analytic_max_length=0.;
   EXPECT_TRUE(omni::plan(g,{1.,1.,0.},{3.,3.,0.},.4,.265,opt).path.empty());
 }
 
@@ -92,21 +92,107 @@ TEST(OmniAStar, SoftPenaltyPrefersWideCorridor)
   EXPECT_TRUE(omni::validPath(g,res.path,.4,.265));
 }
 
-TEST(OmniAStar, FreeMaskImpliesClearSweep)
+TEST(OmniAStar, DistanceProofImpliesClearSweep)
 {
   std::vector<unsigned char> data(30*30,0);
   omni::Grid g{data.data(),30,30,0.,0.,.1,true};
   nav2_navfn_planner::sweep::Hit hit;
-  for (int k=0;k<36;k+=3) for (const auto m:omni::moves()) {
-    const double angle=k*omni::pi/18.;
-    auto mask=omni::makeMask(.4,.265,.1,angle,m,omni::pi/18.);
-    for (int y=-6;y<=6;++y) for (int x=-6;x<=6;++x) {
-      if (std::find(mask.begin(),mask.end(),std::make_pair(x,y))!=mask.end()) {continue;}
-      const int index=(15+y)*30+15+x;
-      data[index]=254;
-      EXPECT_TRUE(nav2_navfn_planner::sweep::segment(g,{1.55,1.55,angle},
-        {1.55+.1*m.dx,1.55+.1*m.dy,angle+m.dk*omni::pi/18.},.4,.265,hit));
-      data[index]=0;
+  int proved=0;
+  for (int y=7;y<=23;y+=4) for (int x=7;x<=23;x+=4) {
+    data[y*30+x]=254;
+    omni::DistanceField field;
+    ASSERT_TRUE(field.build(g,[]{return false;}));
+    for (int k=0;k<72;k+=6) for (const auto m:omni::moves()) {
+      for (const int stride:{1,4}) for (const double phase:{0.,.05}) {
+        const omni::Pose p{1.5+phase,1.5-phase,k*omni::pi/36.};
+        const omni::Pose q{p.x+.05*stride*m.dx,p.y+.05*stride*m.dy,
+          p.yaw+m.dk*stride*omni::pi/36.};
+        if (field.provesFree(p,q,std::hypot(.4,.265))) {
+          ++proved;
+          EXPECT_TRUE(nav2_navfn_planner::sweep::segment(g,p,q,.4,.265,hit));
+        }
+      }
     }
+    data[y*30+x]=0;
   }
+  EXPECT_GT(proved,0);
+}
+
+TEST(OmniAStar, FineLatticeFindsBetweenCellCentres)
+{
+  // 0.6 m wide horizontal corridor; padded width 0.55 m. Source
+  // centre rows are outside the 0.05 m-wide feasible band.
+  std::vector<unsigned char> data(60*40,254);
+  for (int y=17;y<23;++y) for (int x=0;x<60;++x) {data[y*60+x]=0;}
+  omni::Grid g{data.data(),60,40,0.,0.,.1,true};
+  omni::Options opt; opt.max_seconds=5.; opt.analytic_max_length=0.; opt.tolerance=0.;
+  auto res=omni::plan(g,{1.1,2.,0.},{4.9,2.,0.},.4,.275,opt);
+  ASSERT_FALSE(res.path.empty());
+  EXPECT_TRUE(omni::validPath(g,res.path,.4,.275));
+  EXPECT_GT(res.fine_expanded,0);
+  EXPECT_NEAR(res.path.back().x,4.9,1e-8);
+  // Shift the corridor so no 0.2 m lattice ordinate fits.
+  for (int y=0;y<40;++y) for (int x=0;x<60;++x) {
+    data[y*60+x]=(y>=18 && y<24) ? 0 : 254;
+  }
+  opt.min_translation_resolution=.2; opt.coarse_resolution_ratio=1;
+  EXPECT_TRUE(omni::plan(g,{1.1,2.1,0.},{4.9,2.1,0.},.4,.275,opt).path.empty());
+  opt.min_translation_resolution=.05; opt.coarse_resolution_ratio=4;
+  EXPECT_FALSE(omni::plan(g,{1.1,2.1,0.},{4.9,2.1,0.},.4,.275,opt).path.empty());
+}
+
+TEST(OmniAStar, OpenSpaceUsesCoarseAndParameterValidation)
+{
+  std::vector<unsigned char> data(100*100,0);
+  omni::Grid g{data.data(),100,100,0.,0.,.1,true};
+  omni::Options opt; opt.max_seconds=5.;
+  auto res=omni::plan(g,{2.,5.,0.},{8.,5.,0.},.4,.265,opt);
+  ASSERT_FALSE(res.path.empty());
+  EXPECT_GT(res.coarse_expanded,0);
+  EXPECT_TRUE(omni::validPath(g,res.path,.4,.265));
+  opt.coarse_resolution_ratio=5; EXPECT_FALSE(opt.valid());
+  opt.coarse_resolution_ratio=4; opt.min_rotation_resolution=.1; EXPECT_FALSE(opt.valid());
+  opt.min_rotation_resolution=omni::pi/36.; opt.transition_coefficient=-1.; EXPECT_FALSE(opt.valid());
+}
+
+
+TEST(OmniAStar, MixedResolutionTransition)
+{
+  // Open rooms joined by a 0.6 m passage centred at y=2.1 (not a
+  // coarse lattice point). Require checked transitions in both directions.
+  std::vector<unsigned char> data(100*50,0);
+  omni::Grid g{data.data(),100,50,0.,0.,.1,true};
+  for (int y=0;y<50;++y) for (int x=40;x<60;++x) {
+    if (y<18 || y>=24) {data[y*100+x]=254;}
+  }
+  omni::Options opt; opt.max_seconds=5.;opt.analytic_max_length=0.;opt.tolerance=0.;
+  const auto res=omni::plan(g,{1.6,2.0,0.},{8.4,2.0,0.},.4,.275,opt);
+  ASSERT_FALSE(res.path.empty());
+  EXPECT_TRUE(omni::validPath(g,res.path,.4,.275));
+  EXPECT_GT(res.coarse_expanded,0);
+  EXPECT_GT(res.fine_expanded,0);
+  bool fine_in_passage=false, coarse_after=false;
+  for (std::size_t i=1;i<res.path.size();++i) {
+    const auto p=res.path[i-1],q=res.path[i];
+    const auto d=std::hypot(q.x-p.x,q.y-p.y);
+    if (p.x>4.5 && p.x<5.5 && std::abs(p.y-2.1)<.026) {fine_in_passage=true;}
+    if (p.x>7. && d>.19) {coarse_after=true;}
+  }
+  EXPECT_TRUE(fine_in_passage);
+  EXPECT_TRUE(coarse_after);
+}
+
+TEST(OmniAStar, DistanceFieldUnknownAndMapBoundary)
+{
+  std::vector<unsigned char> data(20*20,0);
+  data[10*20+10]=255;
+  omni::Grid g{data.data(),20,20,0.,0.,.1,false};
+  omni::DistanceField field;
+  ASSERT_TRUE(field.build(g,[]{return false;}));
+  EXPECT_NEAR(field.clearance({1.05,1.05,0.}),0.,1e-9);
+  g.allow_unknown=true;
+  ASSERT_TRUE(field.build(g,[]{return false;}));
+  EXPECT_NEAR(field.clearance({1.05,1.05,0.}),.95,1e-9);
+  EXPECT_NEAR(field.clearance({.01,1.,0.}),.01,1e-9);
+  EXPECT_FALSE(field.build(g,[]{return true;}));
 }

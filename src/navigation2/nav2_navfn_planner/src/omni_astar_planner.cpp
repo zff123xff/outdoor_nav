@@ -26,7 +26,11 @@ public:
           node, name + "." + key, rclcpp::ParameterValue(value));
         node->get_parameter(name + "." + key, value);
       };
-    param("angle_bins", options_.angle_bins);
+    param("min_translation_resolution", options_.min_translation_resolution);
+    param("min_rotation_resolution", options_.min_rotation_resolution);
+    param("coarse_resolution_ratio", options_.coarse_resolution_ratio);
+    param("transition_coefficient", options_.transition_coefficient);
+    param("analytic_max_length", options_.analytic_max_length);
     param("cost_penalty", options_.cost_weight);
     param("rotate_penalty", options_.rotate_weight);
     param("lateral_penalty", options_.lateral_weight);
@@ -106,8 +110,8 @@ public:
       path.poses.push_back(pose);
     }
     RCLCPP_INFO(node->get_logger(),
-      "[OMNI_ASTAR] result=%s expanded=%d poses=%zu cost=%.3f elapsed_ms=%.2f",
-      result.reason,result.expanded,path.poses.size(),result.cost,
+      "[OMNI_ASTAR] result=%s expanded=%d coarse=%d fine=%d poses=%zu cost=%.3f elapsed_ms=%.2f",
+      result.reason,result.expanded,result.coarse_expanded,result.fine_expanded,path.poses.size(),result.cost,
       std::chrono::duration<double,std::milli>(omni::Clock::now()-began).count());
     return path;
   }
