@@ -274,6 +274,7 @@ protected:
   bool pending_evidence_current_{false};
   double evidence_hit_window_s_{0.5}, evidence_max_scan_age_s_{0.5};
   double evidence_clear_height_tolerance_{0.1}, evidence_clear_max_gap_s_{1.0};
+  bool evidence_window_ray_clear_{false};
   int evidence_window_frames_{0};
   temporal_evidence::ScanWindow scan_window_;
   int evidence_clear_frames_{3};

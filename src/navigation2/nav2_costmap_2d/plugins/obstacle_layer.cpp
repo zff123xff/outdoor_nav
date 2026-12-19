@@ -90,6 +90,7 @@ void ObstacleLayer::onInitialize()
   declareParameter("min_points_per_cell", rclcpp::ParameterValue(1));
   declareParameter("point_count_window_s", rclcpp::ParameterValue(0.0));
   declareParameter("temporal_evidence_enabled", rclcpp::ParameterValue(false));
+  declareParameter("evidence_window_ray_clear", rclcpp::ParameterValue(false));
   declareParameter("evidence_window_frames", rclcpp::ParameterValue(0));
   declareParameter("evidence_hit_window_s", rclcpp::ParameterValue(0.5));
   declareParameter("evidence_max_scan_age_s", rclcpp::ParameterValue(0.5));
@@ -121,6 +122,7 @@ void ObstacleLayer::onInitialize()
   node->get_parameter(name_ + ".min_points_per_cell", min_points_per_cell_);
   node->get_parameter(name_ + ".point_count_window_s", point_count_window_s_);
   node->get_parameter(name_ + ".temporal_evidence_enabled", temporal_evidence_enabled_);
+  node->get_parameter(name_ + ".evidence_window_ray_clear", evidence_window_ray_clear_);
   node->get_parameter(name_ + ".evidence_window_frames", evidence_window_frames_);
   if (evidence_window_frames_ < 0 || evidence_window_frames_ > 100 ||
     (evidence_window_frames_ && !temporal_evidence_enabled_))
@@ -807,13 +809,14 @@ void ObstacleLayer::updateTemporalEvidence(
   // Sensor-fixed self crop has already run before the height filter in
   // ObservationBuffer. Do not transform/crop the same scan again here.
   struct Point {double x, y, z;};
-  struct Hit {int count{0}; std::vector<int64_t> bins;};
+  using Hit = temporal_evidence::WindowHit;
   std::vector<Point> rays;
   std::unordered_map<unsigned int, Hit> hits;
   // Clearing uses the full sensor-fixed self-cropped scan, NOT the height
   // filtered marking cloud. In particular ground returns can be endpoints.
   const auto & ray_cloud = *clearing_cloud;
-  if (!evidence_window_frames_ && ray_cloud.width != 0 && ray_cloud.height != 0 && !ray_cloud.data.empty()) {
+  if ((!evidence_window_frames_ || evidence_window_ray_clear_) &&
+    ray_cloud.width != 0 && ray_cloud.height != 0 && !ray_cloud.data.empty()) {
     rays.reserve(static_cast<size_t>(ray_cloud.width) * ray_cloud.height);
     sensor_msgs::PointCloud2ConstIterator<float> x(ray_cloud, "x"),
       y(ray_cloud, "y"), z(ray_cloud, "z");
@@ -839,7 +842,9 @@ void ObstacleLayer::updateTemporalEvidence(
         !worldToMap(px, py, mx, my))
       {continue;}
       auto & hit = hits[getIndex(mx, my)];
-      if (!evidence_window_frames_) {
+      if (evidence_window_frames_ && evidence_window_ray_clear_) {
+        hit.add(temporal_evidence::heightBand(pz), min_points_per_cell_);
+      } else if (!evidence_window_frames_) {
         temporal_evidence::addHeightBand(hit.bins, temporal_evidence::heightBand(pz));
       }
       if (hit.count < min_points_per_cell_) {++hit.count;}
@@ -853,33 +858,7 @@ void ObstacleLayer::updateTemporalEvidence(
     };
   const auto hit_window = ns(evidence_hit_window_s_);
   size_t cleared = 0, occupied_bands = 0;
-  if (evidence_window_frames_ > 0) {
-    scan_window_.update(evidence_cells_, hits, key, evidence_window_frames_, hit_window,
-      min_points_per_cell_, [&](unsigned int index, bool occupied) {
-        costmap_[index] = occupied ? LETHAL_OBSTACLE : FREE_SPACE;
-        touch_cell(index);  // Include expired cells in the master reset bounds.
-        if (!occupied) {++cleared;}
-      });
-  } else {
-    for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
-      auto & c = it->second;
-      c.resetFrame();
-      if (!c.occupied) {
-        c.expire(key, hit_window);
-        if (c.pending.empty()) {it = evidence_cells_.erase(it); continue;}
-      }
-      ++it;
-    }
-    // A valid hit vetoes clearing in the corresponding occupied Z band.
-    for (const auto & entry : hits) {
-      auto & c = evidence_cells_[entry.first];
-      c.hit(key, entry.second.count, entry.second.bins, min_points_per_cell_, hit_window);
-      if (c.occupied && costmap_[entry.first] != LETHAL_OBSTACLE) {
-        costmap_[entry.first] = LETHAL_OBSTACLE;
-        touch_cell(entry.first);
-      }
-    }
-
+  const auto trace_rays = [&]() {
     // Dense pointer lookup is temporary and bounded by the rolling map. No
     // repeated hash lookup per ray cell, no retained historical clouds.
     if (!evidence_cells_.empty()) {
@@ -919,6 +898,39 @@ void ObstacleLayer::updateTemporalEvidence(
           });
       }
     }
+  };
+  if (evidence_window_frames_ > 0) {
+    scan_window_.update(evidence_cells_, hits, key, evidence_window_frames_, hit_window,
+      min_points_per_cell_, [&](unsigned int index, bool occupied) {
+        costmap_[index] = occupied ? LETHAL_OBSTACLE : FREE_SPACE;
+        touch_cell(index);  // Include expired cells in the master reset bounds.
+        if (!occupied) {++cleared;}
+      }, evidence_window_ray_clear_ ? evidence_clear_frames_ : 0,
+      ns(evidence_clear_max_gap_s_), trace_rays);
+    for (const auto & entry : evidence_cells_) {
+      if (entry.second.occupied) {occupied_bands += entry.second.bands.size();}
+    }
+  } else {
+    for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
+      auto & c = it->second;
+      c.resetFrame();
+      if (!c.occupied) {
+        c.expire(key, hit_window);
+        if (c.pending.empty()) {it = evidence_cells_.erase(it); continue;}
+      }
+      ++it;
+    }
+    // A valid hit vetoes clearing in the corresponding occupied Z band.
+    for (const auto & entry : hits) {
+      auto & c = evidence_cells_[entry.first];
+      c.hit(key, entry.second.count, entry.second.bins, min_points_per_cell_, hit_window);
+      if (c.occupied && costmap_[entry.first] != LETHAL_OBSTACLE) {
+        costmap_[entry.first] = LETHAL_OBSTACLE;
+        touch_cell(entry.first);
+      }
+    }
+
+    trace_rays();
     for (auto it = evidence_cells_.begin(); it != evidence_cells_.end();) {
       auto & c = it->second;
       double wx, wy;

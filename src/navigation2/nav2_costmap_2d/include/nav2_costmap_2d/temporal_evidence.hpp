@@ -66,11 +66,36 @@ struct HeightEvidence
   int64_t last_hit{0};
 };
 
+struct WindowSample
+{
+  int64_t stamp, bin;
+  int count;
+};
+
+struct WindowHit
+{
+  int count{0};
+  std::vector<int64_t> bins;
+  std::vector<std::pair<int64_t, int>> counts;
+
+  void add(int64_t bin, int threshold)
+  {
+    for (auto & p : counts) {
+      if (p.first == bin) {
+        if (p.second < threshold) {++p.second;}
+        return;
+      }
+    }
+    counts.emplace_back(bin, 1);
+  }
+};
+
 struct Cell
 {
   bool occupied{false};
   int64_t last_hit{0};
   std::vector<HitSample> pending;
+  std::vector<WindowSample> window;
   std::vector<HeightEvidence> bands;
 
   void addBand(int64_t bin)
@@ -222,23 +247,56 @@ class ScanWindow
 public:
   void clear() {stamps_.clear();}
 
-  template<class Hits, class Mark>
+  template<class Hits, class Mark, class Trace>
   void update(Cells & cells, const Hits & hits, int64_t stamp, unsigned int frames,
-    int64_t max_age, int threshold, Mark mark)
+    int64_t max_age, int threshold, Mark mark, int clear_frames, int64_t max_gap, Trace trace)
   {
     if (!frames || (!stamps_.empty() && stamp <= stamps_.back())) {return;}
     stamps_.push_back(stamp);
     while (stamps_.size() > frames || (stamps_.size() > 1 && stamp - stamps_.front() >= max_age)) {
       stamps_.erase(stamps_.begin());
     }
-    for (const auto & hit : hits) {
-      cells[hit.first].pending.push_back({stamp, hit.second.count, {}});
+    for (auto & entry : cells) {
+      auto & c = entry.second;
+      auto & samples = c.window;
+      samples.erase(samples.begin(), std::find_if(samples.begin(), samples.end(),
+        [&](const WindowSample & h) {return h.stamp >= stamps_.front();}));
+      c.bands.erase(std::remove_if(c.bands.begin(), c.bands.end(),
+        [&](const HeightEvidence & b) {return b.last_hit < stamps_.front();}), c.bands.end());
+      c.resetFrame();
     }
+    for (const auto & hit : hits) {
+      auto & c = cells[hit.first];
+      if (!clear_frames) {
+        c.window.push_back({stamp, 0, hit.second.count});
+        continue;
+      }
+      for (const auto & p : hit.second.counts) {
+        c.window.push_back({stamp, p.first, p.second});
+        c.addBand(p.first);
+        for (auto & b : c.bands) {
+          if (b.bin == p.first) {b.last_hit = stamp;}
+        }
+      }
+    }
+    if (clear_frames) {trace();}
     for (auto it = cells.begin(); it != cells.end();) {
       auto & cell = it->second;
-      auto & samples = cell.pending;
-      samples.erase(samples.begin(), std::find_if(samples.begin(), samples.end(),
-        [&](const HitSample & h) {return h.stamp >= stamps_.front();}));
+      auto & samples = cell.window;
+      for (auto band = cell.bands.begin(); band != cell.bands.end();) {
+        // Count at most once per accepted scan. Occlusion breaks the streak.
+        if (band->last_hit == stamp || !band->free_this_frame) {
+          band->misses = 0;
+          ++band;
+          continue;
+        }
+        if (stamp - band->last_miss > max_gap) {band->misses = 0;}
+        band->last_miss = stamp;
+        if (++band->misses < clear_frames) {++band; continue;}
+        samples.erase(std::remove_if(samples.begin(), samples.end(),
+          [&](const WindowSample & h) {return h.bin == band->bin;}), samples.end());
+        band = cell.bands.erase(band);
+      }
       int64_t count = 0;
       for (const auto & sample : samples) {count += sample.count;}
       const bool occupied = count >= threshold;

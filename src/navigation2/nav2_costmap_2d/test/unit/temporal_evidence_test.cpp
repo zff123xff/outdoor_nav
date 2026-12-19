@@ -156,14 +156,14 @@ TEST(TemporalEvidence, RearCropIsBoundedInAllThreeAxes)
 
 TEST(TemporalEvidence, SlidingWindowCountsDistinctScansAndClearsExpiredCells)
 {
-  struct Hit {int count;};
-  std::unordered_map<unsigned int, Hit> hits{{3, {3}}};
+  using Hit = WindowHit;
+  std::unordered_map<unsigned int, Hit> hits{{3, {3, {}, {}}}};
   ScanWindow window;
   Cells cells;
   std::vector<int> changes;
   auto scan = [&](int64_t stamp) {
       window.update(cells, hits, stamp, 10, s, 5,
-        [&](unsigned int idx, bool on) {changes.push_back(on ? int(idx) : -int(idx));});
+        [&](unsigned int idx, bool on) {changes.push_back(on ? int(idx) : -int(idx));}, 0, s, []() {});
     };
   scan(s);
   scan(s);
@@ -176,11 +176,74 @@ TEST(TemporalEvidence, SlidingWindowCountsDistinctScansAndClearsExpiredCells)
   EXPECT_EQ(changes, (std::vector<int>{3, -3}));
   scan(s + 11);
   EXPECT_TRUE(cells.empty());
-  hits[3] = {5};
+  hits[3] = {5, {}, {}};
   scan(2*s);
   hits.clear();
   shift(cells, 10, 10, 1, 0);
   scan(3*s);
   EXPECT_EQ(changes.back(), -2);
   EXPECT_TRUE(cells.empty());
+}
+
+struct HybridScans
+{
+  ScanWindow window;
+  Cells cells;
+  std::vector<int> changes;
+
+  void scan(int tick, int low, int high, bool ray)
+  {
+    std::unordered_map<unsigned int, WindowHit> hits;
+    for (int i = 0; i < low; ++i) {hits[3].add(2, 5);}
+    for (int i = 0; i < high; ++i) {hits[3].add(8, 5);}
+    window.update(cells, hits, s + tick * (s / 10), 10, s, 5,
+      [&](unsigned int idx, bool on) {changes.push_back(on ? int(idx) : -int(idx));},
+      2, s, [&]() {
+        if (ray && cells.count(3)) {
+          cells.at(3).freeSegment(0.22, 0.26, 0.05);
+          cells.at(3).freeRay(0.25, 0.05);
+        }
+      });
+  }
+};
+
+TEST(TemporalEvidence, HybridDuplicateOcclusionAndHitBreakStreak)
+{
+  HybridScans h;
+  h.scan(0, 5, 0, false);
+  h.scan(1, 0, 0, true);
+  h.scan(1, 0, 0, true);
+  h.scan(2, 0, 0, false);
+  h.scan(3, 0, 0, true);
+  h.scan(4, 1, 0, true);
+  h.scan(5, 0, 0, true);
+  EXPECT_EQ(h.changes, (std::vector<int>{3}));
+  h.scan(6, 0, 0, true);
+  EXPECT_TRUE(h.cells.empty());
+  EXPECT_EQ(h.changes, (std::vector<int>{3, -3}));
+}
+
+TEST(TemporalEvidence, HybridKeepsHighBandUntilExpiry)
+{
+  HybridScans h;
+  h.scan(0, 7, 5, false);
+  h.scan(1, 0, 0, true);
+  h.scan(2, 0, 0, true);
+  ASSERT_EQ(h.cells.at(3).bands.size(), 1u);
+  EXPECT_EQ(h.cells.at(3).bands.front().bin, 8);
+  EXPECT_TRUE(h.cells.at(3).occupied);
+  h.scan(10, 0, 0, false);
+  EXPECT_TRUE(h.cells.empty());
+  EXPECT_EQ(h.changes, (std::vector<int>{3, -3}));
+}
+
+TEST(TemporalEvidence, HybridRecountsOnlyRemainingHits)
+{
+  HybridScans h;
+  h.scan(0, 3, 2, false);
+  h.scan(1, 0, 0, true);
+  h.scan(2, 0, 1, true);
+  EXPECT_FALSE(h.cells.at(3).occupied);
+  h.scan(3, 0, 2, false);
+  EXPECT_EQ(h.changes, (std::vector<int>{3, -3, 3}));
 }
