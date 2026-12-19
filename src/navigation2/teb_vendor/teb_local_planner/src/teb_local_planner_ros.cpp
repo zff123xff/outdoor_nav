@@ -625,9 +625,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   }
   //tf::poseTFToMsg(robot_pose, transformed_plan.front().pose); // update start;
   transformed_plan.front() = robot_pose;
-  if (guide_rotation_active_ && transformed_plan.size() > 2) {
-    transformed_plan.erase(transformed_plan.begin()+1, transformed_plan.end()-1);
-  }
     
   const bool endpoint_blocked = endpoint_hit.cell_x >= 0 && endpoint_hit.cell_y >= 0;
   // Stage the exact truncated guide before a rejected endpoint can exit this cycle.
