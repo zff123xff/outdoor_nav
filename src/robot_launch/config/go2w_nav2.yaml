@@ -167,6 +167,8 @@ planner_server:
     planner_plugins: [GridBased]
     GridBased:
       plugin: "nav2_navfn_planner/NavfnPlanner"
+      check_footprint: true
+      footprint_retries: 2
       tolerance: 0.25
       use_astar: true
       allow_unknown: true

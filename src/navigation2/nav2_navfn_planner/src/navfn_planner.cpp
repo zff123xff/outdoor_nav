@@ -35,6 +35,8 @@
 
 #include "builtin_interfaces/msg/duration.hpp"
 #include "nav2_navfn_planner/navfn.hpp"
+#include "nav2_navfn_planner/rectangle_sweep.hpp"
+#include <stdexcept>
 #include "nav2_util/costmap.hpp"
 #include "nav2_util/node_utils.hpp"
 #include "nav2_costmap_2d/cost_values.hpp"
@@ -68,6 +70,7 @@ NavfnPlanner::configure(
 {
   tf_ = tf;
   name_ = name;
+  footprint_source_ = costmap_ros;
   costmap_ = costmap_ros->getCostmap();
   global_frame_ = costmap_ros->getGlobalFrameID();
 
@@ -91,6 +94,14 @@ NavfnPlanner::configure(
   declare_parameter_if_not_declared(
     node, name + ".use_final_approach_orientation", rclcpp::ParameterValue(false));
   node->get_parameter(name + ".use_final_approach_orientation", use_final_approach_orientation_);
+
+  declare_parameter_if_not_declared(node, name + ".check_footprint", rclcpp::ParameterValue(false));
+  declare_parameter_if_not_declared(node, name + ".footprint_retries", rclcpp::ParameterValue(2));
+  node->get_parameter(name + ".check_footprint", check_footprint_);
+  node->get_parameter(name + ".footprint_retries", footprint_retries_);
+  if (footprint_retries_ < 0 || footprint_retries_ > 5) {
+    throw std::invalid_argument("footprint_retries must be in [0,5]");
+  }
 
   // Create a planner based on the new costmap size
   planner_ = std::make_unique<NavFn>(
@@ -168,15 +179,26 @@ nav_msgs::msg::Path NavfnPlanner::createPlan(
       pose.pose.orientation = goal.pose.orientation;
     }
     path.poses.push_back(pose);
+    geometry_msgs::msg::Point conflict;
+    if (check_footprint_ && !checkFootprint(start.pose, path, conflict)) {path.poses.clear();}
     return path;
   }
 
-  if (!makePlan(start.pose, goal.pose, tolerance_, path)) {
-    RCLCPP_WARN(
-      logger_, "%s: failed to create plan with "
-      "tolerance %.2f.", name_.c_str(), tolerance_);
+  std::vector<geometry_msgs::msg::Point> conflicts;
+  for (int attempt = 0; attempt <= footprint_retries_; ++attempt) {
+    if (!makePlan(start.pose, goal.pose, tolerance_, path, conflicts)) {
+      path.poses.clear();
+      RCLCPP_WARN(logger_, "%s: failed to create plan with tolerance %.2f.", name_.c_str(), tolerance_);
+      break;
+    }
+    if (!check_footprint_) {break;}
+    geometry_msgs::msg::Point conflict;
+    std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> guard(*costmap_->getMutex());
+    if (checkFootprint(start.pose, path, conflict)) {break;}
+    path.poses.clear();
+    if (!std::isfinite(conflict.x) || attempt == footprint_retries_) {break;}
+    conflicts.push_back(conflict);
   }
-
 
 #ifdef BENCHMARK_TESTING
   steady_clock::time_point b = steady_clock::now();
@@ -185,6 +207,48 @@ nav_msgs::msg::Path NavfnPlanner::createPlan(
 #endif
 
   return path;
+}
+
+bool NavfnPlanner::checkFootprint(
+  const geometry_msgs::msg::Pose & start, const nav_msgs::msg::Path & path,
+  geometry_msgs::msg::Point & conflict)
+{
+  // Caller holds the global master mutex for the complete validation.
+  conflict.x = std::numeric_limits<double>::quiet_NaN();
+  const auto source = footprint_source_.lock();
+  if (!source || path.poses.empty()) {return false;}
+  double a = 0., b = 0.;
+  const auto footprint = source->getRobotFootprint();
+  if (footprint.size() < 3) {return false;}
+  for (const auto & p : footprint) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y)) {return false;}
+    a = std::max(a, std::abs(p.x));
+    b = std::max(b, std::abs(p.y));
+  }
+  const auto yaw = [](const geometry_msgs::msg::Quaternion & q) {
+      const double n = q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z;
+      if (!std::isfinite(n) || n < 1e-12) {return std::numeric_limits<double>::quiet_NaN();}
+      return std::atan2(2.*(q.w*q.z + q.x*q.y), n - 2.*(q.y*q.y + q.z*q.z));
+    };
+  std::vector<sweep::Pose> points;
+  points.reserve(path.poses.size()+1);
+  points.push_back({start.position.x, start.position.y, yaw(start.orientation)});
+  for (const auto & p : path.poses) {
+    points.push_back({p.pose.position.x, p.pose.position.y, 0.});
+  }
+  points.back().yaw = yaw(path.poses.back().pose.orientation);
+  const sweep::Grid grid{costmap_->getCharMap(), int(costmap_->getSizeInCellsX()),
+    int(costmap_->getSizeInCellsY()), costmap_->getOriginX(), costmap_->getOriginY(),
+    costmap_->getResolution(), allow_unknown_};
+  sweep::Hit hit;
+  if (sweep::check(grid, points, a, b, hit)) {return true;}
+  RCLCPP_WARN(logger_, "[NAVFN_FOOTPRINT_BLOCKED] reason=%s pose=(%.3f,%.3f,%.3f) cell=(%d,%d)",
+    hit.reason, hit.pose.x, hit.pose.y, hit.pose.yaw, hit.x, hit.y);
+  if (hit.x >= 0) {
+    conflict.x = hit.pose.x;
+    conflict.y = hit.pose.y;
+  }
+  return false;
 }
 
 bool
@@ -203,7 +267,8 @@ bool
 NavfnPlanner::makePlan(
   const geometry_msgs::msg::Pose & start,
   const geometry_msgs::msg::Pose & goal, double tolerance,
-  nav_msgs::msg::Path & plan)
+  nav_msgs::msg::Path & plan,
+  const std::vector<geometry_msgs::msg::Point> & conflicts)
 {
   // clear the plan, just in case
   plan.poses.clear();
@@ -257,6 +322,21 @@ NavfnPlanner::makePlan(
     planner_->setNavArr(snapshot_nx, snapshot_ny);
   }
   planner_->setCostmap(costmap_->getCharMap(), true, allow_unknown_);
+  // Penalize the conflicting robot center in this request only. Never
+  // downgrade impassable cells or write into the shared global costmap.
+  for (const auto & p : conflicts) {
+    unsigned int cx, cy;
+    if (!worldToMap(p.x, p.y, cx, cy)) {continue;}
+    for (int dy = -2; dy <= 2; ++dy) {
+      for (int dx = -2; dx <= 2; ++dx) {
+        const int x = int(cx)+dx, y = int(cy)+dy;
+        if (x < 0 || y < 0 || x >= int(snapshot_nx) || y >= int(snapshot_ny) ||
+          dx*dx+dy*dy > 4) {continue;}
+        auto & value = planner_->costarr[y*snapshot_nx+x];
+        if (value < COST_OBS) {value = COST_OBS - 1;}
+      }
+    }
+  }
   planner_->costarr[my * snapshot_nx + mx] = COST_NEUTRAL;
 
   int map_start[2];

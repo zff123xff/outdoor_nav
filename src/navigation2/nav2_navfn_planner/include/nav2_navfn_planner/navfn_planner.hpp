@@ -98,7 +98,8 @@ protected:
   bool makePlan(
     const geometry_msgs::msg::Pose & start,
     const geometry_msgs::msg::Pose & goal, double tolerance,
-    nav_msgs::msg::Path & plan);
+    nav_msgs::msg::Path & plan,
+    const std::vector<geometry_msgs::msg::Point> & conflicts = {});
 
   /**
    * @brief Compute the navigation function given a seed point in the world to start from
@@ -201,6 +202,13 @@ protected:
 
   // Global Costmap
   nav2_costmap_2d::Costmap2D * costmap_;
+  std::weak_ptr<nav2_costmap_2d::Costmap2DROS> footprint_source_;
+  bool check_footprint_{false};
+  int footprint_retries_{2};
+
+  bool checkFootprint(
+    const geometry_msgs::msg::Pose & start, const nav_msgs::msg::Path & path,
+    geometry_msgs::msg::Point & conflict);
 
   // The global frame of the costmap
   std::string global_frame_, name_;

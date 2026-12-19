@@ -8,3 +8,6 @@ ament_target_dependencies(test_dynamic_parameters
 target_link_libraries(test_dynamic_parameters
   ${library_name}
 )
+
+ament_add_gtest(test_rectangle_sweep test_rectangle_sweep.cpp)
+target_include_directories(test_rectangle_sweep PRIVATE ../include)
