@@ -32,6 +32,18 @@ int main()
   route.observe(0, 0);
   route.observe(0.5, 0);
   check(std::abs(route.progress() - 0.5) < 1e-9);
+  // Long routes and repeated XY poses (in-place turns) remain valid for
+  // distance feedback. Progress must not drive any FollowPath slicing.
+  route.reset({{0, 0}, {30, 0}, {30, 0}, {30, 0}, {60, 0}, {85, 0}});
+  route.observe(0, 0);
+  for (int i = 1; i <= 85; ++i) {
+    route.observe(i, 0);
+    check(std::abs(route.progress() - i) < 1e-9);
+  }
+  check(route.total() == 85.0);
+  route.reset({{2, 2}, {2, 2}, {2, 2}, {2, 2}});
+  for (int i = 0; i < 100; ++i) {route.observe(2, 2);}
+  check(route.progress() == 0.0 && route.total() == 0.0);
   route.reset({});
   check(route.progress() == 0.0 && route.confirmed() == 0.0 && route.total() == 0.0);
 }

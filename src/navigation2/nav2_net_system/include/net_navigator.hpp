@@ -96,14 +96,11 @@ private:
   bool getRobotPose(geometry_msgs::msg::PoseStamped & robot_out);
   bool transformGoalToGlobalFrame(const geometry_msgs::msg::PoseStamped & goal_in,
                                    geometry_msgs::msg::PoseStamped & goal_out);
-  void sendFollowPath(const nav_msgs::msg::Path & path, double end_arc, bool final_slice);
+  void sendFollowPath();
   void requestReplan(const std::string & reason);
   void finishNavigation(rclcpp_action::ResultCode code);
   void clearRoute();
   void cancelAllActive();
-
-  /// Slice the immutable planner geometry without replacing its corners.
-  nav_msgs::msg::Path sliceRouteAhead(double start_arc, double end_arc) const;
 
   // ============ 参数 ============
   std::string global_frame_;
@@ -117,7 +114,6 @@ private:
   std::string compute_path_action_;
   bool require_localization_ready_{false};
   bool localization_ready_{true};
-  double follow_slice_horizon_m_{30.0};
   // ============ ROS 资源 ============
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
@@ -135,7 +131,7 @@ private:
   // ============ 导航数据 ============
   std::recursive_mutex state_mutex_;
   geometry_msgs::msg::PoseStamped latest_goal_;
-  nav_msgs::msg::Path mission_route_;              // 缓存的完整路网路径
+  nav_msgs::msg::Path mission_route_;              // 缓存的完整规划路径（保留姿态）
   RouteProgress route_progress_;
   uint64_t generation_{0};
   bool follow_pending_{false};

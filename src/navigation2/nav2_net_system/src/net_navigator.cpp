@@ -71,7 +71,6 @@ NetNavigator::NetNavigator(const rclcpp::NodeOptions & options)
   declare_parameter("goal_checker_id", std::string("general_goal_checker"));
   declare_parameter("follow_path_action", std::string("/follow_path"));
   declare_parameter("compute_path_action", std::string("/compute_path_to_pose"));
-  declare_parameter("follow_slice_horizon_m", 30.0);
   declare_parameter("executing_freq_hz", 1.0);
   declare_parameter("planning_timeout_s", 10.0);
   declare_parameter("max_replan_attempts", 2);
@@ -89,12 +88,10 @@ NetNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
   get_parameter("goal_checker_id", goal_checker_id_);
   get_parameter("follow_path_action", follow_path_action_);
   get_parameter("compute_path_action", compute_path_action_);
-  get_parameter("follow_slice_horizon_m", follow_slice_horizon_m_);
   get_parameter("executing_freq_hz", executing_freq_hz_);
   get_parameter("planning_timeout_s", planning_timeout_s_);
   get_parameter("max_replan_attempts", max_replan_attempts_);
-  if (max_replan_attempts_ < 0 || !std::isfinite(follow_slice_horizon_m_) ||
-    follow_slice_horizon_m_ <= 0.0 || !std::isfinite(executing_freq_hz_) || executing_freq_hz_ <= 0.0)
+  if (max_replan_attempts_ < 0 || !std::isfinite(executing_freq_hz_) || executing_freq_hz_ <= 0.0)
   {
     RCLCPP_ERROR(get_logger(), "Invalid route execution parameters");
     return nav2_util::CallbackReturn::FAILURE;
@@ -582,9 +579,8 @@ void NetNavigator::handleExecuting()
       return;
     }
     route_progress_.observe(robot.pose.position.x, robot.pose.position.y);
-    // Estimated projection is feedback only. Only a successful slice may
-    // advance the next slice start, including after a localization correction.
-    const double start_arc = route_progress_.confirmed();
+    // Estimated XY progress is feedback only; never use it to prune the
+    // authoritative SE(2) route or skip a same-position rotation.
     const double total = route_progress_.total();
     const auto & goal = mission_route_.poses.back().pose.position;
     const double goal_distance = std::hypot(robot.pose.position.x - goal.x, robot.pose.position.y - goal.y);
@@ -594,21 +590,14 @@ void NetNavigator::handleExecuting()
       publishNavigateToPoseFeedback(active_nav_to_pose_handle_, distance_remaining);
     }
 
-    // Keep a slice active until the controller returns a result. Repeated timer
-    // preemption resets the controller's path progress and hysteresis.
+    // Submit the immutable full route exactly once per successful planning
+    // request. ControllerServer/TEB own local guide selection and progress.
     if (!active_follow_handle_ && !follow_pending_) {
       if (!follow_client_->action_server_is_ready()) {
-        publishLog("warn", "FollowPath not ready, skipping slice");
+        publishLog("warn", "FollowPath not ready, waiting to submit full route");
         exec_status_ = nav2_common::ExecStatus::NET_FOLLOW_NOT_READY;
       } else {
-        const double end_arc = std::min(total, start_arc + follow_slice_horizon_m_);
-        auto sliced = sliceRouteAhead(start_arc, end_arc);
-        if (sliced.poses.empty()) {
-          requestReplan("empty route slice");
-          return;
-        }
-        sliced.header.stamp = now();
-        sendFollowPath(sliced, end_arc, end_arc >= total - 1e-9);
+        sendFollowPath();
       }
     }
   }
@@ -746,11 +735,12 @@ void NetNavigator::requestReplan(const std::string & reason)
   setState(NavigatorState::PLANNING);
 }
 
-void NetNavigator::sendFollowPath(
-  const nav_msgs::msg::Path & path, double end_arc, bool final_slice)
+void NetNavigator::sendFollowPath()
 {
   FollowPath::Goal goal_msg;
-  goal_msg.path = path;
+  // Preserve every planner pose, including identical XY with different yaw,
+  // and its original header. No slicing, resampling or tangent orientation.
+  goal_msg.path = mission_route_;
   goal_msg.controller_id = controller_id_;
   goal_msg.goal_checker_id = goal_checker_id_;
   const auto generation = generation_;
@@ -773,7 +763,7 @@ void NetNavigator::sendFollowPath(
     };
 
   opts.result_callback =
-    [this, generation, end_arc, final_slice](const GoalHandleFollowPath::WrappedResult & result) {
+    [this, generation](const GoalHandleFollowPath::WrappedResult & result) {
       std::lock_guard<std::recursive_mutex> lock(state_mutex_);
       if (generation != generation_ || state_ != NavigatorState::EXECUTING ||
         !active_follow_handle_ || active_follow_handle_->get_goal_id() != result.goal_id) {return;}
@@ -781,12 +771,7 @@ void NetNavigator::sendFollowPath(
       follow_pending_ = false;
       publishLog("debug", fmt::format("FollowPath finished (code={})", actionResultCodeStr(result.code)));
       if (result.code == rclcpp_action::ResultCode::SUCCEEDED) {
-        if (final_slice) {
-          finishNavigation(rclcpp_action::ResultCode::SUCCEEDED);
-        } else {
-          route_progress_.confirm(end_arc);
-          last_follow_send_time_ = {};
-        }
+        finishNavigation(rclcpp_action::ResultCode::SUCCEEDED);
       } else if (result.code == rclcpp_action::ResultCode::ABORTED) {
         requestReplan("FollowPath ABORTED");
       } else {
@@ -796,55 +781,9 @@ void NetNavigator::sendFollowPath(
     };
 
   follow_client_->async_send_goal(goal_msg, opts);
-  const auto & last = path.poses.back().pose.position;
-  publishLog("debug", fmt::format("Sent FollowPath (poses={} last_x={:.2f} last_y={:.2f})",
-    path.poses.size(), last.x, last.y));
-}
-
-nav_msgs::msg::Path NetNavigator::sliceRouteAhead(double start_arc, double end_arc) const
-{
-  nav_msgs::msg::Path out;
-  out.header = mission_route_.header;
-  const auto & poses = mission_route_.poses;
-  const auto & cumulative = route_progress_.cumulative();
-  if (poses.empty()) {return out;}
-  const double total = route_progress_.total();
-  const auto sample = [&](double arc) {
-      if (arc >= total - 1e-9) {return poses.back();}
-      if (arc <= 0.0) {return poses.front();}
-      const auto it = std::upper_bound(cumulative.begin(), cumulative.end(), arc);
-      const size_t i = static_cast<size_t>(std::distance(cumulative.begin(), it)) - 1;
-      const auto & a = poses[i];
-      const auto & b = poses[i + 1];
-      const double t = (arc - cumulative[i]) / (cumulative[i + 1] - cumulative[i]);
-      auto point = a;
-      point.pose.position.x += t * (b.pose.position.x - a.pose.position.x);
-      point.pose.position.y += t * (b.pose.position.y - a.pose.position.y);
-      point.pose.position.z += t * (b.pose.position.z - a.pose.position.z);
-      tf2::Quaternion q;
-      q.setRPY(0.0, 0.0, std::atan2(
-        b.pose.position.y - a.pose.position.y, b.pose.position.x - a.pose.position.x));
-      point.pose.orientation = tf2::toMsg(q);
-      return point;
-    };
-  out.poses.push_back(sample(start_arc));
-  // Densify long segments at the original 0.15 m interval, but also retain
-  // each original vertex. This avoids cutting corners and supports sparse guides.
-  double previous_arc = start_arc;
-  const auto append_to = [&](double arc, const geometry_msgs::msg::PoseStamped & point) {
-      for (double s = previous_arc + 0.15; s < arc - 1e-9; s += 0.15) {
-        out.poses.push_back(sample(s));
-      }
-      out.poses.push_back(point);
-      previous_arc = arc;
-    };
-  for (size_t i = 0; i < poses.size(); ++i) {
-    if (cumulative[i] > previous_arc + 1e-9 && cumulative[i] < end_arc - 1e-9) {
-      append_to(cumulative[i], poses[i]);
-    }
-  }
-  if (end_arc > previous_arc + 1e-9) {append_to(end_arc, sample(end_arc));}
-  return out;
+  const auto & last = goal_msg.path.poses.back().pose.position;
+  publishLog("debug", fmt::format("Sent FollowPath full route (poses={} last_x={:.2f} last_y={:.2f})",
+    goal_msg.path.poses.size(), last.x, last.y));
 }
 
 }  // namespace nav2_net_system
