@@ -509,9 +509,8 @@ void InputBridgeNode::onOdom(
   }
 
 
-  // delivers a message and keeps winning.
-  //
-  // The fallback topic (odom) is used ONLY when the primary is really
+  // The primary source wins after the first valid sample. The fallback
+  // topic (odom) is used ONLY when the primary is really
   // unusable: no publisher connected on the primary topic AND the primary
   // silent for longer than odom_timeout_s. The silence requirement matters
   // because the odom relay republishes the primary data on the fallback

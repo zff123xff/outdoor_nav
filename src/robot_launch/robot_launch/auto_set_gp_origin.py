@@ -160,6 +160,14 @@ class AutoSetGpOrigin(Node):
             if self.verify_timer is None:
                 self.verify_timer = self.create_timer(1.0, self.on_verify_timeout)
             return
+        if not any(pub.get_subscription_count() > 0 for pub in self.pubs):
+            now = time.monotonic()
+            if now - self.last_wait_log > 5.0:
+                self.get_logger().info("Waiting for MAVROS set_gp_origin subscriber")
+                self.last_wait_log = now
+            if self.verify_timer is None:
+                self.verify_timer = self.create_timer(1.0, self.on_verify_timeout)
+            return
         self.retry_count += 1
         if self.retry_count > self.max_retries:
             self.get_logger().error(
