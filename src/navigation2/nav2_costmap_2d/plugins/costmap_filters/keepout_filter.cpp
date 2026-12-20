@@ -145,6 +145,10 @@ void KeepoutFilter::maskCallback(
   // Making a new mask_costmap_
   mask_costmap_ = std::make_unique<Costmap2D>(*msg);
   mask_frame_ = msg->header.frame_id;
+
+  // Mask edits can occur anywhere in the map, not only inside the robot's
+  // current update window. Rebuild once so additions and erasures both apply.
+  requestFullUpdate();
 }
 
 void KeepoutFilter::process(

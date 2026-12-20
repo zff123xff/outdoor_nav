@@ -43,6 +43,7 @@
 
 #include <string>
 #include <mutex>
+#include <atomic>
 
 #include "geometry_msgs/msg/pose2_d.hpp"
 #include "std_srvs/srv/set_bool.hpp"
@@ -158,6 +159,10 @@ public:
   virtual void resetFilter() = 0;
 
 protected:
+  // Request a one-shot full master-grid rebuild after filter input changes.
+  void requestFullUpdate();
+  std::atomic<bool> full_update_requested_{false};
+
   /**
    * @brief Costmap filter enabling/disabling callback
    * @param request_header Service request header

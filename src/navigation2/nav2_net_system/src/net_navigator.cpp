@@ -74,6 +74,7 @@ NetNavigator::NetNavigator(const rclcpp::NodeOptions & options)
   declare_parameter("executing_freq_hz", 1.0);
   declare_parameter("planning_timeout_s", 10.0);
   declare_parameter("max_replan_attempts", 2);
+  declare_parameter("keepout_replan_radius", 0.45);
 }
 
 nav2_util::CallbackReturn
@@ -91,6 +92,11 @@ NetNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
   get_parameter("executing_freq_hz", executing_freq_hz_);
   get_parameter("planning_timeout_s", planning_timeout_s_);
   get_parameter("max_replan_attempts", max_replan_attempts_);
+  get_parameter("keepout_replan_radius", keepout_replan_radius_);
+  if (!std::isfinite(keepout_replan_radius_) || keepout_replan_radius_ < 0.0) {
+    RCLCPP_ERROR(get_logger(), "keepout_replan_radius must be finite and non-negative");
+    return nav2_util::CallbackReturn::FAILURE;
+  }
   if (max_replan_attempts_ < 0 || !std::isfinite(executing_freq_hz_) || executing_freq_hz_ <= 0.0)
   {
     RCLCPP_ERROR(get_logger(), "Invalid route execution parameters");
@@ -106,6 +112,10 @@ NetNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
   goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
     "goal_pose", rclcpp::QoS(10),
     std::bind(&NetNavigator::onGoal, this, std::placeholders::_1));
+
+  keepout_mask_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+    "keepout_filter_mask", rclcpp::QoS(1).transient_local().reliable(),
+    std::bind(&NetNavigator::onKeepoutMask, this, std::placeholders::_1));
 
   if (require_localization_ready_) {
     localization_status_sub_ = create_subscription<std_msgs::msg::String>(
@@ -184,6 +194,7 @@ nav2_util::CallbackReturn
 NetNavigator::on_cleanup(const rclcpp_lifecycle::State & /*state*/)
 {
   goal_sub_.reset();
+  keepout_mask_sub_.reset();
   global_path_pub_.reset();
   follow_client_.reset();
   compute_client_.reset();
@@ -370,6 +381,101 @@ void NetNavigator::onLocalizationStatus(std_msgs::msg::String::ConstSharedPtr me
   cancelAllActive();
   setState(NavigatorState::IDLE);
   publishLog("warn", "NAVIGATION_NOT_READY localization transition");
+}
+
+bool NetNavigator::routeIntersectsKeepout(const nav_msgs::msg::OccupancyGrid & mask) const
+{
+  if (mission_route_.poses.empty() || mask.info.width == 0 || mask.info.height == 0 ||
+    mask.info.resolution <= 0.0 || mask.header.frame_id != global_frame_ ||
+    mask.data.size() != static_cast<std::size_t>(mask.info.width) * mask.info.height)
+  {
+    return false;
+  }
+
+  const double resolution = mask.info.resolution;
+  const double origin_x = mask.info.origin.position.x;
+  const double origin_y = mask.info.origin.position.y;
+  const double origin_yaw = tf2::getYaw(mask.info.origin.orientation);
+  const double c = std::cos(origin_yaw);
+  const double s = std::sin(origin_yaw);
+  const int radius_cells = static_cast<int>(std::ceil(keepout_replan_radius_ / resolution));
+  const double sample_step = std::max(0.5 * resolution, 0.02);
+
+  const auto blocked_near = [&](double wx, double wy) {
+    const double dx = wx - origin_x;
+    const double dy = wy - origin_y;
+    const double gx = (c * dx + s * dy) / resolution;
+    const double gy = (-s * dx + c * dy) / resolution;
+    const int cx = static_cast<int>(std::floor(gx));
+    const int cy = static_cast<int>(std::floor(gy));
+    for (int iy = cy - radius_cells; iy <= cy + radius_cells; ++iy) {
+      if (iy < 0 || iy >= static_cast<int>(mask.info.height)) {continue;}
+      for (int ix = cx - radius_cells; ix <= cx + radius_cells; ++ix) {
+        if (ix < 0 || ix >= static_cast<int>(mask.info.width)) {continue;}
+        const double lx = (ix + 0.5) * resolution;
+        const double ly = (iy + 0.5) * resolution;
+        const double cell_x = origin_x + c * lx - s * ly;
+        const double cell_y = origin_y + s * lx + c * ly;
+        if (std::hypot(cell_x - wx, cell_y - wy) > keepout_replan_radius_ + 0.5 * resolution) {
+          continue;
+        }
+        if (mask.data[static_cast<std::size_t>(iy) * mask.info.width + ix] >= 100) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  for (std::size_t i = 0; i < mission_route_.poses.size(); ++i) {
+    const auto & p = mission_route_.poses[i].pose.position;
+    if (blocked_near(p.x, p.y)) {return true;}
+    if (i == 0) {continue;}
+    const auto & prev = mission_route_.poses[i - 1].pose.position;
+    const double length = std::hypot(p.x - prev.x, p.y - prev.y);
+    const int steps = std::max(1, static_cast<int>(std::ceil(length / sample_step)));
+    for (int k = 1; k < steps; ++k) {
+      const double t = static_cast<double>(k) / steps;
+      if (blocked_near(prev.x + t * (p.x - prev.x), prev.y + t * (p.y - prev.y))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void NetNavigator::onKeepoutMask(nav_msgs::msg::OccupancyGrid::ConstSharedPtr message)
+{
+  if (!message) {return;}
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+  if (state_ != NavigatorState::EXECUTING || mission_route_.poses.empty() ||
+    !routeIntersectsKeepout(*message))
+  {
+    return;
+  }
+  replanForKeepoutChange();
+}
+
+void NetNavigator::replanForKeepoutChange()
+{
+  // Preserve the parent NavigateToPose goal. Invalidate child callbacks before
+  // canceling FollowPath so its cancellation result cannot abort the mission.
+  ++generation_;
+  follow_pending_ = false;
+  if (active_follow_handle_ && follow_client_) {
+    follow_client_->async_cancel_goal(active_follow_handle_);
+    active_follow_handle_.reset();
+  }
+  if (active_compute_handle_ && compute_client_) {
+    compute_client_->async_cancel_goal(active_compute_handle_);
+    active_compute_handle_.reset();
+  }
+  compute_request_sent_ = false;
+  replan_attempts_ = 0;
+  clearRoute();
+  next_replan_time_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  publishLog("warn", "Active route intersects updated keepout mask; stopping FollowPath and replanning");
+  setState(NavigatorState::PLANNING);
 }
 
 void NetNavigator::onGoal(const geometry_msgs::msg::PoseStamped::SharedPtr msg)

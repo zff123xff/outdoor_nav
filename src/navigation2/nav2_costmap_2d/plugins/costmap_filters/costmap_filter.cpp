@@ -41,6 +41,7 @@
 #include "nav2_costmap_2d/costmap_filters/costmap_filter.hpp"
 
 #include <exception>
+#include <algorithm>
 
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
@@ -119,6 +120,20 @@ void CostmapFilter::updateBounds(
   latest_pose_.x = robot_x;
   latest_pose_.y = robot_y;
   latest_pose_.theta = robot_yaw;
+
+  if (full_update_requested_.exchange(false) && layered_costmap_) {
+    // Rebuild the complete master window once: this restores removed keepout
+    // cells from the underlying plugin layers before applying the new mask.
+    const auto * master = layered_costmap_->getCostmap();
+    const double map_min_x = master->getOriginX();
+    const double map_min_y = master->getOriginY();
+    const double map_max_x = map_min_x + master->getSizeInMetersX();
+    const double map_max_y = map_min_y + master->getSizeInMetersY();
+    *min_x = std::min(*min_x, map_min_x);
+    *min_y = std::min(*min_y, map_min_y);
+    *max_x = std::max(*max_x, map_max_x);
+    *max_y = std::max(*max_y, map_max_y);
+  }
 }
 
 void CostmapFilter::updateCosts(
@@ -131,6 +146,12 @@ void CostmapFilter::updateCosts(
 
   process(master_grid, min_i, min_j, max_i, max_j, latest_pose_);
   current_ = true;
+}
+
+void CostmapFilter::requestFullUpdate()
+{
+  full_update_requested_.store(true);
+  current_ = false;
 }
 
 void CostmapFilter::enableCallback(

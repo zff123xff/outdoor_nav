@@ -16,6 +16,7 @@
 
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/path.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav2_msgs/action/compute_path_to_pose.hpp"
 #include "nav2_msgs/action/follow_path.hpp"
 #include "nav2_msgs/action/navigate_to_pose.hpp"
@@ -73,6 +74,9 @@ private:
   void onGoal(const geometry_msgs::msg::PoseStamped::SharedPtr msg);
   void onCancelNavigation(std_msgs::msg::Empty::SharedPtr msg);
   void onLocalizationStatus(std_msgs::msg::String::ConstSharedPtr message);
+  void onKeepoutMask(nav_msgs::msg::OccupancyGrid::ConstSharedPtr message);
+  bool routeIntersectsKeepout(const nav_msgs::msg::OccupancyGrid & mask) const;
+  void replanForKeepoutChange();
 
   // NavigateToPose action callbacks
   rclcpp_action::GoalResponse navToPoseGoalCallback(
@@ -113,6 +117,7 @@ private:
   std::string follow_path_action_;
   std::string compute_path_action_;
   bool require_localization_ready_{false};
+  double keepout_replan_radius_{0.45};
   bool localization_ready_{true};
   // ============ ROS 资源 ============
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
@@ -120,6 +125,7 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
   rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr cancel_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr localization_status_sub_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr keepout_mask_sub_;
   rclcpp_action::Client<FollowPath>::SharedPtr follow_client_;
   rclcpp_action::Client<ComputePathToPose>::SharedPtr compute_client_;
   rclcpp_action::Server<NavigateToPose>::SharedPtr nav_to_pose_action_server_;
