@@ -7,6 +7,7 @@ layer. A complete OccupancyGrid mask is replaced atomically on each edit.
 import base64
 import json
 import math
+import time
 from pathlib import Path
 
 import rclpy
@@ -49,6 +50,8 @@ class RuntimeKeepoutManager(Node):
             raise RuntimeError("A robot namespace is required")
         self.frame = self.ns + "/map"
         self.active = False
+        self.control_enabled = False
+        self.status_received_at = 0.0
         self.active_directory = ""
         self.map_msg = None
         self.mask_msg = None
@@ -79,6 +82,8 @@ class RuntimeKeepoutManager(Node):
             status = json.loads(msg.data)
         except (TypeError, ValueError):
             return
+        self.control_enabled = bool(status.get("control_enabled"))
+        self.status_received_at = time.monotonic()
         active = bool(status.get("mode_running")) and status.get("active_mode") == "network_nav"
         directory = str(status.get("map_directory") or "")
         changed = active and (not self.active or directory != self.active_directory)
@@ -197,6 +202,8 @@ class RuntimeKeepoutManager(Node):
         try:
             if not self.allow_map_write:
                 raise ValueError("Runtime keepout updates require allow_map_write:=true")
+            if (not self.control_enabled or time.monotonic() - self.status_received_at > 1.0):
+                raise ValueError("Robot control is disabled or manager status is stale")
             if not self.active:
                 raise ValueError("Runtime keepout updates require active network_nav mode")
             candidate = request.mask

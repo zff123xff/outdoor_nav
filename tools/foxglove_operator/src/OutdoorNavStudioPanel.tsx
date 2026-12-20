@@ -284,17 +284,10 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       enable_area_search:enableAreaSearch,pcd_only:pcdOnly});
     if(!response.success)throw new Error(response.message);
     if(mode==="network_nav"&&grid&&loadedDirectory===mapDirectory){
-      let initialized=false,lastError="filter mask service not ready";
-      for(let attempt=0;attempt<16&&!initialized;attempt++){
-        await new Promise<void>(resolve=>setTimeout(resolve,250));
-        try{
-          const maskResponse=await callService("update_keepout_mask",{mask:{
-            header:{frame_id:mapFrame},info:grid.info,data:mask.map(value=>value===0?100:0)}});
-          if(maskResponse.success)initialized=true;
-          else lastError=maskResponse.message;
-        }catch(error){lastError=error instanceof Error?error.message:String(error);}
-      }
-      if(!initialized)throw new Error("Navigation started, but keepout initialization failed: "+lastError);
+      await new Promise<void>(resolve=>setTimeout(resolve,500));
+      const maskResponse=await callService("update_keepout_mask",{mask:{
+        header:{frame_id:mapFrame},info:grid.info,data:mask.map(value=>value===0?100:0)}});
+      if(!maskResponse.success)throw new Error("Navigation started, but keepout initialization failed: "+maskResponse.message);
     }
     setMessage("Started "+response.active_mode+"; launch PID "+response.launch_pid+". Wait for localization and action readiness.");
   });
