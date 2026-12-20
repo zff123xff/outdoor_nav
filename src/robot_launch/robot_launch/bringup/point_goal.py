@@ -159,7 +159,9 @@ def generate_launch_description():
     )
 
     coordination_launch = real_common.coordination(
-        require_task_lease=False, require_localization_state=False)
+        require_task_lease=False, require_localization_state=False,
+        require_gps_health=True, require_origin_ready=use_auto_origin,
+        require_explicit_rearm=True)
     twist_mux_node = real_common.twist_mux()
     remote_override_launch = real_common.remote_override()
 
