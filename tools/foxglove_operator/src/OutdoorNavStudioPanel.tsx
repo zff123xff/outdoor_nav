@@ -145,6 +145,10 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
        && !canControl) throw new Error("Robot control disabled or status stale.");
     if(["save_editable_map","save_road_network"].includes(name)&&(!live||!writable))
       throw new Error("Map writes disabled or navigation is running.");
+    if(name==="update_keepout_mask"&&(!live||!current.value.control_enabled||
+       !current.value.map_write_enabled||!current.value.mode_running||
+       current.value.active_mode!=="network_nav"))
+      throw new Error("Runtime keepout updates require an active, writable network navigation session.");
     if(["set_initial_pose","send_goal","send_gps_goal","start_area_search"].includes(name)){
       if(!confirmed) throw new Error("Confirm coordinates and physical safety first.");
       if((name==="set_initial_pose"||name==="send_goal") && current.value.active_pcd && pcdPath && pcdPath!==current.value.active_pcd)
@@ -279,6 +283,12 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       pcd_path:pcdPath,tomogram_path:tomogramPath,map_output_dir:mapOutputDir,old_map_path:oldPcdPath,
       enable_area_search:enableAreaSearch,pcd_only:pcdOnly});
     if(!response.success)throw new Error(response.message);
+    if(mode==="network_nav"&&grid&&loadedDirectory===mapDirectory){
+      await new Promise<void>(resolve=>setTimeout(resolve,500));
+      const maskResponse=await callService("update_keepout_mask",{mask:{
+        header:{frame_id:mapFrame},info:grid.info,data:mask.map(value=>value===0?100:0)}});
+      if(!maskResponse.success)throw new Error("Navigation started, but keepout initialization failed: "+maskResponse.message);
+    }
     setMessage("Started "+response.active_mode+"; launch PID "+response.launch_pid+". Wait for localization and action readiness.");
   });
   const stopMode=(force=false)=>runBusy("Stopping robot mode",async()=>{
@@ -440,6 +450,18 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       else if(operation==="clear-keepout")nextMask[index]=255;
     }
     setGrid({...grid,data:nextData});setMask(nextMask);
+    if(operation==="keepout"||operation==="clear-keepout"){
+      const current=latestStatus.current.value;
+      if(current.mode_running&&current.active_mode==="network_nav"){
+        const request={mask:{header:{frame_id:mapFrame},info:grid.info,
+          data:nextMask.map(value=>value===0?100:0)}};
+        void callService("update_keepout_mask",request).then(response=>{
+          if(!response.success)throw new Error(response.message);
+          setMessage(response.message);
+        }).catch(error=>setMessage("Runtime keepout update failed: "+
+          (error instanceof Error?error.message:String(error))));
+      }
+    }
   };
   const shapeCells=(start:{x:number;y:number},end:{x:number;y:number})=>{
     if(shape==="line")return bresenham(start,end);
@@ -754,7 +776,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       </div>
       <canvas ref={canvasRef} width={900} height={560} style={styles.canvas}
         onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={()=>{dragStart.current=undefined;dragCells.current=[];}} onDoubleClick={finishPolygon}/>
-      <div style={styles.muted}>{grid?grid.info.width+" × "+grid.info.height+", "+grid.info.resolution.toFixed(3)+" m/cell":"尚未加载 map.yaml/PGM"} · 红色为禁区遮罩；保存时禁区合并为占据栅格。路网编辑：先在路网页选中节点，再选择“路网节点选点”并在地图上点击以移动节点。</div>
+      <div style={styles.muted}>{grid?grid.info.width+" × "+grid.info.height+", "+grid.info.resolution.toFixed(3)+" m/cell":"尚未加载 map.yaml/PGM"} · 红色为独立禁区遮罩；导航运行时通过 Keepout Filter 实时生效，保存时单独写入 keepout.pgm。路网编辑：先在路网页选中节点，再选择“路网节点选点”并在地图上点击以移动节点。</div>
       <div style={styles.row}>
         <label style={styles.field}>平移 X<input style={styles.input} value={translate.x} onChange={e=>setTranslate(old=>({...old,x:e.target.value}))}/></label>
         <label style={styles.field}>平移 Y<input style={styles.input} value={translate.y} onChange={e=>setTranslate(old=>({...old,y:e.target.value}))}/></label>

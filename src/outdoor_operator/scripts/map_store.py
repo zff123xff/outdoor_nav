@@ -168,9 +168,8 @@ def save_grid(root, directory, revision, cells, mask, name, origin=None, graph_j
     count = grid['width'] * grid['height']
     data = decode_cells(cells, count, [0, 100, 255])
     keepout = decode_cells(mask, count, [0, 1])
-    # NavFn does not consume a standalone mask in the current launch.
-    # Bake keepout into a NEW occupancy grid as lethal cells as well as export mask.
-    data[keepout == 1] = 100
+    # Keepout is a separate semantic layer. Do not bake it into map.pgm:
+    # runtime edits must be able to remove a keepout without rewriting the base map.
     pixels = np.full(count, 205, np.uint8)
     pixels[data == 0] = 254
     pixels[data == 100] = 0

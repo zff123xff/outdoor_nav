@@ -23,7 +23,8 @@ def compose(context):
            'telemetry/teb_poses','telemetry/teb_markers']
     services=('get_status','list_maps','start_mode','stop_mode','set_initial_pose','send_goal',
               'send_gps_goal','start_area_search','cancel_task','save_map','load_editable_map',
-              'save_editable_map','load_road_network','save_road_network','preview_map')
+              'save_editable_map','load_road_network','save_road_network','preview_map',
+              'update_keepout_mask')
     settings={k:LaunchConfiguration(k) for k in ('workspace','map_root','params_file')}
     settings.update({k:ParameterValue(LaunchConfiguration(k),value_type=bool)
                      for k in ('allow_control','allow_motion','allow_map_write')})
@@ -31,6 +32,12 @@ def compose(context):
         Node(package='outdoor_operator',executable='robot_manager.py',namespace=ns,
              name='robot_manager',parameters=[settings],output='screen',
              remappings=[('tf','/tf'),('tf_static','/tf_static')]),
+        Node(package='outdoor_operator',executable='runtime_keepout_manager.py',namespace=ns,
+             name='runtime_keepout_manager',parameters=[{
+                 'workspace':LaunchConfiguration('workspace'),
+                 'map_root':LaunchConfiguration('map_root'),
+                 'allow_map_write':ParameterValue(LaunchConfiguration('allow_map_write'),value_type=bool),
+             }],output='screen'),
         Node(package='outdoor_operator',executable='telemetry_bridge.py',namespace=ns,
              name='operator_telemetry',parameters=[{
                  'cloud_hz':ParameterValue(LaunchConfiguration('cloud_hz'),value_type=float),

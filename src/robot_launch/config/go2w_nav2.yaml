@@ -210,6 +210,11 @@ global_costmap:
       # Binary occupancy: retain unknown labels, allow_unknown is a planner policy.
       trinary_costmap: true
       plugins: [static_layer, inflation_layer]
+      filters: [keepout_filter]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: keepout_filter_info
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: map
@@ -249,6 +254,11 @@ local_costmap:
       footprint_padding: 0.05
       track_unknown_space: false  # unknown is traversable; obstacle lifetime is managed by the layer
       plugins: ["obstacle_layer"]
+      filters: [keepout_filter]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: keepout_filter_info
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
