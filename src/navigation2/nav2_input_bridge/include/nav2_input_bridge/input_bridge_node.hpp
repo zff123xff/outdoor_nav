@@ -109,6 +109,8 @@ private:
   int64_t last_odom_log_ns_{0};
   int64_t start_ns_{0};
   double odom_timeout_s_{2.0};
+  double odom_max_age_s_{1.0};
+  double odom_future_tolerance_s_{0.2};
   double odom_watchdog_period_s_{1.0};
 
   rclcpp_action::Client<FollowPath>::SharedPtr follow_path_action_client_;

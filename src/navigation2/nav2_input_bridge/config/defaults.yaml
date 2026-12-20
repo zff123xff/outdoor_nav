@@ -18,6 +18,8 @@ nav2_input_bridge:
     # Odometry watchdog: after odom_timeout_s without a message the node
     # reports that the TF is missing (and the TF tree is split).
     odom_timeout_s: 2.0
+    odom_max_age_s: 1.0
+    odom_future_tolerance_s: 0.2
     odom_watchdog_period_s: 1.0
 
     reference_latitude: 0.0

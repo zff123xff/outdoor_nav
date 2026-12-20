@@ -39,7 +39,9 @@ def remote_override():
     )
 
 
-def coordination(require_task_lease=True, require_localization_state=True):
+def coordination(require_task_lease=True, require_localization_state=True,
+                  require_gps_health=False, require_origin_ready=False,
+                  require_explicit_rearm=False):
     """Include the implemented coordination package in future LIO mode factories."""
     return IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution([
@@ -51,5 +53,8 @@ def coordination(require_task_lease=True, require_localization_state=True):
             'use_task_coordinator': str(require_task_lease).lower(),
             'require_task_lease': str(require_task_lease).lower(),
             'require_localization_state': str(require_localization_state).lower(),
+            'require_gps_health': str(require_gps_health).lower(),
+            'require_origin_ready': require_origin_ready,
+            'require_explicit_rearm': str(require_explicit_rearm).lower(),
         }.items(),
     )

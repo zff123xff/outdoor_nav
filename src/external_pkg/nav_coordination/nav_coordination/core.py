@@ -152,3 +152,29 @@ class StampedCommandFreshness:
                 mono <= self.deadline):
             self.invalidate()
         return self.active
+
+
+def gps_fix_quality(status, latitude, longitude, altitude, covariance_type,
+                    covariance, covariance_unknown_value, max_horizontal_accuracy_m,
+                    require_covariance):
+    """Validate a NavSatFix fix and its 2D horizontal covariance."""
+    if status < 0:
+        return False, 'GPS_NO_FIX'
+    if not all(math.isfinite(v) for v in (latitude, longitude, altitude)):
+        return False, 'GPS_COORDINATE_NONFINITE'
+    if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
+        return False, 'GPS_COORDINATE_OUT_OF_RANGE'
+    if covariance_type == covariance_unknown_value:
+        return (False, 'GPS_COVARIANCE_UNKNOWN') if require_covariance else (True, 'OK')
+    if len(covariance) < 5:
+        return False, 'GPS_COVARIANCE_MALFORMED'
+    east_var, cross_var, north_var = covariance[0], covariance[1], covariance[4]
+    if (not all(math.isfinite(v) for v in (east_var, cross_var, north_var)) or
+            east_var < 0.0 or north_var < 0.0):
+        return False, 'GPS_COVARIANCE_INVALID'
+    largest_variance = 0.5 * (
+        east_var + north_var +
+        math.sqrt((east_var - north_var) ** 2 + 4.0 * cross_var ** 2))
+    if math.sqrt(largest_variance) > max_horizontal_accuracy_m:
+        return False, 'GPS_ACCURACY_EXCEEDED'
+    return True, 'OK'

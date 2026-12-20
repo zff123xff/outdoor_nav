@@ -1,0 +1,9 @@
+/**:
+  ros__parameters:
+    gps_fix_timeout_s: 1.0
+    gps_origin_timeout_s: 2.5
+    fcu_state_timeout_s: 1.0
+    gps_min_valid_duration_s: 3.0
+    gps_max_horizontal_accuracy_m: 2.5
+    # Fail closed in production: unknown NavSatFix covariance is not accepted.
+    require_gps_covariance: true

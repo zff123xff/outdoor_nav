@@ -163,6 +163,10 @@ straight_planner:
     planning_period_s: 0.5
     controller_id: FollowPath
     goal_checker_id: general_goal_checker
+    align_start_heading: true
+    require_goal_heading: false  # set true to use FollowTarget + target_goal_checker
+    heading_controller_id: FollowTarget
+    heading_goal_checker_id: target_goal_checker
     # Relative name so the action resolves to /{robot_namespace}/follow_path
     # (matches the controller_server action name set in nav2.py).
     follow_path_action: follow_path
@@ -311,6 +315,8 @@ nav2_input_bridge:
     # Odometry watchdog: how long a gap in the odom stream is tolerated
     # before the node reports that the odom->base_link TF is gone.
     odom_timeout_s: 2.0
+    odom_max_age_s: 1.0
+    odom_future_tolerance_s: 0.2
     odom_watchdog_period_s: 1.0
 
   #三界

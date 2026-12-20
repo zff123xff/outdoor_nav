@@ -4,6 +4,7 @@
 #include <algorithm>
 #include "lifecycle_msgs/msg/state.hpp"
 #include "tf2/LinearMath/Quaternion.h"
+#include "tf2/utils.h"
 #include "tf2/time.h"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 namespace nav2_straight_planner
@@ -18,6 +19,10 @@ StraightPlanner::StraightPlanner(const rclcpp::NodeOptions & options)
   declare_parameter("planning_period_s", 0.5);
   declare_parameter("controller_id", std::string("FollowPath"));
   declare_parameter("goal_checker_id", std::string("general_goal_checker"));
+  declare_parameter("align_start_heading", true);
+  declare_parameter("require_goal_heading", false);
+  declare_parameter("heading_controller_id", std::string("FollowTarget"));
+  declare_parameter("heading_goal_checker_id", std::string("target_goal_checker"));
   declare_parameter("follow_path_action", std::string("follow_path"));
 }
 nav2_util::CallbackReturn StraightPlanner::on_configure(const rclcpp_lifecycle::State &)
@@ -29,6 +34,10 @@ nav2_util::CallbackReturn StraightPlanner::on_configure(const rclcpp_lifecycle::
   get_parameter("planning_period_s", planning_period_s_);
   get_parameter("controller_id", controller_id_);
   get_parameter("goal_checker_id", goal_checker_id_);
+  get_parameter("align_start_heading", align_start_heading_);
+  get_parameter("require_goal_heading", require_goal_heading_);
+  get_parameter("heading_controller_id", heading_controller_id_);
+  get_parameter("heading_goal_checker_id", heading_goal_checker_id_);
   get_parameter("follow_path_action", action_name_);
   if (!std::isfinite(path_step_m_) || path_step_m_ <= 0 ||
     !std::isfinite(planning_period_s_) || planning_period_s_ <= 0 ||
@@ -202,31 +211,71 @@ nav_msgs::msg::Path StraightPlanner::buildStraightPath(
   const double dy = gy - sy;
   const double len = std::hypot(dx, dy);
 
-  if (len < 1e-6) {
-    geometry_msgs::msg::PoseStamped p = goal_map;
-    p.header = path.header;
-    path.poses.push_back(p);
+  auto make_pose = [&](double x, double y, double yaw) {
+      geometry_msgs::msg::PoseStamped pose;
+      pose.header = path.header;
+      pose.pose.position.x = x;
+      pose.pose.position.y = y;
+      pose.pose.position.z = start_map.pose.position.z;
+      tf2::Quaternion q;
+      q.setRPY(0.0, 0.0, yaw);
+      pose.pose.orientation = tf2::toMsg(q);
+      return pose;
+    };
+
+  const double start_yaw = tf2::getYaw(start_map.pose.orientation);
+  if (!std::isfinite(start_yaw)) {
     return path;
   }
 
-  const double yaw = std::atan2(dy, dx);
-  tf2::Quaternion q;
-  q.setRPY(0.0, 0.0, yaw);
+  if (len < 1e-6) {
+    if (require_goal_heading_) {
+      // Two poses at the same position encode an explicit in-place turn.
+      path.poses.push_back(make_pose(sx, sy, start_yaw));
+      auto goal = goal_map;
+      goal.header = path.header;
+      path.poses.push_back(goal);
+    } else {
+      auto goal = goal_map;
+      goal.header = path.header;
+      path.poses.push_back(goal);
+    }
+    return path;
+  }
 
+  const double path_yaw = std::atan2(dy, dx);
+  if (align_start_heading_) {
+    // Preserve the measured starting heading, then add a same-position
+    // waypoint with the path heading. TEB's rotation-window logic interprets
+    // this pair as an explicit in-place alignment, not a translational bend.
+    path.poses.push_back(make_pose(sx, sy, start_yaw));
+    path.poses.push_back(make_pose(sx, sy, path_yaw));
+  }
+
+  tf2::Quaternion path_q;
+  path_q.setRPY(0.0, 0.0, path_yaw);
   int n = static_cast<int>(std::ceil(len / path_step_m_));
   n = std::max(n, 2);
-  for (int i = 0; i <= n; ++i) {
+  const int first_sample = align_start_heading_ ? 1 : 0;
+  for (int i = first_sample; i <= n; ++i) {
     const double t = static_cast<double>(i) / static_cast<double>(n);
-    geometry_msgs::msg::PoseStamped ps;
-    ps.header = path.header;
-    ps.pose.position.x = sx + t * dx;
-    ps.pose.position.y = sy + t * dy;
-    ps.pose.position.z = 0.0;
-    ps.pose.orientation = tf2::toMsg(q);
-    path.poses.push_back(ps);
+    geometry_msgs::msg::PoseStamped pose;
+    pose.header = path.header;
+    pose.pose.position.x = sx + t * dx;
+    pose.pose.position.y = sy + t * dy;
+    pose.pose.position.z = start_map.pose.position.z +
+      t * (goal_map.pose.position.z - start_map.pose.position.z);
+    pose.pose.orientation = tf2::toMsg(path_q);
+    path.poses.push_back(pose);
   }
+
   path.poses.back().pose.position = goal_map.pose.position;
-  path.poses.back().pose.orientation = goal_map.pose.orientation;
+  if (require_goal_heading_) {
+    path.poses.back().pose.orientation = goal_map.pose.orientation;
+  } else {
+    // Position-only missions keep the tangent heading at the endpoint.
+    path.poses.back().pose.orientation = tf2::toMsg(path_q);
+  }
   return path;
 }
 
@@ -273,7 +322,8 @@ void StraightPlanner::onPlanTick()
   }
   FollowPath::Goal request;
   request.path = buildStraightPath(robot, goal);
-  request.controller_id = controller_id_; request.goal_checker_id = goal_checker_id_;
+  request.controller_id = require_goal_heading_ ? heading_controller_id_ : controller_id_;
+  request.goal_checker_id = require_goal_heading_ ? heading_goal_checker_id_ : goal_checker_id_;
   follow_path_pending_ = true;
   const auto generation = generation_;
   rclcpp_action::Client<FollowPath>::SendGoalOptions options;

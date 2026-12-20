@@ -176,7 +176,7 @@ def generate_launch_description():
                     "latitude": ref_lat,
                     "longitude": ref_lon,
                     "altitude": ref_alt,
-                    "startup_delay_s": 10.0,
+                    "startup_delay_s": 0.0,
                     "verify_tolerance_deg": 1e-6,
                     "max_retries": 3,
                     "verify_timeout_s": 5.0,
