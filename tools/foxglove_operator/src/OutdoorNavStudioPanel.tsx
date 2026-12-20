@@ -349,12 +349,25 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     if(current)setHistory(old=>[...old,current].slice(-10));
     setFuture([]);
   };
+  const publishRuntimeKeepoutMask=(values:number[],sourceGrid:Grid|undefined=grid)=>{
+    if(!sourceGrid)return;
+    const current=latestStatus.current.value;
+    if(current.mode_running&&current.active_mode==="network_nav"){
+      void callService("update_keepout_mask",{mask:{header:{frame_id:mapFrame},info:sourceGrid.info,
+        data:values.map(value=>value===0?100:0)}}).then(response=>{
+          if(!response.success)throw new Error(response.message);
+          setMessage(response.message);
+        }).catch(error=>setMessage("Runtime keepout update failed: "+
+          (error instanceof Error?error.message:String(error))));
+    }
+  };
   const undo=()=>{
     if(!grid||!history.length)return;
     const current=snapshot()!;
     const previous=history[history.length-1]!;
     setFuture(old=>[...old,current]);setGrid({...previous.grid,data:Array.from(previous.grid.data)});
     setMask([...previous.mask]);setGraph(previous.graph);setHistory(old=>old.slice(0,-1));
+    publishRuntimeKeepoutMask(previous.mask,previous.grid);
   };
   const redo=()=>{
     if(!grid||!future.length)return;
@@ -362,6 +375,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     const next=future[future.length-1]!;
     setHistory(old=>[...old,current]);setGrid({...next.grid,data:Array.from(next.grid.data)});
     setMask([...next.mask]);setGraph(next.graph);setFuture(old=>old.slice(0,-1));
+    publishRuntimeKeepoutMask(next.mask,next.grid);
   };
 
   const geometry=(current:Grid)=>{
@@ -450,18 +464,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       else if(operation==="clear-keepout")nextMask[index]=255;
     }
     setGrid({...grid,data:nextData});setMask(nextMask);
-    if(operation==="keepout"||operation==="clear-keepout"){
-      const current=latestStatus.current.value;
-      if(current.mode_running&&current.active_mode==="network_nav"){
-        const request={mask:{header:{frame_id:mapFrame},info:grid.info,
-          data:nextMask.map(value=>value===0?100:0)}};
-        void callService("update_keepout_mask",request).then(response=>{
-          if(!response.success)throw new Error(response.message);
-          setMessage(response.message);
-        }).catch(error=>setMessage("Runtime keepout update failed: "+
-          (error instanceof Error?error.message:String(error))));
-      }
-    }
+    if(operation==="keepout"||operation==="clear-keepout")publishRuntimeKeepoutMask(nextMask,grid);
   };
   const shapeCells=(start:{x:number;y:number},end:{x:number;y:number})=>{
     if(shape==="line")return bresenham(start,end);
@@ -557,6 +560,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   });
   const transformMap=(rotate:boolean)=>{
     if(!grid||loadedDirectory!==mapDirectory)return;
+    if(status.mode_running){setMessage("Map transforms require navigation to be stopped.");return;}
     if(Object.values(translate).some(v=>v.trim()===""||!Number.isFinite(Number(v)))){setMessage("Invalid transform");return;}
     pushHistory();setInitialPose(undefined);setGoalPose(undefined);
     const next={...grid,info:{...grid.info,origin:{...grid.info.origin,position:{...grid.info.origin.position},

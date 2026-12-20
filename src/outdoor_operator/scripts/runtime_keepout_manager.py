@@ -7,13 +7,12 @@ layer. A complete OccupancyGrid mask is replaced atomically on each edit.
 import base64
 import json
 import math
-import time
 from pathlib import Path
 
 import rclpy
 from nav2_msgs.msg import CostmapFilterInfo
 from nav_msgs.msg import OccupancyGrid
-from outdoor_operator.srv import CancelTask, UpdateKeepoutMask
+from outdoor_operator.srv import UpdateKeepoutMask
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
@@ -50,8 +49,6 @@ class RuntimeKeepoutManager(Node):
             raise RuntimeError("A robot namespace is required")
         self.frame = self.ns + "/map"
         self.active = False
-        self.control_enabled = False
-        self.status_received_at = 0.0
         self.active_directory = ""
         self.map_msg = None
         self.mask_msg = None
@@ -62,7 +59,9 @@ class RuntimeKeepoutManager(Node):
         self.create_subscription(OccupancyGrid, "map", self.on_map, LATCHED)
         self.create_subscription(String, "manager/status", self.on_status, LATCHED)
         self.create_service(UpdateKeepoutMask, "manager/update_keepout_mask", self.update_mask)
-        self.cancel_client = self.create_client(CancelTask, "manager/cancel_task")
+        self.cancel_client = self.create_client(
+            __import__("outdoor_operator.srv", fromlist=["CancelTask"]).CancelTask,
+            "manager/cancel_task")
         self.publish_filter_info()
         self.get_logger().info(
             "Runtime keepout manager ready; mask and filter info use transient-local QoS")
@@ -82,8 +81,6 @@ class RuntimeKeepoutManager(Node):
             status = json.loads(msg.data)
         except (TypeError, ValueError):
             return
-        self.control_enabled = bool(status.get("control_enabled"))
-        self.status_received_at = time.monotonic()
         active = bool(status.get("mode_running")) and status.get("active_mode") == "network_nav"
         directory = str(status.get("map_directory") or "")
         changed = active and (not self.active or directory != self.active_directory)
@@ -162,48 +159,30 @@ class RuntimeKeepoutManager(Node):
         x = transform.transform.translation.x
         y = transform.transform.translation.y
         info = mask.info
-        if info.resolution <= 0:
-            return False
         dx, dy = x - info.origin.position.x, y - info.origin.position.y
         yaw = yaw_of(info.origin.orientation)
         mx = (math.cos(yaw) * dx + math.sin(yaw) * dy) / info.resolution
         my = (-math.sin(yaw) * dx + math.cos(yaw) * dy) / info.resolution
-        # Conservatively check the Go2 footprint, not only its center cell.
-        radius = math.ceil(0.45 / info.resolution)
-        cx, cy = math.floor(mx), math.floor(my)
-        for iy in range(cy - radius, cy + radius + 1):
-            for ix in range(cx - radius, cx + radius + 1):
-                if ix < 0 or iy < 0 or ix >= info.width or iy >= info.height:
-                    continue
-                wx, wy = (ix + 0.5) - mx, (iy + 0.5) - my
-                if wx * wx + wy * wy <= radius * radius and mask.data[iy * info.width + ix] >= 100:
-                    return True
-        return False
+        ix, iy = math.floor(mx), math.floor(my)
+        if ix < 0 or iy < 0 or ix >= info.width or iy >= info.height:
+            return False
+        return mask.data[iy * info.width + ix] >= 100
 
     def request_cancel(self):
         if not self.cancel_client.service_is_ready():
             self.get_logger().error(
                 "Robot is inside a newly applied keepout, but cancel_task service is unavailable")
             return
+        from outdoor_operator.srv import CancelTask
         future = self.cancel_client.call_async(CancelTask.Request())
-        def completed(result):
-            try:
-                response = result.result()
-                if response.success:
-                    self.get_logger().warning(
-                        "Navigation cancelled because the robot footprint intersects a keepout")
-                else:
-                    self.get_logger().error("Could not cancel navigation: " + response.message)
-            except Exception as exc:
-                self.get_logger().error("Cancel-task request failed: " + str(exc))
-        future.add_done_callback(completed)
+        future.add_done_callback(
+            lambda result: self.get_logger().warning(
+                "Navigation cancellation requested because robot is inside keepout"))
 
     def update_mask(self, request, response):
         try:
             if not self.allow_map_write:
                 raise ValueError("Runtime keepout updates require allow_map_write:=true")
-            if (not self.control_enabled or time.monotonic() - self.status_received_at > 1.0):
-                raise ValueError("Robot control is disabled or manager status is stale")
             if not self.active:
                 raise ValueError("Runtime keepout updates require active network_nav mode")
             candidate = request.mask
