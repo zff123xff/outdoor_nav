@@ -1,7 +1,7 @@
 """Safety decisions without starting ROS or hardware."""
 import unittest
 from types import SimpleNamespace
-from nav_coordination.core import Freshness, TaskLease, VelocityGate, finite_twist
+from nav_coordination.core import Freshness, TaskLease, VelocityGate, finite_twist, gps_fix_quality
 
 
 class CoordinationCoreTests(unittest.TestCase):
@@ -25,6 +25,26 @@ class CoordinationCoreTests(unittest.TestCase):
         self.assertIn('ODOM_STALE', state.check(11.1)[1])
         state.localization_ok = False
         self.assertIn('LOCALIZATION_NOT_READY', state.check(10.5)[1])
+
+
+    def test_gps_fix_quality_rejects_no_fix_and_invalid_coordinates(self):
+        unknown = 0
+        covariance = [0.0] * 9
+        self.assertFalse(gps_fix_quality(-1, 30.0, 120.0, 10.0, unknown,
+                                         covariance, unknown, 2.5, False)[0])
+        self.assertFalse(gps_fix_quality(0, float('nan'), 120.0, 10.0, unknown,
+                                         covariance, unknown, 2.5, False)[0])
+
+    def test_gps_covariance_accuracy_gate(self):
+        known = 2
+        covariance = [1.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 9.0]
+        self.assertTrue(gps_fix_quality(0, 30.0, 120.0, 10.0, known,
+                                        covariance, 0, 2.5, True)[0])
+        covariance[4] = 16.0
+        self.assertFalse(gps_fix_quality(0, 30.0, 120.0, 10.0, known,
+                                         covariance, 0, 2.5, True)[0])
+        self.assertFalse(gps_fix_quality(0, 30.0, 120.0, 10.0, 0,
+                                         [0.0] * 9, 0, 2.5, True)[0])
 
     def test_indoor_mode_rejects_legacy_road_tasks(self):
         lease = TaskLease('network_nav', 2.0)

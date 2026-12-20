@@ -275,6 +275,8 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
   // instead of /{ns}/mavros/odom. Empty string disables the fallback.
   local_odom_fallback_topic_ = declare_parameter("local_odom_fallback_topic", std::string("odom"));
   odom_timeout_s_ = declare_parameter("odom_timeout_s", 2.0);
+  odom_max_age_s_ = declare_parameter("odom_max_age_s", 1.0);
+  odom_future_tolerance_s_ = declare_parameter("odom_future_tolerance_s", 0.2);
   odom_watchdog_period_s_ = declare_parameter("odom_watchdog_period_s", 1.0);
   goal_input_topic_ = declare_parameter("goal_input_topic", std::string("gp_goal"));
   target_detected_topic_ = declare_parameter("target_detected_topic", std::string("target_detected"));
@@ -449,7 +451,64 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
 void InputBridgeNode::onOdom(
   const nav_msgs::msg::Odometry::SharedPtr msg, OdomSource source)
 {
-  // Source selection: the primary topic (mavros/odom) wins as soon as it
+  if (!msg) {return;}
+
+  // Validate the complete message before it can select a source or refresh
+  // the watchdog. A received packet is not a healthy odometry sample.
+  const auto & p = msg->pose.pose.position;
+  const auto & q_msg = msg->pose.pose.orientation;
+  const auto & v = msg->twist.twist.linear;
+  const auto & w = msg->twist.twist.angular;
+  const std::array<double, 13> values = {
+    p.x, p.y, p.z, q_msg.x, q_msg.y, q_msg.z, q_msg.w,
+    v.x, v.y, v.z, w.x, w.y, w.z};
+  if (!std::all_of(values.begin(), values.end(), [](double x) {return std::isfinite(x);})) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+      "Rejecting odometry containing NaN/Inf");
+    return;
+  }
+  const double q_norm_sq = q_msg.x*q_msg.x + q_msg.y*q_msg.y +
+    q_msg.z*q_msg.z + q_msg.w*q_msg.w;
+  if (q_norm_sq < 0.5 || q_norm_sq > 1.5) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+      "Rejecting odometry with invalid quaternion norm %.6f", q_norm_sq);
+    return;
+  }
+  if (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+      "Rejecting odometry with zero timestamp");
+    return;
+  }
+  const rclcpp::Time stamp(msg->header.stamp, get_clock()->get_clock_type());
+  const double stamp_age_s = (now() - stamp).seconds();
+  if (!std::isfinite(stamp_age_s) || stamp_age_s > odom_max_age_s_ ||
+    stamp_age_s < -odom_future_tolerance_s_)
+  {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+      "Rejecting stale/future odometry (age=%.3f s, max_age=%.3f s)",
+      stamp_age_s, odom_max_age_s_);
+    return;
+  }
+
+  auto normalize_frame = [](std::string frame) {
+    while (!frame.empty() && frame.front() == '/') frame.erase(frame.begin());
+    return frame;
+  };
+  if (normalize_frame(msg->header.frame_id) != tf_frame_id_) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+      "Odometry parent frame '%s' does not match configured '%s'; rejecting sample",
+      msg->header.frame_id.c_str(), tf_frame_id_.c_str());
+    return;
+  }
+  const std::string source_frame = normalize_frame(msg->child_frame_id);
+  if (source_frame != tf_child_frame_id_ && source_frame != tf_imu_frame_id_) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+      "Odometry child frame '%s' must be '%s' or '%s'; rejecting sample",
+      msg->child_frame_id.c_str(), tf_child_frame_id_.c_str(), tf_imu_frame_id_.c_str());
+    return;
+  }
+
+
   // delivers a message and keeps winning.
   //
   // The fallback topic (odom) is used ONLY when the primary is really
@@ -493,40 +552,14 @@ void InputBridgeNode::onOdom(
     }
   }
 
-  const uint64_t previous = odom_count_.fetch_add(1, std::memory_order_relaxed);
-  last_odom_ns_.store(steadyNowNs(), std::memory_order_relaxed);
-  if (previous == 0) {
-    RCLCPP_INFO(
-      get_logger(),
-      "Odometry received on '%s' - broadcasting the %s -> %s TF.",
-      active_odom_source_ == OdomSource::Primary ?
-      odom_sub_->get_topic_name() :
-      (odom_fallback_sub_ ? odom_fallback_sub_->get_topic_name() : ""),
-      tf_frame_id_.c_str(), tf_child_frame_id_.c_str());
-  }
-
-  if (!tf_broadcaster_) {
-    return;
-  }
-  auto normalize_frame = [](std::string frame) {
-    while (!frame.empty() && frame.front() == '/') frame.erase(frame.begin());
-    return frame;
-  };
-  if (normalize_frame(msg->header.frame_id) != tf_frame_id_) {
-    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-      "Odometry parent frame '%s' does not match configured '%s'; not broadcasting TF",
-      msg->header.frame_id.c_str(), tf_frame_id_.c_str());
-    return;
-  }
-  const std::string source_frame = normalize_frame(msg->child_frame_id);
-  if (source_frame != tf_child_frame_id_ && source_frame != tf_imu_frame_id_) {
-    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-      "Odometry child frame '%s' must be '%s' or FAST-LIO frame '%s'; not broadcasting TF",
-      msg->child_frame_id.c_str(), tf_child_frame_id_.c_str(), tf_imu_frame_id_.c_str());
-    return;
-  }
+  if (!tf_broadcaster_) {return;}
   tf2::Transform odom_source;
-  tf2::fromMsg(msg->pose.pose, odom_source);
+  auto normalized_pose = msg->pose.pose;
+  tf2::Quaternion normalized_q(
+    q_msg.x / std::sqrt(q_norm_sq), q_msg.y / std::sqrt(q_norm_sq),
+    q_msg.z / std::sqrt(q_norm_sq), q_msg.w / std::sqrt(q_norm_sq));
+  normalized_pose.orientation = tf2::toMsg(normalized_q);
+  tf2::fromMsg(normalized_pose, odom_source);
   tf2::Transform odom_base = odom_source;
   tf2::Transform base_from_imu;
   if (source_frame == tf_imu_frame_id_) {
@@ -600,6 +633,15 @@ void InputBridgeNode::onOdom(
   t.child_frame_id = tf_child_frame_id_;
   t.transform = tf2::toMsg(odom_base);
   tf_broadcaster_->sendTransform(t);
+
+  // Only a sample that passed validation and reached the TF broadcaster
+  // refreshes the odometry watchdog.
+  const uint64_t previous = odom_count_.fetch_add(1, std::memory_order_relaxed);
+  last_odom_ns_.store(steadyNowNs(), std::memory_order_relaxed);
+  if (previous == 0) {
+    RCLCPP_INFO(get_logger(), "Valid odometry is broadcasting %s -> %s",
+      tf_frame_id_.c_str(), tf_child_frame_id_.c_str());
+  }
 }
 
 void InputBridgeNode::checkOdomHealth()

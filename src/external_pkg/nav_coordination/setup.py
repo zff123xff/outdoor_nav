@@ -7,6 +7,7 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/nav_coordination']),
         ('share/nav_coordination', ['package.xml']),
         ('share/nav_coordination/launch', ['launch/coordination.launch.py']),
+        ('share/nav_coordination/config', ['config/gps_health.yaml']),
     ],
     install_requires=['setuptools'], zip_safe=True,
     maintainer='outdoor_nav', maintainer_email='todo@example.com',

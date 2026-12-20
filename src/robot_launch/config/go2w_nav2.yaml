@@ -231,6 +231,8 @@ nav2_input_bridge:
     # Odometry watchdog: how long a gap in the odom stream is tolerated
     # before the node reports that the odom->base_link TF is gone.
     odom_timeout_s: 2.0
+    odom_max_age_s: 1.0
+    odom_future_tolerance_s: 0.2
     odom_watchdog_period_s: 1.0
 
   #三界
