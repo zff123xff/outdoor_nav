@@ -26,7 +26,7 @@ class AutoSetGpOrigin(Node):
         self.lat = self.declare_parameter("latitude", 0.0).value
         self.lon = self.declare_parameter("longitude", 0.0).value
         self.alt = self.declare_parameter("altitude", 0.0).value
-        self.delay_s = self.declare_parameter("startup_delay_s", 10.0).value
+        self.delay_s = self.declare_parameter("startup_delay_s", 0.0).value
         self.tolerance_deg = self.declare_parameter("verify_tolerance_deg", 1e-6).value
         self.max_retries = self.declare_parameter("max_retries", 3).value
         self.verify_timeout_s = self.declare_parameter("verify_timeout_s", 5.0).value

@@ -6,6 +6,6 @@
     fcu_state_timeout_s: 1.0
     gps_min_valid_duration_s: 3.0
     gps_max_horizontal_accuracy_m: 2.5
-    # MAVROS/PX4 may not populate NavSatFix covariance on every firmware.
-    # When covariance is present it is always checked against the limit.
+    # Production GPS mode fails closed when covariance is unknown.
+    # Confirm MAVROS exposes PX4 horizontal accuracy before relaxing this gate.
     require_gps_covariance: true
