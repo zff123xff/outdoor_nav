@@ -31,6 +31,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "builtin_interfaces/msg/duration.hpp"
@@ -50,6 +51,53 @@ using std::placeholders::_1;
 
 namespace nav2_navfn_planner
 {
+
+namespace
+{
+double poseYaw(const geometry_msgs::msg::Quaternion & q)
+{
+  const double n = q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z;
+  if (!std::isfinite(n) || n < 1e-12) {return std::numeric_limits<double>::quiet_NaN();}
+  return std::atan2(2.*(q.w*q.z + q.x*q.y), n - 2.*(q.y*q.y + q.z*q.z));
+}
+
+// Convert the exact footprint-check heading sequence into the published Path.
+// The first physical pose and requested terminal orientation are retained.
+bool orientGuide(
+  const geometry_msgs::msg::Pose & start, double resolution, nav_msgs::msg::Path & path)
+{
+  if (path.poses.empty()) {return false;}
+  std::vector<sweep::Pose> points;
+  points.reserve(path.poses.size()+1);
+  points.push_back({start.position.x,start.position.y,poseYaw(start.orientation)});
+  for (const auto & p : path.poses) {
+    points.push_back({p.pose.position.x,p.pose.position.y,poseYaw(p.pose.orientation)});
+  }
+  const auto oriented = sweep::tangentPath(points,resolution);
+  if (oriented.empty()) {return false;}
+  std::vector<geometry_msgs::msg::PoseStamped> poses;
+  poses.reserve(oriented.size());
+  for (size_t i = 0; i < oriented.size(); ++i) {
+    geometry_msgs::msg::PoseStamped pose;
+    pose.header = path.header;
+    pose.pose.position.x = oriented[i].x;
+    pose.pose.position.y = oriented[i].y;
+    pose.pose.position.z = i < 2 ? start.position.z :
+      path.poses[std::min(i-2,path.poses.size()-1)].pose.position.z;
+    pose.pose.orientation = nav2_util::geometry_utils::orientationAroundZAxis(oriented[i].yaw);
+    if (!poses.empty()) {
+      const auto & prev = poses.back().pose;
+      // Avoid redundant identical poses, but never remove same-XY turns.
+      if (prev.position.x == pose.pose.position.x && prev.position.y == pose.pose.position.y &&
+        prev.position.z == pose.pose.position.z &&
+        prev.orientation == pose.pose.orientation) {continue;}
+    }
+    poses.push_back(pose);
+  }
+  path.poses = std::move(poses);
+  return !path.poses.empty();
+}
+}  // namespace
 
 NavfnPlanner::NavfnPlanner()
 : tf_(nullptr), costmap_(nullptr)
@@ -202,10 +250,14 @@ nav_msgs::msg::Path NavfnPlanner::createPlan(
       RCLCPP_WARN(logger_, "%s: failed to create plan with tolerance %.2f.", name_.c_str(), tolerance_);
       break;
     }
-    if (!check_footprint_) {break;}
     geometry_msgs::msg::Point conflict;
     std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> guard(*costmap_->getMutex());
-    if (checkFootprint(start.pose, path, conflict)) {break;}
+    if (!orientGuide(start.pose, costmap_->getResolution(), path)) {
+      path.poses.clear();
+      RCLCPP_WARN(logger_, "[NAVFN_INVALID_GUIDE] cannot construct finite pose sequence");
+      break;
+    }
+    if (!check_footprint_ || checkFootprint(start.pose, path, conflict)) {break;}
     path.poses.clear();
     if (!std::isfinite(conflict.x) || attempt == footprint_retries_) {break;}
     conflicts.push_back(conflict);
@@ -236,23 +288,17 @@ bool NavfnPlanner::checkFootprint(
     a = std::max(a, std::abs(p.x));
     b = std::max(b, std::abs(p.y));
   }
-  const auto yaw = [](const geometry_msgs::msg::Quaternion & q) {
-      const double n = q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z;
-      if (!std::isfinite(n) || n < 1e-12) {return std::numeric_limits<double>::quiet_NaN();}
-      return std::atan2(2.*(q.w*q.z + q.x*q.y), n - 2.*(q.y*q.y + q.z*q.z));
-    };
   std::vector<sweep::Pose> points;
   points.reserve(path.poses.size()+1);
-  points.push_back({start.position.x, start.position.y, yaw(start.orientation)});
+  points.push_back({start.position.x, start.position.y, poseYaw(start.orientation)});
   for (const auto & p : path.poses) {
-    points.push_back({p.pose.position.x, p.pose.position.y, 0.});
+    points.push_back({p.pose.position.x, p.pose.position.y,poseYaw(p.pose.orientation)});
   }
-  points.back().yaw = yaw(path.poses.back().pose.orientation);
   const sweep::Grid grid{costmap_->getCharMap(), int(costmap_->getSizeInCellsX()),
     int(costmap_->getSizeInCellsY()), costmap_->getOriginX(), costmap_->getOriginY(),
     costmap_->getResolution(), allow_unknown_};
   sweep::Hit hit;
-  if (sweep::check(grid, points, a, b, hit)) {return true;}
+  if (sweep::checkOriented(grid, points, a, b, hit)) {return true;}
   RCLCPP_WARN(logger_, "[NAVFN_FOOTPRINT_BLOCKED] reason=%s pose=(%.3f,%.3f,%.3f) cell=(%d,%d)",
     hit.reason, hit.pose.x, hit.pose.y, hit.pose.yaw, hit.x, hit.y);
   if (hit.x >= 0) {

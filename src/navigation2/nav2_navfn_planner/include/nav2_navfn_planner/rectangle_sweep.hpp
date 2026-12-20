@@ -75,10 +75,39 @@ inline bool segment(
   return segment(g,p,mid,a,b,hit,depth+1) && segment(g,mid,q,a,b,hit,depth+1);
 }
 
-// path contains the actual start followed by all emitted NavFn positions.
-// Incoming and outgoing headings are estimated over a short chord to avoid
-// assigning a grid rounding artefact as the initial or terminal heading.
-inline bool check(const Grid & g, const std::vector<Pose> & path, double a, double b, Hit & hit)
+// Materialize the same pose sequence that the legacy NavFn footprint check
+// inferred: actual start, tangent headings (including start and end), actual
+// terminal yaw. A short chord avoids headings from grid-rounding artefacts.
+// Keep the endpoint rotations explicit so consumers do not invent a different
+// swept motion by interpolating only the endpoint orientations.
+inline std::vector<Pose> tangentPath(const std::vector<Pose> & path, double res)
+{
+  if (path.empty() || !(res > 0.) || !std::isfinite(res)) {return {};}
+  for (const auto & p : path) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.yaw)) {return {};}
+  }
+  std::vector<Pose> oriented;
+  oriented.reserve(path.size()+2);
+  oriented.push_back(path.front());
+  for (size_t i = 0; i < path.size(); ++i) {
+    size_t lo = i, hi = i;
+    const auto near = [&](size_t k) {
+        return std::hypot(path[k].x-path[i].x,path[k].y-path[i].y) < 2.*res;
+      };
+    while (lo > 0 && near(lo)) {--lo;}
+    while (hi+1 < path.size() && near(hi)) {++hi;}
+    const double dx = path[hi].x-path[lo].x, dy = path[hi].y-path[lo].y;
+    Pose next = path[i];
+    next.yaw = std::hypot(dx,dy) > 1e-8 ? std::atan2(dy,dx) : oriented.back().yaw;
+    oriented.push_back(next);
+  }
+  oriented.push_back(path.back());
+  return oriented;
+}
+
+// Validate the actual emitted orientations without overriding any of them.
+inline bool checkOriented(
+  const Grid & g, const std::vector<Pose> & path, double a, double b, Hit & hit)
 {
   if (!g.data || g.width < 1 || g.height < 1 || !(g.res > 0.) || !std::isfinite(g.res) ||
     !std::isfinite(g.ox) || !std::isfinite(g.oy) || path.empty() ||
@@ -86,22 +115,16 @@ inline bool check(const Grid & g, const std::vector<Pose> & path, double a, doub
   for (const auto & p : path) {
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.yaw)) {return false;}
   }
-  Pose prev = path.front();
-  if (!clear(g,prev,a,b,0.,hit)) {return false;}
-  for (size_t i = 0; i < path.size(); ++i) {
-    size_t lo = i, hi = i;
-    const auto near = [&](size_t k) {
-        return std::hypot(path[k].x-path[i].x,path[k].y-path[i].y) < 2.*g.res;
-      };
-    while (lo > 0 && near(lo)) {--lo;}
-    while (hi+1 < path.size() && near(hi)) {++hi;}
-    const double dx = path[hi].x-path[lo].x, dy = path[hi].y-path[lo].y;
-    Pose next = path[i];
-    next.yaw = std::hypot(dx,dy) > 1e-8 ? std::atan2(dy,dx) : prev.yaw;
-    if (!segment(g,prev,next,a,b,hit)) {return false;}
-    prev = next;
+  if (!clear(g,path.front(),a,b,0.,hit)) {return false;}
+  for (size_t i = 1; i < path.size(); ++i) {
+    if (!segment(g,path[i-1],path[i],a,b,hit)) {return false;}
   }
-  return segment(g,prev,path.back(),a,b,hit);
+  return true;
+}
+
+inline bool check(const Grid & g, const std::vector<Pose> & path, double a, double b, Hit & hit)
+{
+  return checkOriented(g,tangentPath(path,g.res),a,b,hit);
 }
 }  // namespace sweep
 }  // namespace nav2_navfn_planner
