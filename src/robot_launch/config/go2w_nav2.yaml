@@ -42,7 +42,7 @@ controller_server:
     min_theta_velocity_threshold: 0.001
     failure_tolerance: 5.0
     navigation_data_timeout: 3.0
-    max_pose_age: 0.3  # continuous local odometry in PCD mode
+    max_pose_age: 1.5  # continuous local odometry in PCD mode
     max_global_correction_age: 2.0  # also bounded by the backend observation deadline
     progress_checker_plugin: "progress_checker"
     current_goal_checker: "general_goal_checker"
@@ -266,7 +266,7 @@ local_costmap:
         evidence_clear_frames: 2  # consecutive distinct scans crossing the same Z band
         evidence_clear_max_gap_s: 1.0  # range scaling applies only in legacy mode
         evidence_clear_height_tolerance: 0.05  # half-width of each actual 10 cm odom-Z voxel
-        evidence_max_scan_age_s: 0.5  # stale scan makes costmap not current
+        evidence_max_scan_age_s: 1.3  # stale scan makes costmap not current
         evidence_self_filter_enabled: false  # enable only after measuring physical body Z bounds
         evidence_self_min_z: 0.0  # base_link metres; uncalibrated
         evidence_self_max_z: 0.0
@@ -293,7 +293,7 @@ local_costmap:
           marking: true
           data_type: "PointCloud2"
           observation_persistence: 0.0  # only the latest scan, no history replay
-          expected_update_rate: 0.5  # seconds between successful buffered observations
+          expected_update_rate: 1.3  # seconds between successful buffered observations
       always_send_full_costmap: true
   local_costmap_client:
     ros__parameters:
@@ -320,9 +320,9 @@ nav2_input_bridge:
     odom_watchdog_period_s: 1.0
 
   #三界
-    reference_latitude: 32.511426
-    reference_longitude: 118.104505
-    reference_altitude: 262.929
+    #reference_latitude: 32.511426
+    #reference_longitude: 118.104505
+    #reference_altitude: 262.929
 
 
 #乌兰察布
@@ -340,9 +340,10 @@ nav2_input_bridge:
 #    reference_longitude: 120.8338169
 #    reference_altitude: 12.318126322268082
 
-#    reference_latitude: 30.7939518
-#    reference_longitude: 120.8104288
-#    reference_altitude: 12.07629405266946
+    reference_latitude: 30.8135729
+    reference_longitude: 120.8344527
+    reference_altitude: 9.66759603577749
+
     goal_input_topic: "gp_goal"
     target_detected_topic: "target_detected"
     goal_output_topic: "goal_pose"

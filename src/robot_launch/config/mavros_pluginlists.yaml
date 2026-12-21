@@ -17,3 +17,9 @@
       # nav2_input_bridge），不用 PX4 机载航点，故这里不加载 waypoint。
       # 如确需 waypoint，请先用 apt 升级 mavros（2026-08-04 之后的构建已无此冲突）。
 
+/**/local_position:
+  ros__parameters:
+    frame_id: "robot_1/odom"
+    tf.frame_id: "robot_1/odom"
+    tf.child_frame_id: "robot_1/base_link"
+    tf.send: false

@@ -48,20 +48,16 @@ def generate_launch_description():
         package="mavros",
         executable="mavros_node",
         name="mavros",
-        namespace=ns,
+        namespace=[ns, TextSubstitution(text="/mavros")],
         output="screen",
         remappings=[
             # Keep the existing MAVROS compatibility remap.
             ("mavros/global", "mavros/global_position/global"),
+            ("local_position/odom", "odom"),
             # MAVROS creates plugin nodes (for example sys and
             # global_position) in the robot namespace. Route their public
             # interfaces into the legacy /<robot_namespace>/mavros namespace
             # expected by mavros_global_rate and the navigation stack.
-            ("sys:state", "mavros/state"),
-            ("global_position:global_position/global",
-             "mavros/global_position/global"),
-            # Keep the helper's MessageInterval service lookup consistent too.
-            ("sys:set_message_interval", "mavros/set_message_interval"),
         ],
         parameters=[
             {"fcu_url": fcu_url},
@@ -82,8 +78,9 @@ def generate_launch_description():
                 "local_position.tf.frame_id": [ns, TextSubstitution(text='/odom')],
                 "local_position.tf.child_frame_id": [ns, TextSubstitution(text='/base_link')],
             },
-            pluginlists_yaml,
             config_yaml,
+            pluginlists_yaml,
+            
             # The input bridge is the sole odom -> base_link broadcaster in
             # GPS mode. Apply this after user/plugin YAML so MAVROS cannot
             # silently re-enable its duplicate TF publisher.
