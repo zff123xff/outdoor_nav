@@ -1,4 +1,4 @@
-""""Custom MAVROS PX4 launch that supports a per-robot namespace."""
+"""Custom MAVROS PX4 launch that supports a per-robot namespace."""
 
 import os
 
@@ -55,11 +55,13 @@ def generate_launch_description():
             ("mavros/global", "mavros/global_position/global"),
             # MAVROS creates plugin nodes (for example sys and
             # global_position) in the robot namespace. Route their public
-            # outputs into the legacy /<robot_namespace>/mavros interface
+            # interfaces into the legacy /<robot_namespace>/mavros namespace
             # expected by mavros_global_rate and the navigation stack.
             ("sys:state", "mavros/state"),
             ("global_position:global_position/global",
              "mavros/global_position/global"),
+            # Keep the helper's MessageInterval service lookup consistent too.
+            ("sys:set_message_interval", "mavros/set_message_interval"),
         ],
         parameters=[
             {"fcu_url": fcu_url},
