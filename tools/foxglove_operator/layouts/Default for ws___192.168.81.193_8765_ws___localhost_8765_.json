@@ -154,15 +154,11 @@
         },
         {
           "title": "运行日志",
-          "layout": "RosOut!runlogs"
+          "layout": "outdoor-nav-studio.runtime-logs!runlogs"
         }
       ]
     },
-    "RosOut!runlogs": {
-      "topicToRender": "/rosout",
-      "minLogLevel": 2,
-      "searchTerms": []
-    }
+    "outdoor-nav-studio.runtime-logs!runlogs": {}
   },
   "layout": {
     "direction": "row",

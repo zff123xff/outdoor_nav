@@ -116,24 +116,23 @@ replay and target-device load validation.
 
 ## Live ROS logs
 
-The starter layout includes a **运行日志** (Live logs) tab using the native
-Foxglove Log panel on the global `/rosout` topic. It defaults to INFO and
-above, with no text filter. Use the panel settings to select node/logger
-names and minimum severity (including DEBUG), and use the search box for
-message tags such as `TEB_STAGE_PERF` or `FAST_LIO_SCHED`.
-The bridge already allows `/rosout`; no new topics, services or changes to
-robot permissions are needed. ROS logs from other namespaces may appear
-as well; select the relevant names in the panel settings. The individual
-manager status and manager/log raw-message panels remain separate.
+Both starter layouts include a **运行日志** (Live logs) tab using the
+extension's dedicated `runtime-logs` panel on the global `/rosout` topic.
+Use the top-row node/logger and exact severity dropdowns together with the
+keyword field (for example, `TEB_STAGE_PERF` or `FAST_LIO_SCHED`).
+The dropdowns are populated from the most recent 1,500 received logs;
+filters do not change the ROS subscription or publication level.
+The auto-scroll checkbox can be disabled to inspect older retained logs.
+The individual manager status and manager/log panels remain separate.
 
-Pull the updated layout on the workstation and import
-`layouts/robot_1.json` again, or add a native Log panel to an existing
-customized layout and set its topic to `/rosout`. This layout-only change
-requires no extension rebuild or robot-side restart. The panel shows live
-ROS log messages received through the connection, not historical journal
-files, arbitrary process stdout/stderr or launch exceptions which were not
-published to ROS. Lowering the display threshold does not enable DEBUG
-publication on the robot.
+After pulling the update, run `npm run build` and `npm run local-install`
+in this directory, restart Foxglove and reimport `layouts/robot_1.json`.
+To keep an existing customized layout, replace the native Log panel in
+its Live logs tab with the extension panel `runtime-logs` instead.
+The bridge already allows `/rosout`; no robot-side rebuild or restart is
+needed. The global topic may include other robot namespaces.
+The panel displays live ROS logs, not historical journal files or arbitrary
+process stdout/stderr. Selecting DEBUG does not enable DEBUG publication.
 
 ## Optional boot integration (after read-only acceptance)
 
