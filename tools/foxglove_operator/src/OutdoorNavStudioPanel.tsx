@@ -16,7 +16,29 @@ type RoadNode = { id: string; x: number; y: number; z: number; attributes: Recor
 type RoadEdge = { id: string; from: string; to: string; width_m: number; speed_limit_mps: number; direction: "both" | "forward" | "reverse"; attributes: Record<string, unknown> };
 type RoadGraph = { version: 1; frame_id: string; nodes: RoadNode[]; edges: RoadEdge[] };
 type Snapshot = { grid: Grid; mask: number[]; graph: RoadGraph };
-type LogRow = { level: string; message: string };
+const LOG_LEVELS = ["DEBUG","INFO","WARN","ERROR","FATAL","UNKNOWN"] as const;
+type LogLevel = typeof LOG_LEVELS[number];
+type LogRow = { id: number; node: string; level: LogLevel; message: string };
+const MAX_LOG_ROWS = 1500;
+
+function normalizeLogLevel(level: unknown): LogLevel {
+  switch(typeof level==="string"?level.trim().toUpperCase():level){
+    case 10: case "10": case "DEBUG": return "DEBUG";
+    case 20: case "20": case "INFO": return "INFO";
+    case 30: case "30": case "WARN": case "WARNING": return "WARN";
+    case 40: case "40": case "ERROR": return "ERROR";
+    case 50: case "50": case "FATAL": return "FATAL";
+    default: return "UNKNOWN";
+  }
+}
+function parseLogRow(value: unknown, id: number, managerNode?: string): LogRow|undefined {
+  if(!value||typeof value!=="object")return undefined;
+  const row=value as Record<string,unknown>;
+  const node=managerNode??row.name;
+  const message=managerNode===undefined?row.msg:row.message;
+  if(typeof node!=="string"||!node.trim()||typeof message!=="string")return undefined;
+  return {id,node,level:normalizeLogLevel(row.level),message};
+}
 type DraftPick = { kind: "initialpose" | "goal"; directory: string; pcd: string; x: number; y: number; yaw_deg: number };
 
 const styles: Record<string, CSSProperties> = {
@@ -83,6 +105,12 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [graphRevision,setGraphRevision]=useState("");
   const [backendStatus,setBackendStatus]=useState("unknown");
   const [logs,setLogs]=useState<LogRow[]>([]);
+  const [logNode,setLogNode]=useState("");
+  const [logLevel,setLogLevel]=useState<""|LogLevel>("");
+  const logSequence=useRef(0);
+  const logNodes=useMemo(()=>Array.from(new Set([...logs.map(row=>row.node),...(logNode?[logNode]:[])])).sort(),[logs,logNode]);
+  const filteredLogs=useMemo(()=>logs.filter(row=>
+    (!logNode||row.node===logNode)&&(!logLevel||row.level===logLevel)),[logs,logNode,logLevel]);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("Connect to the robot Foxglove WebSocket bridge.");
   const [mode,setMode]=useState("network_nav");
@@ -165,12 +193,18 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   };
 
   useLayoutEffect(()=>{
-    context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"},{topic:"/"+ns+"/operator/selection"}]);
+    context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/rosout"},{topic:"/"+ns+"/backend_status"},{topic:"/"+ns+"/operator/selection"}]);
     context.watch("currentFrame");
     context.watch("topics");
     context.onRender=(renderState,done)=>{
-      try{
-        for(const event of renderState.currentFrame??[]){
+      const incomingLogs: LogRow[]=[];
+      for(const event of renderState.currentFrame??[]){
+        try{
+          if(event.topic==="/rosout"){
+            const row=parseLogRow(event.message,logSequence.current++);
+            if(row)incomingLogs.push(row);
+            continue;
+          }
           const msg=event.message as {data?:string};
           if(typeof msg.data!=="string")continue;
           if(event.topic==="/"+ns+"/manager/status"){
@@ -180,11 +214,12 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           }else if(event.topic==="/"+ns+"/operator/selection")setDraftPick(JSON.parse(msg.data) as DraftPick);
           else if(event.topic==="/"+ns+"/backend_status")setBackendStatus(msg.data);
           else if(event.topic==="/"+ns+"/manager/log"){
-            const row=JSON.parse(msg.data) as LogRow;
-            setLogs(old=>[...old,row].slice(-150));
+            const row=parseLogRow(JSON.parse(msg.data),logSequence.current++,ns+".manager");
+            if(row)incomingLogs.push(row);
           }
-        }
-      }catch(error){setMessage(String(error));}
+        }catch(error){setMessage(String(error));}
+      }
+      if(incomingLogs.length)setLogs(old=>[...old,...incomingLogs].slice(-MAX_LOG_ROWS));
       done();
     };
     return ()=>{context.onRender=undefined;context.subscribe([]);};
@@ -808,13 +843,24 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     </div>}
 
     {tab==="logs"&&<div style={styles.panel}>
-      <div style={styles.row}><strong>机器人管理日志</strong><button style={styles.button} onClick={()=>setLogs([])}>清空</button></div>
+      <div style={styles.row}><strong>运行日志</strong><span style={styles.muted}>{filteredLogs.length} / {logs.length} 条（最多保留 {MAX_LOG_ROWS} 条）</span><button style={styles.button} onClick={()=>setLogs([])}>清空</button></div>
+      <div style={styles.row}>
+        <label style={styles.field}>节点 / Logger<select style={styles.input} value={logNode} onChange={e=>setLogNode(e.target.value)}>
+          <option value="">全部节点</option>
+          {logNodes.map(node=><option key={node} value={node}>{node}</option>)}
+        </select></label>
+        <label style={styles.field}>日志等级（精确匹配）<select style={styles.input} value={logLevel} onChange={e=>setLogLevel(e.target.value as ""|LogLevel)}>
+          <option value="">全部等级</option>
+          {LOG_LEVELS.map(level=><option key={level} value={level}>{level}</option>)}
+        </select></label>
+        <button style={styles.button} onClick={()=>{setLogNode("");setLogLevel("");}}>重置筛选</button>
+      </div>
       <div style={{maxHeight:520,overflow:"auto",fontFamily:"monospace",fontSize:11}}>
-        {logs.map((row,index)=><div key={index} style={{padding:"3px 0",borderBottom:"1px solid var(--color-border, #8993a3)",
-          color:row.level==="error"?"#ef4444":row.level==="warning"?"#d97706":"var(--color-text-primary, inherit)"}}>
-          {row.level.toUpperCase()} {row.message}
+        {filteredLogs.map(row=><div key={row.id} style={{padding:"3px 0",borderBottom:"1px solid var(--color-border, #8993a3)",whiteSpace:"pre-wrap",overflowWrap:"anywhere",
+          color:row.level==="ERROR"||row.level==="FATAL"?"#ef4444":row.level==="WARN"?"#d97706":"var(--color-text-primary, inherit)"}}>
+          [{row.level}] [{row.node}] {row.message}
         </div>)}
-        {!logs.length&&<div style={styles.muted}>尚未收到管理节点日志。</div>}
+        {!filteredLogs.length&&<div style={styles.muted}>{logs.length?"没有符合当前筛选条件的日志。":"尚未收到 /rosout 或管理节点日志。"}</div>}
       </div>
     </div>}
 
