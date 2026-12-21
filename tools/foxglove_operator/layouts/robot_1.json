@@ -119,6 +119,10 @@
           "layout": "3D!3uzxvs8"
         },
         {
+          "title": "实时建图",
+          "layout": "3D!mappingcloud"
+        },
+        {
           "title": "诊断与日志",
           "layout": {
             "direction": "column",
@@ -156,6 +160,69 @@
       "topicToRender": "/rosout",
       "minLogLevel": 2,
       "searchTerms": []
+    },
+    "3D!mappingcloud": {
+      "topics": {
+        "/robot_1/slam/mapping_cloud": {
+          "visible": true,
+          "decayTime": 0
+        },
+        "/robot_1/operator/live_cloud": {
+          "visible": false,
+          "decayTime": 0
+        }
+      },
+      "layers": {
+        "96d7cb16-1b4a-4bbf-8b0e-b9f5c1ba2240": {
+          "layerId": "foxglove.Grid",
+          "instanceId": "96d7cb16-1b4a-4bbf-8b0e-b9f5c1ba2240"
+        }
+      },
+      "cameraState": {
+        "perspective": true,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 45,
+        "near": 0.01,
+        "far": 5000,
+        "distance": 20,
+        "phi": 45
+      },
+      "followMode": "follow-none",
+      "scene": {},
+      "transforms": {
+        "frame:robot_1/base_link": {
+          "visible": true
+        },
+        "frame:robot_1/odom": {
+          "visible": true
+        },
+        "frame:robot_1/operator_preview": {
+          "visible": false
+        }
+      },
+      "publish": {
+        "type": "pose_estimate",
+        "poseTopic": "/robot_1/operator/pick_goal",
+        "pointTopic": "/robot_1/operator/pick_point_disabled",
+        "poseEstimateTopic": "/robot_1/operator/pick_initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "synchronize": false,
+      "imageMode": {},
+      "followTf": "robot_1/map",
+      "fixedFrame": "robot_1/map"
     }
   },
   "layout": {

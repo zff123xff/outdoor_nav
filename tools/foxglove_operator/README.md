@@ -91,6 +91,26 @@ Raw heavy topics are not in the operator's WebSocket allowlist. Live
 relays publish new samples only; static previews are intentionally latched.
 QoS/actual topic types and rendering behavior must be checked on the robot.
 
+## Live incremental mapping
+
+Use the **实时建图** tab during lidar_mapping. It displays complete replacement
+snapshots from `/<namespace>/slam/mapping_cloud` in the map frame (not an
+accumulation of raw scans in the frontend). The old static preview is not
+visible in this tab, so cleared voxels are not drawn again by an overlay.
+Enable the optional live scan layer only to inspect current returns.
+The static preview/initial pose tools remain in the map and path tab.
+
+The mapping backend replays accepted keyframes at low cadence in a separate
+worker using the same multi-keyframe hit/free policy as the saved PCD.
+New static points require confirmation, so early scans can be absent from
+the static preview. Five qualifying distinct free keyframes are required by
+the default policy to clear an old voxel; unseen or occluded cells are kept.
+The publish limit is 50,000 points, not a map storage limit. A slow replay
+reduces preview update frequency; it does not queue more replay work.
+Rebuild lio_backend and outdoor_operator, restart operator (not hardware),
+and reimport the starter layout. Do not enable normal robot motion before
+replay and target-device load validation.
+
 ## Live ROS logs
 
 The starter layout includes a **运行日志** (Live logs) tab using the native

@@ -234,3 +234,31 @@ height range while retaining the source fields. Optional `--z-min` and
 `--z-max` arguments set the initial range. The viewer reads ASCII, binary, and
 binary-compressed PCD files. It needs `python3-numpy`, `python3-matplotlib`, and
 `python3-pyqt5` (`sudo apt install python3-numpy python3-matplotlib python3-pyqt5`).
+
+
+### Live incremental map updates
+In mapping mode the backend periodically snapshots accepted keyframe poses and
+immutable clouds under the state lock. A separate worker runs the shared
+two-pass static-map evidence/geometry reconstruction outside that lock, at
+most one replay in flight, with a minimum pause of `mapping_preview_period_s`
+between replays. This is a periodic reconstruction of accumulated evidence,
+not an O(new scans)-only incremental algorithm. Ray endpoints are representative
+received deskewed points (not additional voxel-filter centroids), using the
+end-of-scan LiDAR origin approximation. Exact DDA is the default; the existing
+per-keyframe hit veto, free-vote thresholds and prior neighbor protection
+remain. No loop closure or pose graph optimization is triggered by this worker.
+
+`slam/mapping_cloud` is a map-frame, transient-local, depth-1 PointCloud2
+replacement snapshot with the newest included keyframe's observation stamp.
+It only contains retained prior and confirmed new static geometry, sampled to
+`mapping_preview_max_points`. It is not a navigation obstacle source.
+Old PCD geometry remains immutable. For continued mapping the same replay
+also constructs a separate working NDT target at incremental_map_voxel_size;
+unconfirmed new points can support map expansion, except strong free-dominated
+cells. The matching worker accepts only an epoch-matching target with at least
+100 points in the current local crop, retains the newer keyframes (maximum 32 for handoff), and
+invalidates its crop cache. Save/initialpose/graph epoch changes supersede
+in-flight replay; the next replay uses the current historical poses. Save uses
+the full unsampled static map; PCD-only and live grid export semantics are
+unchanged. The online replay cost grows with map history and needs target-device
+profiling, particularly for the 0.10 m evidence resolution and long rays.

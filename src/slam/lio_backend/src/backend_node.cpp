@@ -4,6 +4,7 @@
 #include "exact_crop_index.hpp"
 #include "relocalization_quality.hpp"
 #include "voxel_ray_evidence.hpp"
+#include "static_voxel_policy.hpp"
 #include "online_dynamic_detector.hpp"
 #include "runtime_debug_stream.hpp"
 #include <ceres/ceres.h>
@@ -119,6 +120,8 @@ struct Keyframe {
   std::string selection_reason;
   double selection_distance_m = 0.0;
   double selection_angle_rad = 0.0;
+  // Received deskewed samples, one per independent ray-source voxel.
+  Cloud::ConstPtr ray_body;
 };
 
 using VoxelKey = voxel_ray_evidence::Key;
@@ -134,6 +137,7 @@ struct VoxelEvidence {
 
 struct StaticMapResult {
   Cloud::Ptr cloud = std::make_shared<Cloud>();
+  Cloud::Ptr registration_cloud;
   size_t voxels_evaluated = 0;
   size_t endpoint_point_observations = 0;
   size_t retained_old = 0;
@@ -395,7 +399,12 @@ class Backend : public rclcpp::Node {
     raycast_source_voxel_size_ = positive("raycast_source_voxel_size", legacy, "voxel_size");
     output_map_voxel_size_ = positive("output_map_voxel_size", legacy, "voxel_size");
     ray_step_ratio_ = positive("ray_step_ratio", 0.5);
-    static_map_use_dda_ = declare_parameter<bool>("static_map_use_dda", false);
+    static_map_use_dda_ = declare_parameter<bool>("static_map_use_dda", true);
+    mapping_preview_period_s_ = positive("mapping_preview_period_s", 3.0);
+    mapping_preview_max_points_ = declare_parameter<int>("mapping_preview_max_points", 50000);
+    if (mapping_preview_period_s_ < 1.0 || mapping_preview_period_s_ > 60.0 ||
+        mapping_preview_max_points_ < 1000 || mapping_preview_max_points_ > 100000)
+      throw std::invalid_argument("invalid mapping preview limits");
     ray_endpoint_margin_ratio_ = positive("ray_endpoint_margin_ratio", 1.5);
     ndt_overlap_distance_ = positive("ndt_overlap_distance", 2 * legacy, "2*voxel_size");
     static_min_hit_frames_ = declare_parameter<int>("static_min_hit_frames", 3);
@@ -594,6 +603,9 @@ class Backend : public rclcpp::Node {
         get_parameter("diagnostics_topic").as_string(), 50);
     static_map_diagnostics_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
         "slam/static_map_diagnostics", rclcpp::QoS(1).reliable());
+    if (mode_ == "mapping")
+      mapping_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+          "slam/mapping_cloud", rclcpp::QoS(1).reliable().transient_local());
     save_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     optimize_srv_ = create_service<std_srvs::srv::Trigger>("optimize_and_save_map",
         [this](std::shared_ptr<std_srvs::srv::Trigger::Request>, std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
@@ -617,9 +629,24 @@ class Backend : public rclcpp::Node {
     online_dynamic_ = std::make_unique<OnlineDynamicDetector>(
         *this, *tf_buffer_, odom_frame_, imu_frame_, lidar_frame_, debug_stream_.get());
     worker_thread_ = std::thread([this] { worker_loop(); });
+    if (mapping_cloud_pub_) {
+      try { mapping_preview_thread_ = std::thread([this] { mapping_preview_loop(); }); }
+      catch (...) {
+        worker_stopping_.store(true);
+        work_cv_.notify_all();
+        worker_thread_.join();
+        throw;
+      }
+    }
   }
 
   ~Backend() override {
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      mapping_preview_stopping_.store(true);
+    }
+    mapping_preview_cv_.notify_all();
+    if (mapping_preview_thread_.joinable()) mapping_preview_thread_.join();
     if (online_dynamic_) online_dynamic_->stop();
     {
       std::lock_guard<std::mutex> lock(work_mutex_);
@@ -1717,6 +1744,7 @@ class Backend : public rclcpp::Node {
       std::optional<Pose> map_match;
       search_pending_result_.reset();
       if (target_) {
+        apply_mapping_registration(raw);
         const Pose active_correction = candidate_map_to_odom_ ? *candidate_map_to_odom_ : *map_to_odom_;
         Pose prior = active_correction * raw;
         const Pose odom_base = raw * base_from_imu_.inverse();
@@ -1911,8 +1939,16 @@ class Backend : public rclcpp::Node {
         Timer keyframe{stats_, "online.keyframe", input->size()};
         auto stored = keyframe_voxel_size_ == registration_source_voxel_size_
             ? body : downsample(input, float(keyframe_voxel_size_));
+        auto ray_body = std::make_shared<Cloud>();
+        std::unordered_set<VoxelKey, VoxelHash> ray_cells;
+        ray_body->reserve(stored->size());
+        for (const auto &point : *input) {
+          if (!pcl::isFinite(point)) continue;
+          if (ray_cells.insert(cell({point.x, point.y, point.z}, raycast_source_voxel_size_)).second)
+            ray_body->push_back(point);
+        }
         keyframes_.push_back({key, raw, map_match.value_or(map_imu), stored, map_match,
-                              selection_reason, selection_distance_m, selection_angle_rad});
+                              selection_reason, selection_distance_m, selection_angle_rad, ray_body});
         keyframe.out = stored->size();
         keyframe.finish();
         ++keyframes_selected_;
@@ -2877,6 +2913,8 @@ class Backend : public rclcpp::Node {
     if (mode_ == "mapping") {
       std::lock_guard<std::mutex> state_lock(state_mutex_);
       ++correction_generation_;
+      ++mapping_preview_epoch_;
+      pending_mapping_registration_.reset();
       relocation_generation_.fetch_add(1);
       candidate_map_to_odom_.reset();
       initialpose_clicked_base_.reset();
@@ -3051,8 +3089,14 @@ class Backend : public rclcpp::Node {
   VoxelKey evidenceVoxel(const Eigen::Vector3d &p) const {
     return cell(p, evidence_voxel_size_);
   }
-  StaticMapResult build_static_map(const std::vector<Keyframe> &frames, std::ostream *voxel_log) {
-    Timer evidence{stats_, "save.evidence"};
+  struct PreviewCancelled {};
+  using CancelBuild = std::function<bool()>;
+  StaticMapResult build_static_map(const std::vector<Keyframe> &frames, std::ostream *voxel_log,
+                                   bool make_registration = false, const CancelBuild &cancel = {}) {
+    const auto check_cancel = [&] { if (cancel && cancel()) throw PreviewCancelled{}; };
+    size_t cancel_counter = 0;
+    const auto checkpoint = [&] { if ((++cancel_counter & 1023) == 0) check_cancel(); };
+    Timer evidence{stats_, cancel ? "preview.evidence" : "save.evidence"};
     std::unordered_map<VoxelKey, VoxelEvidence, VoxelHash> voxels;
     std::unordered_map<VoxelKey, std::vector<size_t>, VoxelHash> hit_keyframes;
     std::unordered_map<VoxelKey, std::vector<size_t>, VoxelHash> free_keyframes;
@@ -3064,6 +3108,7 @@ class Backend : public rclcpp::Node {
     if (prior_geometry_) {
       voxels.reserve(prior_geometry_->size() + frames.size() * 1000);
       for (const auto &point : *prior_geometry_) {
+        checkpoint();
         if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) continue;
         auto &v = voxels[evidenceVoxel(Eigen::Vector3d(point.x, point.y, point.z))];
         v.old_static = true;
@@ -3072,9 +3117,16 @@ class Backend : public rclcpp::Node {
     // First register ALL candidate occupied voxels. Otherwise a ray from an
     // early keyframe cannot contribute free evidence for a later first hit.
     for (const auto &kf : frames) {
+      check_cancel();
       for (const auto &point : *kf.body) {
+        checkpoint();
         if (!pcl::isFinite(point)) continue;
         voxels.try_emplace(evidenceVoxel(kf.optimized * Eigen::Vector3d(point.x, point.y, point.z)));
+      }
+      if (kf.ray_body) for (const auto &point : *kf.ray_body) {
+        checkpoint();
+        if (pcl::isFinite(point))
+          voxels.try_emplace(evidenceVoxel(kf.optimized * Eigen::Vector3d(point.x, point.y, point.z)));
       }
     }
     const double ray_step = evidence_voxel_size_ * ray_step_ratio_;
@@ -3091,25 +3143,28 @@ class Backend : public rclcpp::Node {
         throw std::runtime_error("static DDA ray/voxel ratio too large");
     }
     for (size_t keyframe_id = 0; keyframe_id < frames.size(); ++keyframe_id) {
+      check_cancel();
       const auto &kf = frames[keyframe_id];
       size_t rays = 0, steps = 0;
       std::chrono::steady_clock::duration traversal{};
       std::unordered_set<VoxelKey, VoxelHash> hits;
       std::unordered_set<VoxelKey, VoxelHash> frees;
-      // Coarse rays use the first stored sample per IMU cell. Stored PCL centroids
-      // approximate returns; do not invent another endpoint between surfaces.
-      std::unordered_set<VoxelKey, VoxelHash> sampled;
       const Eigen::Vector3d origin = kf.optimized * sensor_origin_in_imu_;
       for (const auto &point : *kf.body) {
-        if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) continue;
-        const Eigen::Vector3d world = kf.optimized * Eigen::Vector3d(point.x, point.y, point.z);
-        const auto key = evidenceVoxel(world);
+        checkpoint();
+        if (!pcl::isFinite(point)) continue;
+        const auto key = evidenceVoxel(kf.optimized * Eigen::Vector3d(point.x, point.y, point.z));
         hits.insert(key);
-        auto &v = voxels[key];
-        ++v.new_count;
-        if (raycast_source_voxel_size_ > keyframe_voxel_size_ &&
-            !sampled.insert(cell({point.x, point.y, point.z}, raycast_source_voxel_size_)).second)
-          continue;
+        ++voxels[key].new_count;
+      }
+      // Use received endpoints, not centroids from the keyframe voxel filter.
+      // The fixed LiDAR origin at scan end is still an approximation.
+      const auto &ray_points = kf.ray_body ? *kf.ray_body : *kf.body;
+      for (const auto &point : ray_points) {
+        checkpoint();
+        if (!pcl::isFinite(point)) continue;
+        const Eigen::Vector3d world = kf.optimized * Eigen::Vector3d(point.x, point.y, point.z);
+        hits.insert(evidenceVoxel(world));
         const Eigen::Vector3d ray = world - origin;
         const double range = ray.norm();
         if (range <= endpoint_margin || range > ray_max_length_) continue;
@@ -3121,6 +3176,7 @@ class Backend : public rclcpp::Node {
               {origin.x(), origin.y(), origin.z()}, {world.x(), world.y(), world.z()}, static_ray,
               [&](const VoxelKey &crossed) {
                 ++steps;
+                checkpoint();
                 if (voxels.find(crossed) != voxels.end()) frees.insert(crossed);
                 return true;
               });
@@ -3129,20 +3185,23 @@ class Backend : public rclcpp::Node {
           const Eigen::Vector3d direction = ray / range;
           for (double distance = ray_step; distance + endpoint_margin < range; distance += ray_step) {
             ++steps;
+            checkpoint();
             const auto crossed = evidenceVoxel(origin + distance * direction);
             if (voxels.find(crossed) != voxels.end()) frees.insert(crossed);
           }
         }
         if (stats_.enabled) traversal += std::chrono::steady_clock::now() - start;
       }
-      stats_.record("save.ray_traversal", std::chrono::duration<double, std::milli>(traversal).count(),
+      stats_.record(cancel ? "preview.ray_traversal" : "save.ray_traversal", std::chrono::duration<double, std::milli>(traversal).count(),
                     rays, frees.size(), steps);
       for (const auto &key : hits) {
+        checkpoint();
         ++voxels[key].hit_frames;
         if (voxel_log) hit_keyframes[key].push_back(keyframe_id);
       }
       for (const auto &key : frees) {
-        if (hits.find(key) == hits.end()) {
+        checkpoint();
+        if (static_voxel_policy::free_vote(key, hits)) {
           ++voxels[key].free_frames;
           if (voxel_log) free_keyframes[key].push_back(keyframe_id);
         }
@@ -3182,6 +3241,7 @@ class Backend : public rclcpp::Node {
       *voxel_log << '\n';
     };
     for (auto &[key, v] : voxels) {
+      checkpoint();
       ++result.voxels_evaluated;
       result.endpoint_point_observations += v.new_count;
       result.total_hit_frame_observations += v.hit_frames;
@@ -3205,12 +3265,10 @@ class Backend : public rclcpp::Node {
           v.free_frames > 2 * v.hit_frames && nearby_reobserved) {
         ++result.old_voxels_neighbor_protected;
       }
-      const bool old_cleared = v.old_static &&
-          v.free_frames >= size_t(old_clear_min_free_frames_) &&
-          v.free_frames > 2 * v.hit_frames && !nearby_reobserved;
-      const bool new_confirmed = v.new_count > 0 &&
-          v.hit_frames >= size_t(static_min_hit_frames_) &&
-          v.hit_frames >= 2 * v.free_frames;
+      const auto decision_policy = static_voxel_policy::evaluate(v.old_static, v.new_count,
+          v.hit_frames, v.free_frames, nearby_reobserved, static_min_hit_frames_, old_clear_min_free_frames_);
+      const bool old_cleared = decision_policy.clear_prior;
+      const bool new_confirmed = decision_policy.confirm_new;
       if (v.new_count > 0 && v.hit_frames < size_t(static_min_hit_frames_))
         ++result.new_voxels_below_hit_threshold;
       else if (v.new_count > 0 && v.hit_frames < 2 * v.free_frames)
@@ -3250,7 +3308,7 @@ class Backend : public rclcpp::Node {
     evidence.in = result.endpoint_point_observations;
     evidence.out = voxels.size();
     evidence.finish();
-    Timer geometry{stats_, "save.geometry", result.endpoint_point_observations +
+    Timer geometry{stats_, cancel ? "preview.geometry" : "save.geometry", result.endpoint_point_observations +
         (prior_geometry_ ? prior_geometry_->size() : 0)};
     // Second pass: accumulate map-frame geometry without materializing a merged cloud.
     struct Bin {
@@ -3258,18 +3316,29 @@ class Backend : public rclcpp::Node {
       double intensity = 0;
       size_t count = 0;
     };
-    std::unordered_map<VoxelKey, Bin, VoxelHash> output;
-    auto accumulate = [&](const Eigen::Vector3d &p, float intensity, VoxelEvidence::Keep source) {
-      auto it = voxels.find(evidenceVoxel(p));
-      if (it == voxels.end() ||
-          (it->second.keep != source && it->second.keep != VoxelEvidence::Keep::Both)) return;
-      // At equal or coarser output widths preserve legacy prior precedence.
-      if (it->second.keep == VoxelEvidence::Keep::Both && source == VoxelEvidence::Keep::New &&
-          output_map_voxel_size_ >= evidence_voxel_size_) return;
-      auto &bin = output[cell(p, output_map_voxel_size_)];
+    std::unordered_map<VoxelKey, Bin, VoxelHash> output, registration;
+    const auto add_bin = [&](auto &bins, double width, const Eigen::Vector3d &p, float intensity) {
+      auto &bin = bins[cell(p, width)];
       bin.sum += p;
       bin.intensity += intensity;
       ++bin.count;
+    };
+    auto accumulate = [&](const Eigen::Vector3d &p, float intensity, VoxelEvidence::Keep source) {
+      checkpoint();
+      auto it = voxels.find(evidenceVoxel(p));
+      if (it == voxels.end()) return;
+      const auto &v = it->second;
+      if (make_registration) {
+        // Retain provisional new geometry for NDT expansion but not cleared old geometry.
+        const bool cleared = v.old_static ? (v.keep != VoxelEvidence::Keep::Prior && v.keep != VoxelEvidence::Keep::Both) :
+            static_voxel_policy::strong_free(v.hit_frames, v.free_frames, old_clear_min_free_frames_);
+        if (!cleared) add_bin(registration, incremental_map_voxel_size_, p, intensity);
+      }
+      if (v.keep != source && v.keep != VoxelEvidence::Keep::Both) return;
+      // At equal or coarser output widths preserve legacy prior precedence.
+      if (it->second.keep == VoxelEvidence::Keep::Both && source == VoxelEvidence::Keep::New &&
+          output_map_voxel_size_ >= evidence_voxel_size_) return;
+      add_bin(output, output_map_voxel_size_, p, intensity);
     };
     if (prior_geometry_) {
       for (const auto &p : *prior_geometry_)
@@ -3281,18 +3350,136 @@ class Backend : public rclcpp::Node {
           accumulate(kf.optimized * Eigen::Vector3d(p.x, p.y, p.z), p.intensity, VoxelEvidence::Keep::New);
     }
     voxels.clear();
-    result.cloud->reserve(output.size());
-    for (const auto &entry : output) {
-      const auto &bin = entry.second;
-      const Eigen::Vector3d center = bin.sum / double(bin.count);
-      result.cloud->emplace_back(float(center.x()), float(center.y()), float(center.z()),
-                                 float(bin.intensity / bin.count));
+    const auto to_cloud = [&](const auto &bins, Cloud &cloud) {
+      cloud.reserve(bins.size());
+      for (const auto &entry : bins) {
+        checkpoint();
+        const auto &bin = entry.second;
+        const Eigen::Vector3d center = bin.sum / double(bin.count);
+        cloud.emplace_back(float(center.x()), float(center.y()), float(center.z()),
+                           float(bin.intensity / bin.count));
+      }
+    };
+    to_cloud(output, *result.cloud);
+    if (make_registration) {
+      result.registration_cloud = std::make_shared<Cloud>();
+      to_cloud(registration, *result.registration_cloud);
     }
+    check_cancel();
     geometry.out = result.cloud->size();
     return result;
   }
+  // Snapshot the immutable keyframe clouds/poses under the state lock, then replay
+  // the SAME static evidence as saving on a separate, latest-only worker.
+  // No loop closure, TF update or file IO is performed by this worker.
+  void mapping_preview_loop() {
+    size_t last_count = 0;
+    uint64_t last_epoch = 0;
+    const auto interval = std::chrono::duration<double>(mapping_preview_period_s_);
+    while (!mapping_preview_stopping_.load()) {
+      std::vector<Keyframe> frames;
+      uint64_t epoch;
+      bool continued;
+      {
+        std::unique_lock<std::mutex> lock(state_mutex_);
+        mapping_preview_cv_.wait_for(lock, interval, [this] { return mapping_preview_stopping_.load(); });
+        if (mapping_preview_stopping_.load()) return;
+        if (mapping_saving_.load() || mapping_click_ || candidate_map_to_odom_ ||
+            !map_to_odom_ || keyframes_.empty()) continue;
+        epoch = mapping_preview_epoch_.load();
+        if (keyframes_.size() == last_count && epoch == last_epoch) continue;
+        frames = keyframes_;
+        continued = bool(target_);
+      }
+      const auto cancelled = [&] {
+        return mapping_preview_stopping_.load() || mapping_saving_.load() ||
+            mapping_preview_epoch_.load() != epoch;
+      };
+      try {
+        const auto start = std::chrono::steady_clock::now();
+        auto result = build_static_map(frames, nullptr, continued, cancelled);
+        if (cancelled()) continue;
+        Cloud preview;
+        // Whole-map bounded snapshot; never use the preview for NDT or Nav2.
+        const size_t count = std::min(result.cloud->size(), size_t(mapping_preview_max_points_));
+        preview.reserve(count);
+        for (size_t i = 0; i < count; ++i)
+          preview.push_back((*result.cloud)[i * result.cloud->size() / count]);
+        sensor_msgs::msg::PointCloud2 msg;
+        pcl::toROSMsg(preview, msg);
+        msg.header.frame_id = map_frame_;
+        msg.header.stamp = rclcpp::Time(frames.back().stamp, get_clock()->get_clock_type());
+        {
+          std::lock_guard<std::mutex> lock(state_mutex_);
+          if (cancelled() || mapping_click_ || candidate_map_to_odom_) continue;
+          if (result.registration_cloud && result.registration_cloud->size() >= 100)
+            pending_mapping_registration_ = RegistrationSnapshot{epoch, frames.size(), std::move(result.registration_cloud)};
+        }
+        // The ROS publisher is used only here. An in-flight old snapshot can
+        // finish with its original observation stamp, never a renewed stamp.
+        if (cancelled()) continue;
+        mapping_cloud_pub_->publish(msg);
+        last_count = frames.size();
+        last_epoch = epoch;
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        RCLCPP_INFO(get_logger(), "[MAPPING_UPDATE] keyframes=%zu static_points=%zu preview_points=%zu "
+            "removed_old=%zu confirmed_new=%zu elapsed_ms=%.1f",
+            last_count, result.cloud->size(), count, result.removed_old, result.added_new, ms);
+      } catch (const PreviewCancelled &) {
+        // Save, shutdown or a pose-graph epoch change supersedes this replay.
+      } catch (const std::exception &e) {
+        RCLCPP_WARN(get_logger(), "[MAPPING_UPDATE_FAILED] %s", e.what());
+      }
+    }
+  }
+
+  // Only the existing matching worker may replace or mutate its NDT target.
+  // Preserve frames admitted while a snapshot was being computed; never
+  // overwrite a graph-optimized generation or apply a partial stale target.
+  void apply_mapping_registration(const Pose &raw) {
+    if (!pending_mapping_registration_ || !map_to_odom_ || mapping_saving_.load() ||
+        candidate_map_to_odom_ || mapping_click_) return;
+    auto pending = std::move(*pending_mapping_registration_);
+    pending_mapping_registration_.reset();
+    if (pending.epoch != mapping_preview_epoch_.load() ||
+        pending.frame_count > keyframes_.size()) return;
+    if (keyframes_.size() - pending.frame_count > 32) {
+      RCLCPP_WARN(get_logger(), "[MAPPING_UPDATE] registration snapshot too far behind; waiting for next replay");
+      return;
+    }
+    for (size_t i = pending.frame_count; i < keyframes_.size(); ++i) {
+      const auto &kf = keyframes_[i];
+      Cloud transformed;
+      const auto points = incremental_map_voxel_size_ == keyframe_voxel_size_ ?
+          kf.body : downsample(kf.body, float(incremental_map_voxel_size_));
+      pcl::transformPointCloud(*points, transformed, kf.optimized.matrix().cast<float>());
+      *pending.cloud += transformed;
+    }
+    // The existing matcher requires >=100 points in the local target, not
+    // merely in the entire map. Keep the last working target if the new one
+    // cannot support that minimum at the current predicted base pose.
+    const Eigen::Vector3d center = (*map_to_odom_ * raw * base_from_imu_.inverse()).translation();
+    size_t local_points = 0;
+    for (const auto &p : *pending.cloud) {
+      if ((Eigen::Vector3d(p.x, p.y, p.z) - center).cwiseAbs().maxCoeff() <= localization_radius_ &&
+          ++local_points >= 100) break;
+    }
+    if (local_points < 100) {
+      RCLCPP_WARN(get_logger(), "[MAPPING_UPDATE] filtered target has insufficient local support; keeping current matcher target");
+      return;
+    }
+    registration_map_ = std::move(pending.cloud);
+    online_target_ = {};
+  }
+
   void optimize_and_save(std_srvs::srv::Trigger::Response &r) {
     if (mode_ != "mapping") { r.message = "requires mapping mode"; return; }
+    struct SaveGuard {
+      std::atomic<bool> &saving;
+      explicit SaveGuard(std::atomic<bool> &flag) : saving(flag) { saving.store(true); }
+      ~SaveGuard() { saving.store(false); }
+    } guard(mapping_saving_);
     Timer save{stats_, "save.total"};
     std::unique_lock<std::mutex> lock(state_mutex_);
     if (output_dir_.empty() || keyframes_.size() < 3) { r.message = "output_dir required and at least three keyframes needed"; return; }
@@ -3511,6 +3698,8 @@ class Backend : public rclcpp::Node {
     }
     {
       std::lock_guard<std::mutex> commit(state_mutex_);
+      ++mapping_preview_epoch_;
+      pending_mapping_registration_.reset();
       for (size_t i = 0; i < frames.size(); ++i) keyframes_[i].optimized = frames[i].optimized;
       // Never overwrite a more recent initialpose or accepted NDT correction.
       if (generation == correction_generation_) {
@@ -3751,7 +3940,16 @@ class Backend : public rclcpp::Node {
   double raycast_source_voxel_size_;
   double output_map_voxel_size_;
 
-  bool static_map_use_dda_ = false;
+  bool static_map_use_dda_ = true;
+  double mapping_preview_period_s_ = 3.0;
+  int mapping_preview_max_points_ = 50000;
+  std::atomic<bool> mapping_preview_stopping_{false}, mapping_saving_{false};
+  std::atomic<uint64_t> mapping_preview_epoch_{0};
+  std::condition_variable mapping_preview_cv_;
+  std::thread mapping_preview_thread_;
+  struct RegistrationSnapshot { uint64_t epoch; size_t frame_count; Cloud::Ptr cloud; };
+  std::optional<RegistrationSnapshot> pending_mapping_registration_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr mapping_cloud_pub_;
   int static_min_hit_frames_,old_clear_min_free_frames_;
   Eigen::Vector3d sensor_origin_in_imu_ = Eigen::Vector3d::Zero();
   Pose base_from_imu_ = Pose::Identity();

@@ -68,7 +68,10 @@
     performance_statistics_enabled: false
     performance_statistics_period_s: 5.0
 
-    static_map_use_dda: false
+    # Same evidence for live mapping and optimized saves; exact crossed voxel traversal.
+    static_map_use_dda: true
+    mapping_preview_period_s: 3.0  # minimum delay between completed snapshot replays
+    mapping_preview_max_points: 50000  # WebSocket point limit; not a PCD/NDT limit
     online_dynamic:
       enabled: true
       voxel_size: 0.30
