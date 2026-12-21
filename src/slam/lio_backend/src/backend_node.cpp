@@ -151,7 +151,7 @@ struct StaticMapResult {
   size_t voxels_with_3_or_more_hits = 0;
   size_t new_voxels_below_hit_threshold = 0;
   size_t new_voxels_free_dominated = 0;
-  size_t old_voxels_neighbor_protected = 0;
+  size_t old_voxels_cleared_near_reobserved = 0;
   size_t removed_old = 0;
   size_t added_new = 0;
   size_t excluded_new = 0;
@@ -3261,13 +3261,13 @@ class Backend : public rclcpp::Node {
               }
             }
       }
-      if (v.old_static && v.free_frames >= size_t(old_clear_min_free_frames_) &&
-          v.free_frames > 2 * v.hit_frames && nearby_reobserved) {
-        ++result.old_voxels_neighbor_protected;
-      }
+      // The 3x3x3 neighborhood is retained for audit only. A nearby wall
+      // (or historical hits in this voxel) is not a veto on its free evidence.
       const auto decision_policy = static_voxel_policy::evaluate(v.old_static, v.new_count,
-          v.hit_frames, v.free_frames, nearby_reobserved, static_min_hit_frames_, old_clear_min_free_frames_);
+          v.hit_frames, v.free_frames, static_min_hit_frames_, old_clear_min_free_frames_);
       const bool old_cleared = decision_policy.clear_prior;
+      if (old_cleared && nearby_reobserved)
+        ++result.old_voxels_cleared_near_reobserved;
       const bool new_confirmed = decision_policy.confirm_new;
       if (v.new_count > 0 && v.hit_frames < size_t(static_min_hit_frames_))
         ++result.new_voxels_below_hit_threshold;
@@ -3424,8 +3424,9 @@ class Backend : public rclcpp::Node {
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
         RCLCPP_INFO(get_logger(), "[MAPPING_UPDATE] keyframes=%zu static_points=%zu preview_points=%zu "
-            "removed_old=%zu confirmed_new=%zu elapsed_ms=%.1f",
-            last_count, result.cloud->size(), count, result.removed_old, result.added_new, ms);
+            "removed_old=%zu removed_old_near_hits=%zu confirmed_new=%zu elapsed_ms=%.1f",
+            last_count, result.cloud->size(), count, result.removed_old,
+            result.old_voxels_cleared_near_reobserved, result.added_new, ms);
       } catch (const PreviewCancelled &) {
         // Save, shutdown or a pose-graph epoch change supersedes this replay.
       } catch (const std::exception &e) {
@@ -3769,7 +3770,7 @@ class Backend : public rclcpp::Node {
             << ",\"new_voxels_excluded\":" << static_map.excluded_new
             << ",\"new_voxels_below_minimum_hit_frames\":" << static_map.new_voxels_below_hit_threshold
             << ",\"new_voxels_free_space_dominated\":" << static_map.new_voxels_free_dominated
-            << ",\"old_voxels_protected_by_neighbor_reobservations\":" << static_map.old_voxels_neighbor_protected
+            << ",\"old_voxels_cleared_near_reobservations\":" << static_map.old_voxels_cleared_near_reobserved
             << ",\"final_pcd_voxel_count\":" << static_map.cloud->size()
             << ",\"new_voxels_confirmed_by_evidence\":" << static_map.new_voxels_confirmed_by_evidence
             << ",\"static_map_build_ms\":" << static_build_ms
@@ -3862,7 +3863,7 @@ class Backend : public rclcpp::Node {
                << "\nexcluded_new_voxels " << static_map.excluded_new
                << "\nnew_voxels_below_minimum_hit_frames " << static_map.new_voxels_below_hit_threshold
                << "\nnew_voxels_free_space_dominated " << static_map.new_voxels_free_dominated
-               << "\nold_voxels_neighbor_protected " << static_map.old_voxels_neighbor_protected << "\n";
+               << "\nold_voxels_cleared_near_reobserved " << static_map.old_voxels_cleared_near_reobserved << "\n";
       metadata.close(); if (!metadata) throw std::runtime_error("metadata write failed");
       publish_saved_map_diagnostic(snapshot, session_dir, static_map, loops, grid_ready);
       r.success=true; r.message="saved static map"+std::string(grid_ready ? " and 2D occupancy grid" : " (no 2D grid available)")+" ("+std::to_string(static_map.removed_old)+" old voxels cleared, "+

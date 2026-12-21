@@ -245,8 +245,11 @@ between replays. This is a periodic reconstruction of accumulated evidence,
 not an O(new scans)-only incremental algorithm. Ray endpoints are representative
 received deskewed points (not additional voxel-filter centroids), using the
 end-of-scan LiDAR origin approximation. Exact DDA is the default; the existing
-per-keyframe hit veto, free-vote thresholds and prior neighbor protection
-remain. No loop closure or pose graph optimization is triggered by this worker.
+per-keyframe hit veto, ray endpoint protection and free-vote thresholds
+remain. Neighbor reobservations are diagnostic only: a voxel with sufficient
+own free evidence is cleared independently of neighboring hits.
+`removed_old_near_hits` in the live update log counts the removed prior voxels
+that would previously have been protected by the 3x3x3 neighborhood rule. No loop closure or pose graph optimization is triggered by this worker.
 
 `slam/mapping_cloud` is a map-frame, transient-local, depth-1 PointCloud2
 replacement snapshot with the newest included keyframe's observation stamp.

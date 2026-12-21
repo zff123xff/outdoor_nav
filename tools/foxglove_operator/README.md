@@ -104,7 +104,10 @@ The mapping backend replays accepted keyframes at low cadence in a separate
 worker using the same multi-keyframe hit/free policy as the saved PCD.
 New static points require confirmation, so early scans can be absent from
 the static preview. Five qualifying distinct free keyframes are required by
-the default policy to clear an old voxel; unseen or occluded cells are kept.
+the default policy to clear an old voxel, with free votes strictly greater
+than twice its hit votes. Neighbor hits no longer veto removal. Unseen or
+occluded cells are kept; `removed_old_near_hits` counts removals that the old
+neighborhood rule would have blocked.
 The publish limit is 50,000 points, not a map storage limit. A slow replay
 reduces preview update frequency; it does not queue more replay work.
 Rebuild lio_backend and outdoor_operator, restart operator (not hardware),
