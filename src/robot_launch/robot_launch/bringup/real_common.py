@@ -54,7 +54,11 @@ def coordination(require_task_lease=True, require_localization_state=True,
             'require_task_lease': str(require_task_lease).lower(),
             'require_localization_state': str(require_localization_state).lower(),
             'require_gps_health': str(require_gps_health).lower(),
-            'require_origin_ready': require_origin_ready,
+            'require_origin_ready': (
+                str(require_origin_ready).lower()
+                if isinstance(require_origin_ready, bool)
+                else require_origin_ready
+            ),
             'require_explicit_rearm': str(require_explicit_rearm).lower(),
         }.items(),
     )
