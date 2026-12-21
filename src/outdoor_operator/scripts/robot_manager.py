@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import signal
-import subprocess
+import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -30,6 +30,7 @@ from tf2_ros import Buffer, TransformListener
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from typed_api import TypedAPI
 from map_preview import MapPreview
+from owned_launch import OwnedLaunch
 from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES, resolve_map_root
 
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
@@ -171,10 +172,10 @@ class Manager(Node):
         self.costmap, self.costmap_at = msg, time.monotonic()
 
     def running(self):
-        return self.proc is not None and self.proc.poll() is None
+        return self.proc is not None and not self.proc.leader_exited()
 
     def fresh_pose(self):
-        if (not self.running() or not self.ready or self.initial_pending
+        if (not self.running() or self.stopping_at is not None or not self.ready or self.initial_pending
                 or time.monotonic() - self.ready_at > .5):
             return None
         try:
@@ -216,7 +217,7 @@ class Manager(Node):
         return any(e.node_name == 'amcl' for e in endpoints)
 
     def initial_pose_ready(self):
-        return (self.running() and self.expected_map is not None and self.task_state not in BUSY
+        return (self.running() and self.stopping_at is None and self.expected_map is not None and self.task_state not in BUSY
                 and self.initial_pose_ready_for_publish())
 
     def external_navigation(self):
@@ -241,7 +242,7 @@ class Manager(Node):
     def start(self, args):
         self.require_control()
         self.require_idle()
-        if self.running() or self.external_navigation():
+        if self.proc is not None or self.external_navigation():
             raise ValueError('Stop the existing navigation stack before launching another')
         if self.count_publishers('/' + self.ns + '/livox/lidar') != 1:
             raise ValueError('Expected exactly one live MID360 publisher; start hardware separately')
@@ -318,8 +319,7 @@ class Manager(Node):
         self.initial_seen = False
         self.initial_stamp = self.started_ns if self.initial_pending else 0
         self.backend_state = ''
-        self.proc = subprocess.Popen(cmd, cwd=self.workspace, stdin=subprocess.DEVNULL,
-                                     start_new_session=True)
+        self.proc = OwnedLaunch(cmd, self.workspace)
         self.mode, self.active_map, self.source, self.expected_map = mode, active_map, source, expected_map
         self.task_state, self.task_id, self.task_message = 'idle', '', 'Launch requested; waiting for readiness'
         self.save_state = 'idle'
@@ -605,10 +605,11 @@ class Manager(Node):
         future.add_done_callback(saved)
 
     def begin_stop(self):
-        if self.running() and self.stopping_at is None:
-            os.killpg(self.proc.pid, signal.SIGINT)
+        if self.proc is not None and self.stopping_at is None:
             self.stopping_at = time.monotonic()
-            self.task_message = 'Stopping manager-owned launch'
+            self.ready = False
+            self.proc.send(signal.SIGINT)
+            self.task_message = 'Stopping manager-owned launch group'
 
     def stop(self, discard=False):
         self.require_control()
@@ -629,8 +630,12 @@ class Manager(Node):
 
     def tick(self):
         if self.proc is not None:
-            rc = self.proc.poll()
-            if rc is not None:
+            if self.proc.leader_exited() and self.stopping_at is None:
+                # Launch can exit before a controller/SLAM child does. Keep
+                # ownership and run the same stop sequence before releasing it.
+                self.begin_stop()
+            if self.stopping_at is not None and not self.proc.group_alive():
+                rc = self.proc.reap()
                 self.proc = None
                 self.mode = self.source = self.active_map = ''
                 self.expected_map = None
@@ -646,31 +651,28 @@ class Manager(Node):
                     self.cancel_requested = True
             elif self.stopping_at is not None:
                 elapsed = time.monotonic() - self.stopping_at
-                try:
-                    if elapsed > 15:
-                        os.killpg(self.proc.pid, signal.SIGKILL)
-                    elif elapsed > 8:
-                        os.killpg(self.proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+                if elapsed > 15:
+                    self.proc.send(signal.SIGKILL)
+                elif elapsed > 8:
+                    self.proc.send(signal.SIGTERM)
         self.status_pub.publish(String(data=json.dumps(self.status(), allow_nan=False)))
         if self.task_message != self.last_log:
             self.last_log = self.task_message
             self.log_pub.publish(String(data=json.dumps({'level': 'error' if self.task_state in ('error', 'aborted') else 'info', 'message': self.last_log})))
 
     def close(self):
-        self.map_preview.close()
-        if self.running():
-            for sig, timeout in ((signal.SIGINT, 5), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
-                try:
-                    os.killpg(self.proc.pid, sig)
-                    self.proc.wait(timeout=timeout)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-                except ProcessLookupError:
-                    break
-        os.close(self.lock_fd)
+        try:
+            if self.proc is not None:
+                if not self.proc.shutdown():
+                    print('Owned launch group did not exit: ' + str(self.proc.pid),
+                          file=sys.stderr, flush=True)
+                else:
+                    self.proc = None
+        finally:
+            try:
+                self.map_preview.close()
+            finally:
+                os.close(self.lock_fd)
 
 
 def main():

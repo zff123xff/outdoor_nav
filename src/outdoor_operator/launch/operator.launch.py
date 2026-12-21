@@ -30,6 +30,7 @@ def compose(context):
     return [
         Node(package='outdoor_operator',executable='robot_manager.py',namespace=ns,
              name='robot_manager',parameters=[settings],output='screen',
+             sigterm_timeout='15', sigkill_timeout='5',
              remappings=[('tf','/tf'),('tf_static','/tf_static')]),
         Node(package='outdoor_operator',executable='telemetry_bridge.py',namespace=ns,
              name='operator_telemetry',parameters=[{
