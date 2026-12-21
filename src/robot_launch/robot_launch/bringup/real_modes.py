@@ -49,10 +49,9 @@ MODES = {
         'gps_navigation', 'robot_launch.bringup.point_goal', 'mavros',
         COMMON + NEW_COORDINATION[:2] + (
             Component('map_to_odom_tf', 'GPS navigation frame alignment from existing bridge'),
-            Component('mavros + mavros_global_rate', 'PX4 transport and GPS stream request', switch='use_mavros'),
-            Component('mavros_odom_relay', 'mavros/odom -> odom; remains for external MAVROS input'),
-            Component('nav2_input_bridge', 'odom -> base_link TF and legacy GPS goal bridge'),
-            Component('auto_set_gp_origin', 'set and verify PX4 origin', switch='use_auto_origin'),
+            Component('mavros + mavros_global_rate', 'FCU transport and GPS stream request', switch='use_mavros'),
+            Component('nav2_input_bridge', 'sole reliable odom and odom -> base_link TF; GPS goal conversion'),
+            Component('gps_origin_alignment', 'read FCU EKF origin; align to navigation reference without FCU writes', switch='use_auto_origin'),
             Component('straight_planner', 'NavigateToPose -> FollowPath'),
             Component('pipeline_dispatcher', 'legacy task admission and dispatch'),
             Component('point_goal_executor + patrol_node + multi_point_executor', 'legacy 140/141/145 primitives'),

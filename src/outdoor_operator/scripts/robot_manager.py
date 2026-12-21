@@ -38,7 +38,8 @@ LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
 MODES = ('gps_navigation', 'lidar_mapping', 'network_nav')
 NAV_NODES = {'controller_server', 'planner_server', 'net_navigator',
              'straight_planner', 'lio_backend', 'fast_lio', 'nav2_input_bridge',
-             'navigation_velocity_gate', 'twist_mux', 'area_search_co_search'}
+             'navigation_velocity_gate', 'twist_mux', 'area_search_co_search',
+             'auto_set_gp_origin', 'mavros_odom_relay', 'localization_readiness'}
 BUSY = {'checking', 'sending', 'active', 'canceling'}
 
 

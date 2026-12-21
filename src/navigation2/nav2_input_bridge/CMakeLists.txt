@@ -7,6 +7,8 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(geographic_msgs REQUIRED)
+find_package(mavros_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(nav2_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
@@ -25,6 +27,8 @@ add_executable(input_bridge_node
 
 ament_target_dependencies(input_bridge_node
   geometry_msgs
+  geographic_msgs
+  mavros_msgs
   nav_msgs
   nav2_msgs
   rclcpp
@@ -57,6 +61,8 @@ install(DIRECTORY config launch
 ament_export_include_directories(include)
 ament_export_dependencies(
   geometry_msgs
+  geographic_msgs
+  mavros_msgs
   nav_msgs
   nav2_msgs
   rclcpp
@@ -70,7 +76,13 @@ ament_export_dependencies(
 )
 
 if(BUILD_TESTING)
+  add_executable(gps_rebase_test test/test_gps_rebase.cpp)
+  target_include_directories(gps_rebase_test PRIVATE include)
+  add_test(NAME gps_rebase_math COMMAND gps_rebase_test)
   find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(gps_rebase_ros test/test_gps_rebase_ros.py
+    ENV "INPUT_BRIDGE_EXECUTABLE=$<TARGET_FILE:input_bridge_node>"
+    TIMEOUT 60)
   ament_add_pytest_test(goal_heading test/test_goal_heading.py
     ENV "INPUT_BRIDGE_EXECUTABLE=$<TARGET_FILE:input_bridge_node>"
     TIMEOUT 60)

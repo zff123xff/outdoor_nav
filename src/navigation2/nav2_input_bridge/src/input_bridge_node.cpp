@@ -286,12 +286,21 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
   goal_yaw_from_bearing_ = declare_parameter("goal_yaw_from_bearing", false);
   follow_path_action_topic_ = declare_parameter("follow_path_action_topic", std::string("follow_path"));
 
+  rebase_gps_odom_ = declare_parameter("rebase_gps_odom", false);
+  gps_fcu_timeout_s_ = declare_parameter("gps_fcu_timeout_s", 3.0);
+  gps_odom_jump_m_ = declare_parameter("gps_odom_jump_m", 5.0);
+  if (rebase_gps_odom_ && (!std::isfinite(gps_fcu_timeout_s_) ||
+    gps_fcu_timeout_s_ <= 0.0 || !std::isfinite(gps_odom_jump_m_) || gps_odom_jump_m_ <= 0.0))
+  {
+    throw std::invalid_argument("Invalid GPS odometry safety thresholds");
+  }
+
   const double ref_lat = declare_parameter("reference_latitude", 0.0);
   const double ref_lon = declare_parameter("reference_longitude", 0.0);
   const double ref_alt = declare_parameter("reference_altitude", 0.0);
   {
     std::lock_guard<std::mutex> lock(origin_mutex_);
-    if (std::abs(ref_lat) > 90.0 || std::abs(ref_lon) > 180.0) {
+    if (!GpsReference{ref_lat, ref_lon, ref_alt}.valid()) {
       origin_valid_ = false;
       RCLCPP_ERROR(
         get_logger(),
@@ -317,6 +326,11 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
       bool touched = false;
       for (const auto & parameter : parameters) {
         const auto & name = parameter.get_name();
+        if (name == "rebase_gps_odom" || name == "gps_fcu_timeout_s" || name == "gps_odom_jump_m") {
+          result.successful = false;
+          result.reason = "GPS odometry settings are startup-only";
+          return result;
+        }
         if (name != "reference_latitude" && name != "reference_longitude" &&
           name != "reference_altitude") {continue;}
         touched = true;
@@ -330,6 +344,13 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
         if (name == "reference_altitude") {altitude = parameter.as_double();}
       }
       if (!touched) {return result;}
+      if (rebase_gps_odom_ && (latitude != origin_lat_ || longitude != origin_lon_ ||
+        altitude != origin_alt_))
+      {
+        result.successful = false;
+        result.reason = "GPS navigation reference is fixed for the session; stop and restart navigation";
+        return result;
+      }
       if (!std::isfinite(latitude) || !std::isfinite(longitude) || !std::isfinite(altitude) ||
         std::abs(latitude) > 90.0 || std::abs(longitude) > 180.0)
       {
@@ -344,6 +365,23 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
       }
       return result;
     });
+
+  if (rebase_gps_odom_) {
+    if (!origin_valid_ || !local_odom_fallback_topic_.empty()) {
+      throw std::invalid_argument("GPS rebase requires a valid navigation origin and no fallback odometry");
+    }
+    gps_origin_ready_pub_ = create_publisher<std_msgs::msg::Bool>(
+      "navigation/gps_origin_ready", rclcpp::QoS(1).reliable().transient_local());
+    fcu_origin_sub_ = create_subscription<geographic_msgs::msg::GeoPointStamped>(
+      "mavros/global_position/gp_origin", rclcpp::SensorDataQoS(),
+      std::bind(&InputBridgeNode::onFcuOrigin, this, std::placeholders::_1));
+    fcu_state_sub_ = create_subscription<mavros_msgs::msg::State>(
+      "mavros/state", rclcpp::SensorDataQoS(),
+      std::bind(&InputBridgeNode::onFcuState, this, std::placeholders::_1));
+    gps_origin_timer_ = create_wall_timer(
+      std::chrono::milliseconds(200), std::bind(&InputBridgeNode::checkGpsOrigin, this));
+    publishGpsOriginReady(false);
+  }
 
   rclcpp::QoS odom_qos(10);
   odom_qos.best_effort();
@@ -415,6 +453,9 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
   robot_base_frame_ = declare_parameter("robot_base_frame", tf_child_frame_id_);
   publish_base_odometry_ = declare_parameter("publish_base_odometry", false);
   odom_output_topic_ = declare_parameter("odom_output_topic", std::string("odom"));
+  if (rebase_gps_odom_ && !publish_base_odometry_) {
+    throw std::invalid_argument("GPS rebase requires aligned odometry publication");
+  }
   if (publish_base_odometry_) {
     base_odom_pub_ = create_publisher<nav_msgs::msg::Odometry>(
       odom_output_topic_, rclcpp::QoS(10).reliable());
@@ -579,6 +620,35 @@ void InputBridgeNode::onOdom(
       return;
     }
   }
+  tf2::Matrix3x3 gps_rotation;
+  gps_rotation.setIdentity();
+  if (rebase_gps_odom_) {
+    if (source_frame != tf_child_frame_id_ || gps_origin_fault_ || !fcu_origin_valid_ ||
+      !fcu_connected_ || steadyNowNs() - fcu_state_ns_ > gps_fcu_timeout_s_ * 1e9)
+    {
+      return;
+    }
+    if (gps_odom_started_) {
+      if (stamp.nanoseconds() < last_gps_stamp_ns_) {
+        faultGpsOrigin("FCU odometry timestamp moved backwards");
+        return;
+      }
+      if (stamp.nanoseconds() == last_gps_stamp_ns_) {return;}
+      if ((odom_source.getOrigin() - last_gps_position_).length() > gps_odom_jump_m_) {
+        faultGpsOrigin("FCU odometry position jumped");
+        return;
+      }
+    }
+    tf2::Quaternion q;
+    q.setRPY(0.0, 0.0, gps_rebase_.yaw);
+    gps_rotation.setRotation(q);
+    const auto & t = gps_rebase_.translation;
+    const tf2::Transform navigation_from_fcu(q, tf2::Vector3(t.east, t.north, t.up));
+    odom_base = navigation_from_fcu * odom_source;
+    last_gps_stamp_ns_ = stamp.nanoseconds();
+    last_gps_position_ = odom_source.getOrigin();
+    gps_odom_started_ = true;
+  }
   if (base_odom_pub_) {
     nav_msgs::msg::Odometry base_odom = *msg;
     base_odom.header.frame_id = tf_frame_id_;
@@ -625,7 +695,20 @@ void InputBridgeNode::onOdom(
     } else {
       // GPS/MAVROS odometry is already in base_link. Preserve its frame
       // semantics, but represent unavailable/default covariance as unknown.
-      base_odom.pose.covariance = symmetric_or_unknown_covariance(msg->pose.covariance);
+      if (rebase_gps_odom_) {
+        // Rotate both position and fixed-axis angle covariance into navigation ENU.
+        const auto rotation = rotation_matrix(gps_rotation);
+        std::array<double, 36> jacobian{};
+        for (int row = 0; row < 3; ++row) {
+          for (int col = 0; col < 3; ++col) {
+            jacobian[row * 6 + col] = rotation[row * 3 + col];
+            jacobian[(row + 3) * 6 + col + 3] = rotation[row * 3 + col];
+          }
+        }
+        base_odom.pose.covariance = covariance_transform(msg->pose.covariance, jacobian);
+      } else {
+        base_odom.pose.covariance = symmetric_or_unknown_covariance(msg->pose.covariance);
+      }
       base_odom.twist.covariance = symmetric_or_unknown_covariance(msg->twist.covariance);
     }
     base_odom_pub_->publish(base_odom);
@@ -638,10 +721,84 @@ void InputBridgeNode::onOdom(
   tf_broadcaster_->sendTransform(t);
   const uint64_t previous = odom_count_.fetch_add(1, std::memory_order_relaxed);
   last_odom_ns_.store(steadyNowNs(), std::memory_order_relaxed);
+  if (rebase_gps_odom_ && !gps_origin_ready_) {publishGpsOriginReady(true);}
   if (previous == 0) {
     RCLCPP_INFO(get_logger(), "Valid odometry is broadcasting %s -> %s",
       tf_frame_id_.c_str(), tf_child_frame_id_.c_str());
   }
+}
+
+void InputBridgeNode::publishGpsOriginReady(bool ready)
+{
+  gps_origin_ready_ = ready;
+  std_msgs::msg::Bool msg;
+  msg.data = ready;
+  gps_origin_ready_pub_->publish(msg);
+}
+
+void InputBridgeNode::faultGpsOrigin(const char * reason)
+{
+  if (!gps_origin_fault_) {
+    gps_origin_fault_ = true;
+    publishGpsOriginReady(false);
+    RCLCPP_ERROR(get_logger(), "GPS navigation origin invalidated: %s; restart navigation", reason);
+  }
+}
+
+void InputBridgeNode::onFcuState(const mavros_msgs::msg::State::SharedPtr msg)
+{
+  const auto received_at = steadyNowNs();
+  if (fcu_state_ns_ != 0 && received_at - fcu_state_ns_ > gps_fcu_timeout_s_ * 1e9) {
+    if (gps_odom_started_) {faultGpsOrigin("FCU state heartbeat gap");}
+    else {fcu_origin_valid_ = false;}
+  }
+  fcu_connected_ = msg->connected;
+  fcu_state_ns_ = received_at;
+  if (!fcu_connected_) {
+    if (gps_odom_started_) {faultGpsOrigin("FCU disconnected");}
+    else {fcu_origin_valid_ = false;}
+  }
+}
+
+void InputBridgeNode::onFcuOrigin(const geographic_msgs::msg::GeoPointStamped::SharedPtr msg)
+{
+  const GpsReference received{msg->position.latitude, msg->position.longitude, msg->position.altitude};
+  if (!received.valid() || !fcu_connected_ || gps_origin_fault_ ||
+    steadyNowNs() - fcu_state_ns_ > gps_fcu_timeout_s_ * 1e9) {return;}
+  const rclcpp::Time stamp(msg->header.stamp, get_clock()->get_clock_type());
+  if (stamp.nanoseconds() <= 0 || std::abs((now() - stamp).seconds()) > odom_max_age_s_) {return;}
+  if (fcu_origin_valid_) {
+    if (std::abs(received.latitude - fcu_origin_.latitude) > 1e-7 ||
+      std::abs(received.longitude - fcu_origin_.longitude) > 1e-7 ||
+      std::abs(received.altitude - fcu_origin_.altitude) > 0.05)
+    {
+      faultGpsOrigin("FCU EKF origin changed");
+    }
+    return;
+  }
+  try {
+    gps_rebase_ = GpsRebase::between(received, {origin_lat_, origin_lon_, origin_alt_});
+    fcu_origin_ = received;
+    fcu_origin_valid_ = true;
+    RCLCPP_INFO(get_logger(),
+      "GPS origin alignment: FCU [%.8f %.8f %.3f] -> navigation [%.8f %.8f %.3f]; offset [%.3f %.3f %.3f], yaw %.6f",
+      received.latitude, received.longitude, received.altitude, origin_lat_, origin_lon_, origin_alt_,
+      gps_rebase_.translation.east, gps_rebase_.translation.north, gps_rebase_.translation.up,
+      gps_rebase_.yaw);
+  } catch (const std::exception & error) {
+    faultGpsOrigin(error.what());
+  }
+}
+
+void InputBridgeNode::checkGpsOrigin()
+{
+  if (!fcu_connected_ || steadyNowNs() - fcu_state_ns_ > gps_fcu_timeout_s_ * 1e9) {
+    if (gps_odom_started_) {faultGpsOrigin("FCU state heartbeat expired");}
+    else {fcu_origin_valid_ = false;}
+  }
+  const bool fresh = gps_odom_started_ &&
+    steadyNowNs() - last_odom_ns_.load(std::memory_order_relaxed) <= odom_max_age_s_ * 1e9;
+  publishGpsOriginReady(!gps_origin_fault_ && fcu_origin_valid_ && fcu_connected_ && fresh);
 }
 
 void InputBridgeNode::checkOdomHealth()
@@ -727,85 +884,10 @@ void InputBridgeNode::llaToEnu(
   double lat0_deg, double lon0_deg, double alt0_m,
   double * east_m, double * north_m, double * up_m) const
 {
-  // Spherical tangent-plane projection (same algorithm used in PX4 MapProjection)
-  // For 5km+ scenarios, switch to the ellipsoid algorithm (see commented block below)
-  const double R = WGS84_R_;
-  const double lat_r = lat_deg * M_PI / 180.0;
-  const double lon_r = lon_deg * M_PI / 180.0;
-  const double lat0_r = lat0_deg * M_PI / 180.0;
-  const double lon0_r = lon0_deg * M_PI / 180.0;
-  const double sin_lat = sin(lat_r);
-  const double cos_lat = cos(lat_r);
-  const double sin_lat0 = sin(lat0_r);
-  const double cos_lat0 = cos(lat0_r);
-  const double dlon = lon_r - lon0_r;
-  const double cos_dlon = cos(dlon);
-
-  double arg = sin_lat0 * sin_lat + cos_lat0 * cos_lat * cos_dlon;
-  arg = std::min(1.0, std::max(-1.0, arg));
-  const double c = acos(arg);
-  double k = 1.0;
-  if (fabs(c) > 1e-6) {
-    k = c / sin(c);
-  }
-  const double north = k * (cos_lat0 * sin_lat - sin_lat0 * cos_lat * cos_dlon) * R;
-  const double east  = k * cos_lat * sin(dlon) * R;
-
-  *east_m  = east;
-  *north_m = north;
-  *up_m    = alt_m - alt0_m;
-
-#if 0
-  // =============================================================================
-  // Ellipsoid projection (WGS84) — for scenarios beyond 5km range
-  //
-  // Replaces the spherical approximation above. The ellipsoid model eliminates
-  // the ~0.1-0.3% spherical error (e.g., ~15m at 5km).
-  //
-  // WGS84 ellipsoid parameters
-  // const double a = 6378137.0;                // Semi-major axis (m)
-  // const double f = 1.0 / 298.257223563;    // Flattening
-  // const double e2 = f * (2.0 - f);         // First eccentricity squared
-  //
-  // Convert geodetic (lat, lon, alt) to ECEF (X, Y, Z)
-  // auto lla_to_ecef = [&](double lat, double lon, double alt,
-  //                        double & X, double & Y, double & Z) {
-  //   const double phi = lat * M_PI / 180.0;
-  //   const double lam = lon * M_PI / 180.0;
-  //   const double sin_phi = sin(phi);
-  //   const double cos_phi = cos(phi);
-  //   const double sin_lam = sin(lam);
-  //   const double cos_lam = cos(lam);
-  //   const double N = a / sqrt(1.0 - e2 * sin_phi * sin_phi);
-  //   X = (N + alt) * cos_phi * cos_lam;
-  //   Y = (N + alt) * cos_phi * sin_lam;
-  //   Z = (N * (1.0 - e2) + alt) * sin_phi;
-  // };
-  //
-  // double X, Y, Z;
-  // double X0, Y0, Z0;
-  // lla_to_ecef(lat_deg, lon_deg, alt_m, X, Y, Z);
-  // lla_to_ecef(lat0_deg, lon0_deg, alt0_m, X0, Y0, Z0);
-  //
-  // ECEF delta
-  // const double dx = X - X0;
-  // const double dy = Y - Y0;
-  // const double dz = Z - Z0;
-  //
-  // Rotate ECEF delta to ENU using origin's geodetic position
-  // const double phi0 = lat0_deg * M_PI / 180.0;
-  // const double lam0 = lon0_deg * M_PI / 180.0;
-  // const double sin_phi0 = sin(phi0);
-  // const double cos_phi0 = cos(phi0);
-  // const double sin_lam0 = sin(lam0);
-  // const double cos_lam0 = cos(lam0);
-  //
-  // ENU rotation matrix (applied to ECEF delta vector)
-  // *east_m  = -sin_lam0 * dx           + cos_lam0 * dy;
-  // *north_m = -sin_phi0 * cos_lam0 * dx - sin_phi0 * sin_lam0 * dy + cos_phi0 * dz;
-  // *up_m    =  cos_phi0 * cos_lam0 * dx + cos_phi0 * sin_lam0 * dy + sin_phi0 * dz;
-  // =============================================================================
-#endif
+  const auto point = project_gps({lat_deg, lon_deg, alt_m}, {lat0_deg, lon0_deg, alt0_m});
+  *east_m = point.east;
+  *north_m = point.north;
+  *up_m = point.up;
 }
 
 // 发布目标位置（GPS 坐标投影转换到 局部ENU坐标）
@@ -813,6 +895,10 @@ void InputBridgeNode::processGoalFix(
   const sensor_msgs::msg::NavSatFix::SharedPtr msg,
   const std::string & source)
 {
+  if (rebase_gps_odom_ && !gps_origin_ready_) {
+    RCLCPP_WARN(get_logger(), "GPS origin not ready; rejecting GPS goal");
+    return;
+  }
   if (require_goal_fix_ &&
     msg->status.status == sensor_msgs::msg::NavSatStatus::STATUS_NO_FIX)
   {

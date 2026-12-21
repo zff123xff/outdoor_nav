@@ -10,7 +10,7 @@ from robot_launch.bringup.real_modes import MODES, describe, require_ready, reso
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_gps_defaults_to_external_mavros_and_sets_origin():
+def test_gps_defaults_to_external_mavros_and_aligns_origin():
     defaults = resolve_options('gps_navigation', {})
     assert defaults['use_mavros'] == 'false'
     assert defaults['use_auto_origin'] == 'true'
@@ -18,8 +18,9 @@ def test_gps_defaults_to_external_mavros_and_sets_origin():
     require_ready('gps_navigation')
     text = describe('gps_navigation', {})
     assert '[disabled] [existing] mavros + mavros_global_rate' in text
-    assert '[selected] [existing] mavros_odom_relay' in text
-    assert '[selected] [existing] auto_set_gp_origin' in text
+    assert 'mavros_odom_relay' not in text
+    assert '[selected] [existing] gps_origin_alignment' in text
+    assert 'auto_set_gp_origin' not in text
     simulation = resolve_options('gps_navigation', {'use_mavros': 'false', 'use_auto_origin': 'false'})
     assert simulation['use_mavros'] == simulation['use_auto_origin'] == 'false'
     explicit = resolve_options('gps_navigation', {'use_mavros': 'true', 'use_auto_origin': 'true'})

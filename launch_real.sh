@@ -25,8 +25,8 @@ running across navigation mode changes. Override its FCU URL with fcu_url:=...
 or MAVROS_FCU_URL; use_mavros:=false disables it.
 --full-stack restores direct mode startup for command-line operation; GPS mode
 uses an existing MAVROS by default (legacy embedded MAVROS is opt-in).
-GPS navigation sets the PX4 origin from its navigation YAML unless disabled
-with use_auto_origin:=false (e.g. for simulation).
+GPS navigation aligns FCU odometry to its navigation YAML reference without FCU writes
+unless use_auto_origin:=false (for prealigned simulation odometry).
 
 gps_navigation   Outdoor GPS/MAVROS navigation and existing primitives.
 lidar_mapping    Indoor or outdoor LiDAR-IMU mapping and localization. Starts
