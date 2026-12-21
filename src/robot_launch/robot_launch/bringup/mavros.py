@@ -1,4 +1,4 @@
-"""Custom MAVROS PX4 launch that supports a per-robot namespace."""
+""""Custom MAVROS PX4 launch that supports a per-robot namespace."""
 
 import os
 
@@ -50,7 +50,17 @@ def generate_launch_description():
         name="mavros",
         namespace=ns,
         output="screen",
-        remappings=[("mavros/global", "mavros/global_position/global")],
+        remappings=[
+            # Keep the existing MAVROS compatibility remap.
+            ("mavros/global", "mavros/global_position/global"),
+            # MAVROS creates plugin nodes (for example sys and
+            # global_position) in the robot namespace. Route their public
+            # outputs into the legacy /<robot_namespace>/mavros interface
+            # expected by mavros_global_rate and the navigation stack.
+            ("sys:state", "mavros/state"),
+            ("global_position:global_position/global",
+             "mavros/global_position/global"),
+        ],
         parameters=[
             {"fcu_url": fcu_url},
             {"gcs_url": gcs_url},
@@ -58,8 +68,8 @@ def generate_launch_description():
             {"tgt_component": 1},
             {"fcu_protocol": "v2.0"},
             # === EKF2 TF frame_id override ===
-            # MAVROS local_position plugin reads `local_position.tf.frame_id`
-            # and `local_position.tf.child_frame_id` as flat dotted keys
+            # MAVROS local_position plugin reads local_position.tf.frame_id
+            # and local_position.tf.child_frame_id as flat dotted keys
             # (per px4_config.yaml layout). The values are literal frame
             # strings — ROS 2 does not namespace-prefix them — so we build
             # {robot_namespace}/odom explicitly (slash-less; tf2 rejects
