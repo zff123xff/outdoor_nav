@@ -136,6 +136,10 @@
             },
             "splitPercentage": 40
           }
+        },
+        {
+          "title": "运行日志",
+          "layout": "RosOut!runlogs"
         }
       ]
     },
@@ -147,6 +151,11 @@
     },
     "RawMessages!localization": {
       "topicPath": "/robot_1/navigation/localization_status"
+    },
+    "RosOut!runlogs": {
+      "topicToRender": "/rosout",
+      "minLogLevel": 2,
+      "searchTerms": []
     }
   },
   "layout": {

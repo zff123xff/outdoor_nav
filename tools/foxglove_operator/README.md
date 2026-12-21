@@ -91,6 +91,27 @@ Raw heavy topics are not in the operator's WebSocket allowlist. Live
 relays publish new samples only; static previews are intentionally latched.
 QoS/actual topic types and rendering behavior must be checked on the robot.
 
+## Live ROS logs
+
+The starter layout includes a **运行日志** (Live logs) tab using the native
+Foxglove Log panel on the global `/rosout` topic. It defaults to INFO and
+above, with no text filter. Use the panel settings to select node/logger
+names and minimum severity (including DEBUG), and use the search box for
+message tags such as `TEB_STAGE_PERF` or `FAST_LIO_SCHED`.
+The bridge already allows `/rosout`; no new topics, services or changes to
+robot permissions are needed. ROS logs from other namespaces may appear
+as well; select the relevant names in the panel settings. The individual
+manager status and manager/log raw-message panels remain separate.
+
+Pull the updated layout on the workstation and import
+`layouts/robot_1.json` again, or add a native Log panel to an existing
+customized layout and set its topic to `/rosout`. This layout-only change
+requires no extension rebuild or robot-side restart. The panel shows live
+ROS log messages received through the connection, not historical journal
+files, arbitrary process stdout/stderr or launch exceptions which were not
+published to ROS. Lowering the display threshold does not enable DEBUG
+publication on the robot.
+
 ## Optional boot integration (after read-only acceptance)
 
 A separate outdoor-operator.service is provided; it is NOT auto-enabled

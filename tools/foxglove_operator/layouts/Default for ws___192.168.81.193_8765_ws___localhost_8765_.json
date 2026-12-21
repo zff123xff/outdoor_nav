@@ -153,9 +153,15 @@
           }
         },
         {
-          "title": ""
+          "title": "运行日志",
+          "layout": "RosOut!runlogs"
         }
       ]
+    },
+    "RosOut!runlogs": {
+      "topicToRender": "/rosout",
+      "minLogLevel": 2,
+      "searchTerms": []
     }
   },
   "layout": {
