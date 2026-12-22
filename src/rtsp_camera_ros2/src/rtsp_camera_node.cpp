@@ -19,7 +19,7 @@ GstElement * make_element(const char * factory, const char * name)
 RtspCameraNode::RtspCameraNode()
 : Node("rtsp_camera_node")
 {
-  rtsp_url_ = declare_parameter<std::string>("rtsp_url", "rtsp://192.168.55.100:8554/camera");
+  rtsp_url_ = declare_parameter<std::string>("rtsp_url", "rtsp://192.168.55.100:554/camera");
   codec_ = declare_parameter<std::string>("codec", "auto");
   frame_id_ = declare_parameter<std::string>("frame_id", "");
   if (frame_id_.empty()) {
