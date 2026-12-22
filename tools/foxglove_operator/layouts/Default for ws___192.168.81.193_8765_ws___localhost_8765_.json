@@ -155,10 +155,21 @@
         {
           "title": "运行日志",
           "layout": "outdoor-nav-studio.runtime-logs!runlogs"
+        },
+        {
+          "title": "前视视频",
+          "layout": "Image!frontcamera"
         }
       ]
     },
-    "outdoor-nav-studio.runtime-logs!runlogs": {}
+    "outdoor-nav-studio.runtime-logs!runlogs": {},
+    "Image!frontcamera": {
+      "imageTopic": "/robot_1/front_camera/preview/compressed",
+      "imageMode": {
+        "imageTopic": "/robot_1/front_camera/preview/compressed"
+      },
+      "foxglovePanelTitle": "前视相机"
+    }
   },
   "layout": {
     "direction": "row",

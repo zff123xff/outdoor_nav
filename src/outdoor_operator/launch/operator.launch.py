@@ -20,7 +20,7 @@ def compose(context):
            'telemetry/global_costmap','telemetry/global_path','telemetry/plan',
            'telemetry/teb_global_plan','telemetry/teb_local_plan','telemetry/teb_candidate_plan',
            'telemetry/teb_local_guide','telemetry/teb_endpoint_check',
-           'telemetry/teb_poses','telemetry/teb_markers']
+           'telemetry/teb_poses','telemetry/teb_markers','front_camera/preview/compressed']
     services=('get_status','list_maps','start_mode','stop_mode','set_initial_pose','send_goal',
               'send_gps_goal','start_area_search','cancel_task','save_map','load_editable_map',
               'save_editable_map','load_road_network','save_road_network','preview_map')

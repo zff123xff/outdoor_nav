@@ -166,3 +166,16 @@ service contract, layout, HIL/robot and load tests pass.
 ## Static PCD and 3D draft selection
 
 Select a PCD map directory or PCD file to load a static preview asynchronously; the same active PCD can be previewed while navigation is waiting for initial pose or running. Only one preview is cached; selecting another map invalidates the prior preview when loading begins. The preview adds a visualization-only `robot_1/operator_preview` child of `robot_1/map`; it does NOT publish `map -> odom`. In 3D choose `robot_1/map` as Fixed and Display frame, and enable `/robot_1/operator/preview_cloud`. The native 3D Publish tools must use `/robot_1/operator/pick_initialpose` (2D pose estimate) and `/robot_1/operator/pick_goal` (2D pose). Only these two client publish topics are whitelisted. They relay validated map-frame pose drafts to the control panel, never to Nav2 or localization directly. Check Z manually, confirm the coordinates and click Send. `allow_motion:=false` still permits initial pose with `allow_control:=true`. No native 3D publish directly to `/initialpose`, `/goal_pose`, or `/cmd_vel` is authorized. Rebuild both the operator ROS package and extension and reimport the updated layout. Binary and ASCII PCD remain supported; binary_compressed is not supported by the preview reader.
+
+## Front camera video
+
+The hardware launcher starts the RTSP receiver and demand-driven JPEG preview
+by default; disable with `use_rtsp_camera:=false` or disable only the preview
+with `use_camera_preview:=false`. Both starter layouts include a **前视视频**
+tab using the native Image panel and
+`/robot_1/front_camera/preview/compressed`. For a different namespace select
+its corresponding topic in the Image panel. Existing customized layouts
+can add the native Image panel manually; no extension rebuild is required.
+Rebuild rtsp_camera_ros2, robot_launch and outdoor_operator, stop motion and
+restart the existing hardware and operator services (do not launch duplicates).
+Only compressed preview is whitelisted; no raw image traffic over WebSocket.

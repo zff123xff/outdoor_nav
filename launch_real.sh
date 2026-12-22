@@ -16,10 +16,12 @@ for argument in "$@"; do
             cat <<'HELP'
 Usage: bash launch_real.sh [robot_namespace:=robot_1]
        bash launch_real.sh [use_mavros:=true|false] [fcu_url:=/dev/ttyACM0:230400]
+       bash launch_real.sh [use_rtsp_camera:=true|false] [use_camera_preview:=true|false]
+                           [camera_params_file:=/path/to/camera.yaml]
        bash launch_real.sh --full-stack nav_mode:=gps_navigation|lidar_mapping|network_nav
        bash launch_real.sh --describe-mode [nav_mode:=...]
 
-Default startup runs Go2-W, MID360 and MAVROS hardware drivers. Start navigation
+Default startup runs Go2-W, MID360, MAVROS and the optional RTSP camera drivers. Start navigation
 from map_editor after selecting a mode and submitting a task. MAVROS remains
 running across navigation mode changes. Override its FCU URL with fcu_url:=...
 or MAVROS_FCU_URL; use_mavros:=false disables it.
@@ -56,6 +58,7 @@ HELP
         nav_mode:=*) mode="${argument#nav_mode:=}"; launch_args+=("$argument") ;;
         robot_namespace:=*) namespace="${argument#robot_namespace:=}"; launch_args+=("$argument") ;;
         use_go2w_driver:=*|use_mid360:=*|use_mavros:=*|fcu_url:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
+        use_rtsp_camera:=*|use_camera_preview:=*|camera_params_file:=*) hardware_args+=("$argument") ;;
         describe_mode:=true) describe=true; launch_args+=("$argument") ;;
         *) launch_args+=("$argument") ;;
     esac
@@ -87,6 +90,24 @@ if [[ "$full_stack" == true ]]; then
     exec ros2 launch robot_launch real.launch.py "${launch_args[@]}"
 fi
 echo "[real hardware] outdoor_nav=$workspace namespace=${namespace} domain=${ROS_DOMAIN_ID:-0}"
+if [[ -n "${CAMERA_PARAMS_FILE:-}" ]]; then
+    camera_arg_present=false
+    for argument in "${hardware_args[@]}"; do
+        if [[ "$argument" == camera_params_file:=* ]]; then camera_arg_present=true; fi
+    done
+    if [[ "$camera_arg_present" == false ]]; then
+        hardware_args+=("camera_params_file:=$CAMERA_PARAMS_FILE")
+    fi
+fi
+if [[ -n "${USE_RTSP_CAMERA:-}" ]]; then
+    camera_switch_present=false
+    for argument in "${hardware_args[@]}"; do
+        if [[ "$argument" == use_rtsp_camera:=* ]]; then camera_switch_present=true; fi
+    done
+    if [[ "$camera_switch_present" == false ]]; then
+        hardware_args+=("use_rtsp_camera:=$USE_RTSP_CAMERA")
+    fi
+fi
 if [[ -n "${MAVROS_FCU_URL:-}" ]]; then
     fcu_arg_present=false
     for argument in "${hardware_args[@]}"; do

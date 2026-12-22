@@ -1,4 +1,4 @@
-"""Start Go2-W, MID360 and MAVROS independently of navigation modes."""
+"""Start Go2-W, MID360, MAVROS and optional RTSP camera independently of navigation modes."""
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
@@ -18,6 +18,17 @@ def generate_launch_description():
         DeclareLaunchArgument('use_mid360', default_value='true'),
         DeclareLaunchArgument('use_mavros', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
+        DeclareLaunchArgument('use_rtsp_camera', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('use_camera_preview', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('camera_params_file', default_value='',
+                              description='Optional RTSP camera YAML; empty uses package defaults'),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(PathJoinSubstitution([
+                FindPackageShare('rtsp_camera_ros2'), 'launch', 'rtsp_camera.launch.py'])),
+            launch_arguments={'namespace': ns,
+                              'params_file': LaunchConfiguration('camera_params_file'),
+                              'use_preview': LaunchConfiguration('use_camera_preview')}.items(),
+            condition=IfCondition(LaunchConfiguration('use_rtsp_camera'))),
         IncludeLaunchDescription(
             ComponentSource(mavros.generate_launch_description),
             launch_arguments={'robot_namespace': ns, 'fcu_url': LaunchConfiguration('fcu_url')}.items(),

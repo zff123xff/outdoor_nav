@@ -53,3 +53,28 @@ ros2 topic echo /robot_1/front_camera/image_raw --field width --once --qos-relia
 ```
 
 对于 RGB8，`step` 应为 `width * 3`，数据长度应为 `height * step`；3840×2160 时是 24,883,200 字节。实际话题传输能力也受 DDS、订阅端和内存带宽影响，节点日志统计的是本地成功 publish 数量。
+
+## 硬件开机启动与 Foxglove
+
+`bash launch_real.sh` 默认包含 RTSP 节点；已有 hardware systemd 启动入口无需新增导航进程。
+独立测试可执行：
+```bash
+ros2 launch robot_launch hardware.launch.py robot_namespace:=robot_1 \
+  use_go2w_driver:=false use_mid360:=false use_mavros:=false \
+  use_rtsp_camera:=true
+```
+正常启动可使用 `use_rtsp_camera:=false` 关闭相机，或
+`use_camera_preview:=false` 仅保留原始 RGB8 图像。自定义配置使用
+`camera_params_file:=/absolute/path/camera.yaml`（系统服务也可设置
+`CAMERA_PARAMS_FILE` 或 `USE_RTSP_CAMERA=false`）。默认相机 YAML 用
+`/**/rtsp_camera_node` 匹配命名空间；空 frame_id 按 namespace 推导。
+修改原始 image_topic 时需同步修改 YAML 中 preview 的输入 image_topic。
+
+预览单独运行在 rtsp_camera_preview 进程中（依赖 python3-pil），仅有预览
+订阅者时才订阅原图。默认最多 5 Hz、960x540、JPEG quality 70，
+保留原始帧时间戳，丢弃超过 0.5s 的帧，不积压或重发历史帧。
+Foxglove 只允许 `/<namespace>/front_camera/preview/compressed`，
+原始 image_raw 不加入 WebSocket 白名单。使用 Image 面板并选择该话题，
+或导入 tools/foxglove_operator/layouts/robot_1.json 的「前视视频」标签。
+原始视频仍可能消耗本地 DDS 带宽；在目标 Jetson 上测量 CPU、DDS 与导航延迟。
+无视频或预览失败不阻塞导航，不自动修改相机网络配置。

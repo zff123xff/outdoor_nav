@@ -21,7 +21,12 @@ RtspCameraNode::RtspCameraNode()
 {
   rtsp_url_ = declare_parameter<std::string>("rtsp_url", "rtsp://192.168.55.100:8554/camera");
   codec_ = declare_parameter<std::string>("codec", "auto");
-  frame_id_ = declare_parameter<std::string>("frame_id", "robot_1/front_camera_optical_frame");
+  frame_id_ = declare_parameter<std::string>("frame_id", "");
+  if (frame_id_.empty()) {
+    const std::string ns = get_namespace();
+    frame_id_ = ns == "/" ? "front_camera_optical_frame" :
+      ns.substr(1) + "/front_camera_optical_frame";
+  }
   image_topic_ = declare_parameter<std::string>("image_topic", "front_camera/image_raw");
   latency_ms_ = declare_parameter<int>("latency_ms", 100);
   frame_timeout_ms_ = declare_parameter<int>("frame_timeout_ms", 3000);

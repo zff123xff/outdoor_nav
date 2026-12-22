@@ -490,6 +490,7 @@ def generate_launch_description():
                     _wl('/teb_feedback$'),
                     _wl('/goal_pose$'),
                     _wl('/cmd_vel$'),
+                    _wl('/front_camera/preview/compressed$'),
                 ],
                 "service_whitelist": ["(?!)"],
                 "client_topic_whitelist": ["(?!)"],
