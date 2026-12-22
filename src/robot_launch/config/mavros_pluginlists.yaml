@@ -7,8 +7,8 @@
       - command           # 解锁/上锁、模式切换
       - param             # 读写 PX4 参数
       - imu               # /mavros/imu/data；local_position 插件需要它来填 pose.orientation，否则恒为 (0,0,0,1)
-      - local_position    # /{ns}/mavros/odom (controller_server, input_bridge 依赖；ROS 2 mavros 发布 ~/odom 而非 local_position/odom)
-      - global_position   # /{ns}/mavros/gp_origin (auto_set_gp_origin 依赖；白名单模式下无 global_position/ 子命名空间)
+      - local_position    # /{ns}/mavros/odom (launch remap from native local_position/odom)
+      - global_position   # /{ns}/mavros/gp_origin (read-only alignment; launch remap)
       - vision_pose       # /mavros/vision_pose/pose (vio_bridge 向 PX4 注入 VIO 位姿)
       # 注意：不要同时启用 waypoint 和 param！mavros 2.14.0（2026-03 构建）里
       # 两者都会创建名为 "~/pull" 的服务（ParamPull vs WaypointPull，类型不同），
@@ -17,9 +17,5 @@
       # nav2_input_bridge），不用 PX4 机载航点，故这里不加载 waypoint。
       # 如确需 waypoint，请先用 apt 升级 mavros（2026-08-04 之后的构建已无此冲突）。
 
-/**/local_position:
-  ros__parameters:
-    frame_id: "robot_1/odom"
-    tf.frame_id: "robot_1/odom"
-    tf.child_frame_id: "robot_1/base_link"
-    tf.send: false
+# local_position frame IDs and tf.send are set for the exact plugin node
+# by robot_launch/bringup/mavros.py after loading this file.
