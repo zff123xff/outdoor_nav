@@ -1,6 +1,6 @@
 /**/rtsp_camera_node:
   ros__parameters:
-    rtsp_url: "rtsp://192.168.55.100:554/camera"
+    rtsp_url: "rtsp://192.168.144.108:554/stream=1"
     codec: "auto"
     frame_id: ""  # derive optical frame from namespace unless explicitly overridden
     image_topic: "front_camera/image_raw"
