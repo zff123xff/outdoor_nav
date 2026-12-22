@@ -24,7 +24,7 @@ def test_gps_rebase():
     node.create_subscription(Odometry, 'odom', odoms.append, 10)
     node.create_subscription(TFMessage, '/' + ns + '/tf', transforms.append, 10)
     state = node.create_publisher(State, 'mavros/state', 10)
-    origin = node.create_publisher(GeoPointStamped, 'mavros/global_position/gp_origin', 10)
+    origin = node.create_publisher(GeoPointStamped, 'mavros/gp_origin', latched)
     raw = node.create_publisher(Odometry, 'mavros/odom', 10)
     process = subprocess.Popen([
         executable, '--ros-args', '-r', '__ns:=/' + ns,
@@ -85,6 +85,7 @@ def test_gps_rebase():
         t = transforms[-1].transforms[0]
         assert abs(t.transform.translation.x - p.x) < 1e-6
         assert abs(t.transform.translation.z - p.z) < 1e-6
+        assert node.count_publishers('mavros/set_gp_origin') == 0
         assert node.count_publishers('mavros/global_position/set_gp_origin') == 0
         assert wait(lambda: ready and not ready[-1].data, publish=lambda: send_origin(True))
         # Drain any samples queued before the fault and ensure no new odom.

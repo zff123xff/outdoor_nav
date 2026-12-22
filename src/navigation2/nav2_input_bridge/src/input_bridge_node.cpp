@@ -373,7 +373,7 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
     gps_origin_ready_pub_ = create_publisher<std_msgs::msg::Bool>(
       "navigation/gps_origin_ready", rclcpp::QoS(1).reliable().transient_local());
     fcu_origin_sub_ = create_subscription<geographic_msgs::msg::GeoPointStamped>(
-      "mavros/global_position/gp_origin", rclcpp::SensorDataQoS(),
+      "mavros/gp_origin", rclcpp::QoS(1).reliable().transient_local(),
       std::bind(&InputBridgeNode::onFcuOrigin, this, std::placeholders::_1));
     fcu_state_sub_ = create_subscription<mavros_msgs::msg::State>(
       "mavros/state", rclcpp::SensorDataQoS(),
