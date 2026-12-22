@@ -446,7 +446,7 @@ class Backend : public rclcpp::Node {
     quality_limits_.min_target_points = 100;
     quality_limits_.min_ndt_weight = positive("quality_min_ndt_weight", 0.05);
     quality_limits_.min_ndt_support_ratio = positive("quality_min_ndt_support_ratio", 0.50);
-    quality_limits_.high_ndt_support_ratio = positive("quality_high_ndt_support_ratio", 0.80);
+    quality_limits_.high_ndt_support_ratio = positive("quality_high_ndt_support_ratio", 0.60);
     quality_limits_.geometry_rotation_scale_m = positive("quality_geometry_rotation_scale_m", 5.0);
     quality_limits_.high_geometry_eigenvalue_ratio = positive("quality_high_geometry_eigenvalue_ratio", 0.01);
     if (!relocalization_quality_detail::valid_ndt(quality_limits_) ||
@@ -2382,7 +2382,7 @@ class Backend : public rclcpp::Node {
             cfg.allow_high_confidence_early_exit;
 
         const bool confidence_ok =
-            q.confidence == MatchConfidence::HIGH;
+            q.confidence >= MatchConfidence::ACCEPTABLE;
 
         const bool support_ok =
             q.support_available &&

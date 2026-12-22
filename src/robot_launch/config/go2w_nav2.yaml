@@ -126,8 +126,8 @@ controller_server:
       weight_obstacle: 300.0
       weight_inflation: 1.0
       weight_viapoint: 1.0
-      weight_kinematics_nh: 0.0
-      weight_kinematics_forward_drive: 0.0
+      weight_kinematics_nh: 10.0
+      weight_kinematics_forward_drive: 10.0
       weight_max_vel_y: 2.0
       weight_acc_lim_y: 2.0
       weight_optimaltime: 1.0
@@ -179,17 +179,17 @@ planner_server:
     planner_plugins: [GridBased]
     GridBased:
       plugin: "nav2_navfn_planner/OmniAStarPlanner"
-      min_translation_resolution: 0.05  # m; finest SE(2) lattice (map remains 0.1 m)
+      min_translation_resolution: 0.1  # m; finest SE(2) lattice (map remains 0.1 m)
       min_rotation_resolution: 0.08726646259971647  # rad; 5 degrees
       coarse_resolution_ratio: 4  # 0.20 m / 20 degrees in open space
-      transition_coefficient: 1.0  # refine within footprint outer radius + factor * coarse diagonal
+      transition_coefficient: 0.5  # refine within footprint outer radius + factor * coarse diagonal
       analytic_max_length: 2.0  # m; checked goal chord, 0 disables long connections
       cost_penalty: 2.0
-      rotate_penalty: 0.5  # equivalent metres per radian
-      lateral_penalty: 0.5
-      reverse_penalty: 0.1
-      max_planning_time: 1.0
-      max_iterations: 200000
+      rotate_penalty: 0.2  # equivalent metres per radian
+      lateral_penalty: 1.5
+      reverse_penalty: 1.0
+      max_planning_time: 10.0
+      max_iterations: 1000000
       require_goal_heading: false  # general position-only goal checker
       # Legacy NavFn settings below retained for switching plugins.
       check_footprint: true
