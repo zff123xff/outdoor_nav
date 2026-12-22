@@ -70,7 +70,7 @@ struct RotationWindow
 
 template<class GetPose>
 RotationWindow rotationWindow(std::size_t count, GetPose get, double rx, double ry,
-  double yaw, double xy_tol, double yaw_tol)
+  double yaw, double xy_tol, double yaw_tol, bool active = false)
 {
   const auto wrap = [](double a) {return std::remainder(a, 2.*std::acos(-1.));};
   std::size_t begin=0;
@@ -87,12 +87,40 @@ RotationWindow rotationWindow(std::size_t count, GetPose get, double rx, double 
       delta+=turn;
       ++last;
     }
-    if (std::hypot(rx-p.x,ry-p.y)>xy_tol) {return {begin,i+1,false};}
-    if (std::abs(wrap(yaw-get(last).yaw))>yaw_tol) {return {i,last+1,true};}
+    // After entry the retained prefix starts at the turn. Keep its target
+    // on small position drift; an actual large drift may require reacquisition.
+    const bool latched = active && i == 0;
+    const double distance = std::hypot(rx-p.x,ry-p.y);
+    if (distance > (latched ? 2.*xy_tol : xy_tol)) {return {begin,i+1,false};}
+    if (std::abs(wrap(yaw-get(last).yaw))>yaw_tol) {
+      return {i,last+1,true};
+    }
     begin=last;
     i=last-1;
   }
   return {begin,count,false};
+}
+// A canonical turn spans less than pi. Count the consecutive interior
+// samples already reached in its signed angular direction. Preserve the
+// final pose even after overshoot so the remaining error can be corrected.
+template<class GetYaw>
+std::size_t passedRotationSamples(std::size_t count, GetYaw get, double actual, double target)
+{
+  if (count < 3) {return 0;}
+  const auto wrap = [](double a) {return std::remainder(a, 2.*std::acos(-1.));};
+  const double start = get(0);
+  const double total = wrap(target - start);
+  const double progress = wrap(actual - start);
+  if (std::abs(total) < 1e-6 || total*progress <= 0.) {return 0;}
+  const double sign = std::copysign(1., total);
+  std::size_t passed = 0;
+  for (std::size_t i=1; i+1<count; ++i) {
+    const double sample = sign*wrap(get(i)-start);
+    if (sample > sign*progress + 1e-9 || sample < -1e-9 ||
+        sample > std::abs(total) + 1e-9) {break;}
+    passed = i;
+  }
+  return passed;
 }
 }  // namespace teb_local_planner::path_progress
 
