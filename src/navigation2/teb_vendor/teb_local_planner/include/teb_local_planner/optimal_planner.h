@@ -660,7 +660,8 @@ protected:
   void AddEdgesDynamicObstacles(double weight_multiplier=1.0);
 
   /**
-   * @brief Add all edges (local cost functions) for satisfying kinematic constraints of a differential drive robot
+   * @brief Add soft non-holonomic motion-preference edges (lateral and backward displacement penalties).
+   * For holonomic robots these edges are combined with, not substituted for, holonomic velocity/acceleration edges.
    * @warning do not combine with AddEdgesKinematicsCarlike()
    * @see AddEdgesKinematicsCarlike
    * @see buildGraph
