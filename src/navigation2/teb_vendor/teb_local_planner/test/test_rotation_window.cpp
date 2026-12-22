@@ -1,61 +1,75 @@
 // Copyright 2026 outdoor_nav contributors. BSD-3-Clause
+// Regression tests for the former rotation-window truncation.
 #include <gtest/gtest.h>
 #include <vector>
 #include "teb_local_planner/path_progress.h"
 namespace pp = teb_local_planner::path_progress;
-struct Pose {double x,y,yaw;};
+using Pose = pp::GuidePose;
 
-TEST(RotationWindow, WaitForTurnBeforePositionProgress)
+TEST(SE2Progress, TurnSamplesRemainPartOfFullGuide)
 {
-  const std::vector<Pose> guide{{0,0,0},{1,0,0},{1,0,.4},{1,0,.8},{2,0,.8}};
+  const std::vector<Pose> guide{{0,0,0},{0,0,.4},{0,0,.8},{1,0,.8},{2,0,.8}};
   const auto get=[&](std::size_t i){return guide[i];};
-  auto w=pp::rotationWindow(guide.size(),get,.5,0,0,.08,.08);
-  EXPECT_EQ(w.begin,0u); EXPECT_EQ(w.end,2u); EXPECT_FALSE(w.turning);
-  w=pp::rotationWindow(guide.size(),get,1,0,.4,.08,.08);
-  EXPECT_EQ(w.begin,1u); EXPECT_EQ(w.end,4u); EXPECT_TRUE(w.turning);
-  w=pp::rotationWindow(guide.size(),get,1,0,.79,.08,.08);
-  EXPECT_EQ(w.begin,3u); EXPECT_EQ(w.end,5u); EXPECT_FALSE(w.turning);
+  auto match=pp::nearestSE2(guide.size(),get,{0,0,.2},0.,10.);
+  ASSERT_TRUE(match);
+  EXPECT_EQ(match->index,0u); EXPECT_NEAR(match->fraction,.5,1e-9);
+  EXPECT_EQ(guide.size()-match->index,5u);
+  match=pp::nearestSE2(guide.size(),get,{0,0,.6},0.,10.);
+  ASSERT_TRUE(match);
+  EXPECT_EQ(match->index,1u); EXPECT_NEAR(match->fraction,.5,1e-9);
+  EXPECT_EQ(guide.size()-match->index,4u);
 }
 
-TEST(RotationWindow, AcrossPiAndLongTurns)
+TEST(SE2Progress, DriftDoesNotResetYawOrReturnToOldAnchor)
 {
-  const std::vector<Pose> guide{{0,0,3.0},{0,0,-3.0},{0,0,-2.5},{1,0,-2.5}};
+  const std::vector<Pose> guide{{0,0,0},{0,0,.4},{0,0,.8},{1,0,.8}};
   const auto get=[&](std::size_t i){return guide[i];};
-  auto w=pp::rotationWindow(guide.size(),get,0,0,3.1,.08,.08);
-  EXPECT_EQ(w.end,3u); EXPECT_TRUE(w.turning);
-  w=pp::rotationWindow(guide.size(),get,0,0,-2.5,.08,.08);
-  EXPECT_EQ(w.begin,2u); EXPECT_FALSE(w.turning);
+  auto match=pp::nearestSE2(guide.size(),get,{0,.17,.6},0.,10.);
+  ASSERT_TRUE(match);
+  EXPECT_EQ(match->index,1u); EXPECT_NEAR(match->fraction,.5,1e-9);
+  EXPECT_NEAR(match->distance,.17,1e-9);
+  match=pp::nearestSE2(guide.size()-1,[&](std::size_t i){return guide[i+1];},
+    {0,.17,.1},.5,10.);
+  ASSERT_TRUE(match);
+  EXPECT_EQ(match->index,0u); EXPECT_NEAR(match->fraction,.5,1e-9);
 }
 
-TEST(RotationWindow, ActiveTurnDoesNotChangeTargetOnSmallXYDrift)
+TEST(SE2Progress, ClockwiseAndCounterclockwiseAcrossPi)
 {
-  const std::vector<Pose> guide{{1,0,0},{1,0,.4},{1,0,.8},{2,0,.8}};
+  for (double sign : {-1.,1.}) {
+    const std::vector<Pose> guide{{0,0,sign*3.0},{0,0,sign*-3.0},
+      {0,0,sign*-2.5},{1,0,sign*-2.5}};
+    const auto get=[&](std::size_t i){return guide[i];};
+    const auto match=pp::nearestSE2(guide.size(),get,{0,0,sign*-3.1},0.,10.);
+    ASSERT_TRUE(match); EXPECT_EQ(match->index,0u);
+    EXPECT_NEAR(match->fraction, pp::wrapYaw(-3.1-3.)/pp::wrapYaw(-3.-3.),1e-9);
+  }
+}
+
+TEST(SE2Progress, ForwardLimitAndOrdinaryPath)
+{
+  const std::vector<Pose> guide{{0,0,0},{0,0,1.},{1,0,1.},{2,0,1.}};
   const auto get=[&](std::size_t i){return guide[i];};
-  auto w=pp::rotationWindow(guide.size(),get,1.07,0,.4,.08,.08);
-  ASSERT_TRUE(w.turning);
-  w=pp::rotationWindow(guide.size(),get,1.09,0,.45,.08,.08,true);
-  EXPECT_TRUE(w.turning); EXPECT_EQ(w.end,3u);
-  w=pp::rotationWindow(guide.size(),get,1.09,0,.79,.08,.08,true);
-  EXPECT_FALSE(w.turning); EXPECT_EQ(w.begin,2u);
-  w=pp::rotationWindow(guide.size(),get,1.17,0,.4,.08,.08,true);
-  EXPECT_FALSE(w.turning); EXPECT_EQ(w.end,1u);
+  auto match=pp::nearestSE2(guide.size(),get,{2,0,1.},0.,.125);
+  ASSERT_TRUE(match);
+  EXPECT_EQ(match->index,0u); EXPECT_NEAR(match->fraction,.5,1e-9);
+  match=pp::nearestSE2(guide.size(),get,{1.4,0,1.},0.,10.);
+  ASSERT_TRUE(match);
+  EXPECT_EQ(match->index,2u); EXPECT_NEAR(match->fraction,.4,1e-9);
 }
 
-TEST(RotationSeed, RemovePassedYawButKeepRemainingWaypoints)
+TEST(SE2Progress, FinalRotationAndSinglePoint)
 {
-  const std::vector<double> yaw{0.,.2,.4,.6,.8};
-  const auto get=[&](std::size_t i){return yaw[i];};
-  EXPECT_EQ(pp::passedRotationSamples(yaw.size(),get,.45,.8),2u);
-  EXPECT_EQ(pp::passedRotationSamples(yaw.size(),get,.6,.8),3u);
-  EXPECT_EQ(pp::passedRotationSamples(yaw.size(),get,.9,.8),3u);
-  EXPECT_EQ(pp::passedRotationSamples(yaw.size(),get,-.1,.8),0u);
+  const std::vector<Pose> guide{{0,0,0},{1,0,0},{1,0,1.}};
+  const auto get=[&](std::size_t i){return guide[i];};
+  auto match=pp::nearestSE2(guide.size(),get,{1,0,.4},0.,10.);
+  ASSERT_TRUE(match); EXPECT_EQ(match->index,1u); EXPECT_NEAR(match->fraction,.4,1e-9);
+  match=pp::nearestSE2(1,get,{1,0,.4},0.,10.);
+  ASSERT_TRUE(match); EXPECT_EQ(match->index,0u);
 }
 
-TEST(RotationSeed, ClockwiseAcrossPi)
+TEST(SE2Progress, RejectsNonfiniteYaw)
 {
-  const std::vector<double> yaw{-3.0,3.1,2.9,2.7};
-  const auto get=[&](std::size_t i){return yaw[i];};
-  EXPECT_EQ(pp::passedRotationSamples(yaw.size(),get,3.0,2.7),1u);
-  EXPECT_EQ(pp::passedRotationSamples(yaw.size(),get,2.85,2.7),2u);
-  EXPECT_EQ(pp::passedRotationSamples(yaw.size(),get,-3.1,2.7),0u);
+  const std::vector<Pose> guide{{0,0,0},{0,0,std::numeric_limits<double>::quiet_NaN()}};
+  EXPECT_FALSE(pp::nearestSE2(guide.size(),[&](std::size_t i){return guide[i];},{0,0,0},0.,1.));
 }

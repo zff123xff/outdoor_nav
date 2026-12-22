@@ -147,6 +147,7 @@ bool HomotopyClassPlanner::plan(const PoseSE2& start, const PoseSE2& goal, const
   updateReferenceTrajectoryViaPoints(cfg_->hcp.viapoints_all_candidates);
   const auto explored = Clock::now();
   // Optimize all trajectories in alternative homotopy classes
+  for (auto & candidate : tebs_) {candidate->setHeadingGuide(initial_plan_);}
   optimizeAllTEBs(cfg_->optim.no_inner_iterations, cfg_->optim.no_outer_iterations);
   // Select which candidate (based on alternative homotopy classes) should be used
   selectBestTeb();
@@ -504,7 +505,7 @@ void HomotopyClassPlanner::updateAllTEBs(const PoseSE2* start, const PoseSE2* go
   // hot-start from previous solutions
   for (TebOptPlannerContainer::iterator it_teb = tebs_.begin(); it_teb != tebs_.end(); ++it_teb)
   {
-    it_teb->get()->teb().updateAndPruneTEB(*start, *goal);
+    it_teb->get()->teb().updateAndPruneTEB(*start, *goal, cfg_->trajectory.min_samples, !cfg_->trajectory.global_plan_overwrite_orientation);
     if (start_velocity)
       it_teb->get()->setVelocityStart(*start_velocity);
   }

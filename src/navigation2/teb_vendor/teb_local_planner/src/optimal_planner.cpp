@@ -159,6 +159,7 @@ void TebOptimalPlanner::registerG2OTypes()
   factory->registerType("EDGE_INFLATED_OBSTACLE", std::make_shared<g2o::HyperGraphElementCreator<EdgeInflatedObstacle>>());
   factory->registerType("EDGE_SEGMENT_OBSTACLE", std::make_shared<g2o::HyperGraphElementCreator<EdgeSegmentObstacle>>());
   factory->registerType("EDGE_DYNAMIC_OBSTACLE", std::make_shared<g2o::HyperGraphElementCreator<EdgeDynamicObstacle>>());
+  factory->registerType("EDGE_GUIDE_YAW", std::make_shared<g2o::HyperGraphElementCreator<EdgeGuideYaw>>());
   factory->registerType("EDGE_VIA_POINT", std::make_shared<g2o::HyperGraphElementCreator<EdgeViaPoint>>());
   factory->registerType("EDGE_PREFER_ROTDIR", std::make_shared<g2o::HyperGraphElementCreator<EdgePreferRotDir>>());
   return;
@@ -307,6 +308,7 @@ void TebOptimalPlanner::setVelocityGoal(const geometry_msgs::msg::Twist& vel_goa
 bool TebOptimalPlanner::plan(const std::vector<geometry_msgs::msg::PoseStamped>& initial_plan, const geometry_msgs::msg::Twist* start_vel, bool free_goal_vel)
 {    
   TEB_ASSERT_MSG(initialized_, "Call initialize() first.");
+  setHeadingGuide(&initial_plan);
   if (!teb_.isInit())
   {
     teb_.initTrajectoryToGoal(initial_plan, cfg_->robot.max_vel_x, cfg_->robot.max_vel_theta, cfg_->trajectory.global_plan_overwrite_orientation,
@@ -319,7 +321,7 @@ bool TebOptimalPlanner::plan(const std::vector<geometry_msgs::msg::PoseStamped>&
     if (teb_.sizePoses()>0
         && (goal_.position() - teb_.BackPose().position()).norm() < cfg_->trajectory.force_reinit_new_goal_dist
         && fabs(g2o::normalize_theta(goal_.theta() - teb_.BackPose().theta())) < cfg_->trajectory.force_reinit_new_goal_angular) // actual warm start!
-      teb_.updateAndPruneTEB(start_, goal_, cfg_->trajectory.min_samples); // update TEB
+      teb_.updateAndPruneTEB(start_, goal_, cfg_->trajectory.min_samples, !cfg_->trajectory.global_plan_overwrite_orientation); // update TEB
     else // goal too far away -> reinit
     {
       RCLCPP_DEBUG(node_->get_logger(), "New goal: distance to existing goal is higher than the specified threshold. Reinitalizing trajectories.");
@@ -350,6 +352,7 @@ bool TebOptimalPlanner::plan(const std::vector<geometry_msgs::msg::PoseStamped>&
 bool TebOptimalPlanner::plan(const PoseSE2& start, const PoseSE2& goal, const geometry_msgs::msg::Twist* start_vel, bool free_goal_vel)
 {	
   TEB_ASSERT_MSG(initialized_, "Call initialize() first.");
+  setHeadingGuide(nullptr);
   if (!teb_.isInit())
   {
     // init trajectory
@@ -407,6 +410,7 @@ bool TebOptimalPlanner::buildGraph(double weight_multiplier)
     AddEdgesDynamicObstacles();
   
   AddEdgesViaPoints();
+  AddEdgesGuideYaw();
   
   AddEdgesVelocity();
   
@@ -947,6 +951,39 @@ void TebOptimalPlanner::AddEdgesViaPoints()
   }
 }
 
+void TebOptimalPlanner::AddEdgesGuideYaw()
+{
+  const double weight=cfg_->optim.weight_guide_yaw;
+  if (heading_guide_.size()<2 || teb_.sizePoses()<3 || !(weight>0.) ||
+      !std::isfinite(weight)) return;
+  // Associate each free band vertex to a monotonically advancing guide
+  // reference; same-XY turn samples are distinguished by their signed yaw.
+  std::size_t offset=0;
+  double fraction=0.;
+  for (int i=1; i<teb_.sizePoses()-1; ++i) {
+    const auto & p=teb_.Pose(i);
+    const auto match=path_progress::nearestSE2(heading_guide_.size()-offset,
+      [&](std::size_t j){return heading_guide_[offset+j];},
+      {p.x(),p.y(),p.theta()}, fraction, std::numeric_limits<double>::infinity());
+    if (!match) break;
+    offset+=match->index;
+    fraction=match->fraction;
+    const auto & a=heading_guide_[offset];
+    double yaw=a.yaw;
+    if (offset+1<heading_guide_.size()) {
+      yaw+=fraction*path_progress::wrapYaw(heading_guide_[offset+1].yaw-a.yaw);
+    }
+    // Allow detours; the guide heading is a preference, not a collision constraint.
+    Eigen::Matrix<double,1,1> information;
+    information(0,0)=weight/(1.+4.*match->distance*match->distance);
+    auto * edge=new EdgeGuideYaw;
+    edge->setMeasurement(yaw);
+    edge->setVertex(0,teb_.PoseVertex(i));
+    edge->setInformation(information);
+    optimizer_->addEdge(edge);
+  }
+}
+
 void TebOptimalPlanner::AddEdgesVelocity()
 {
   if (cfg_->robot.max_vel_y == 0) // non-holonomic robot
@@ -1309,7 +1346,7 @@ void TebOptimalPlanner::computeCurrentCost(double obst_cost_scale, double viapoi
     {
       cur_cost *= obst_cost_scale;
     }
-    else if (dynamic_cast<EdgeViaPoint*>(*it) != nullptr)
+    else if (dynamic_cast<EdgeViaPoint*>(*it) != nullptr || dynamic_cast<EdgeGuideYaw*>(*it) != nullptr)
     {
       cur_cost *= viapoint_cost_scale;
     }

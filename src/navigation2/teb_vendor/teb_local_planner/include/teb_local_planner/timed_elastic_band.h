@@ -449,7 +449,7 @@ public:
    * @param new_goal New goal pose (optional)
    * @param min_samples Specify the minimum number of samples that should at least remain in the trajectory
    */  
-  void updateAndPruneTEB(boost::optional<const PoseSE2&> new_start, boost::optional<const PoseSE2&> new_goal, int min_samples = 3);
+  void updateAndPruneTEB(boost::optional<const PoseSE2&> new_start, boost::optional<const PoseSE2&> new_goal, int min_samples = 3, bool orientation_aware = false);
   
   
   /**

@@ -186,6 +186,15 @@ void StraightPlanner::onGoal(const geometry_msgs::msg::PoseStamped::SharedPtr ms
     if (std::hypot(msg->pose.position.x-latest_goal_.pose.position.x, msg->pose.position.y-latest_goal_.pose.position.y) < 0.1) {return;}
     stop_requested_ = false;
   }
+  // Repeated topic publications of the same mission must not reset progress.
+  // An explicit stop/new action is still handled by the existing lifecycle.
+  if (goal_valid_ && follow_path_pending_ && msg->header.frame_id == latest_goal_.header.frame_id &&
+      std::hypot(msg->pose.position.x-latest_goal_.pose.position.x,
+                 msg->pose.position.y-latest_goal_.pose.position.y) < 1e-4 &&
+      std::abs(msg->pose.position.z-latest_goal_.pose.position.z) < 1e-4 &&
+      (!require_goal_heading_ || std::abs(std::remainder(
+        tf2::getYaw(msg->pose.orientation)-tf2::getYaw(latest_goal_.pose.orientation),
+        2.*std::acos(-1.))) < 1e-4)) {return;}
   cancelFollowPath(); latest_goal_ = *msg; goal_valid_ = true;
 }
 void StraightPlanner::onStop(const std_msgs::msg::Bool::SharedPtr msg)
@@ -245,11 +254,15 @@ nav_msgs::msg::Path StraightPlanner::buildStraightPath(
 
   const double path_yaw = std::atan2(dy, dx);
   if (align_start_heading_) {
-    // Preserve the measured starting heading, then add a same-position
-    // waypoint with the path heading. TEB's rotation-window logic interprets
-    // this pair as an explicit in-place alignment, not a translational bend.
+    const double pi = std::acos(-1.);
+    const double delta = std::remainder(path_yaw-start_yaw, 2.*pi);
     path.poses.push_back(make_pose(sx, sy, start_yaw));
-    path.poses.push_back(make_pose(sx, sy, path_yaw));
+    if (std::abs(delta) > 0.08) {
+      const int samples=static_cast<int>(std::ceil(std::abs(delta)/(pi/12.)));
+      for (int i=1; i<=samples; ++i) {
+        path.poses.push_back(make_pose(sx, sy, start_yaw+delta*i/samples));
+      }
+    }
   }
 
   tf2::Quaternion path_q;

@@ -125,6 +125,7 @@ void TebConfig::declareParameters(const nav2_util::LifecycleNode::SharedPtr nh, 
   declare_parameter_if_not_declared(nh, name + "." + "weight_inflation", rclcpp::ParameterValue(optim.weight_inflation));
   declare_parameter_if_not_declared(nh, name + "." + "weight_dynamic_obstacle", rclcpp::ParameterValue(optim.weight_dynamic_obstacle));
   declare_parameter_if_not_declared(nh, name + "." + "weight_dynamic_obstacle_inflation", rclcpp::ParameterValue(optim.weight_dynamic_obstacle_inflation));
+  declare_parameter_if_not_declared(nh, name + "." + "weight_guide_yaw", rclcpp::ParameterValue(optim.weight_guide_yaw));
   declare_parameter_if_not_declared(nh, name + "." + "weight_viapoint", rclcpp::ParameterValue(optim.weight_viapoint));
   declare_parameter_if_not_declared(nh, name + "." + "weight_prefer_rotdir", rclcpp::ParameterValue(optim.weight_prefer_rotdir));
   declare_parameter_if_not_declared(nh, name + "." + "weight_adapt_factor", rclcpp::ParameterValue(optim.weight_adapt_factor));
@@ -262,6 +263,7 @@ void TebConfig::loadRosParamFromNodeHandle(const nav2_util::LifecycleNode::Share
   nh->get_parameter_or(name + "." + "weight_inflation", optim.weight_inflation, optim.weight_inflation);
   nh->get_parameter_or(name + "." + "weight_dynamic_obstacle", optim.weight_dynamic_obstacle, optim.weight_dynamic_obstacle);
   nh->get_parameter_or(name + "." + "weight_dynamic_obstacle_inflation", optim.weight_dynamic_obstacle_inflation, optim.weight_dynamic_obstacle_inflation);
+  nh->get_parameter_or(name + "." + "weight_guide_yaw", optim.weight_guide_yaw, optim.weight_guide_yaw);
   nh->get_parameter_or(name + "." + "weight_viapoint", optim.weight_viapoint, optim.weight_viapoint);
   nh->get_parameter_or(name + "." + "weight_prefer_rotdir", optim.weight_prefer_rotdir, optim.weight_prefer_rotdir);
   nh->get_parameter_or(name + "." + "weight_adapt_factor", optim.weight_adapt_factor, optim.weight_adapt_factor);
@@ -459,6 +461,13 @@ rcl_interfaces::msg::SetParametersResult
   // Reject startup-only switches before applying any other parameter.
   for (const auto &parameter : parameters) {
     const auto &name=parameter.get_name();
+    if (name==node_name+".weight_guide_yaw" &&
+        (parameter.get_type()!=rcl_interfaces::msg::ParameterType::PARAMETER_DOUBLE ||
+         !std::isfinite(parameter.as_double()) || parameter.as_double()<0.)) {
+      result.successful=false;
+      result.reason="weight_guide_yaw must be finite and nonnegative";
+      return result;
+    }
     if (name==node_name+".segment_overlap_scale" || name==node_name+".segment_obstacle_constraints" ||
         (obstacles.segment_obstacle_constraints &&
          (name.rfind(node_name+".footprint_model.",0)==0 ||
@@ -575,6 +584,8 @@ rcl_interfaces::msg::SetParametersResult
         optim.weight_dynamic_obstacle = parameter.as_double();
       } else if (name == node_name + ".weight_dynamic_obstacle_inflation") {
         optim.weight_dynamic_obstacle_inflation = parameter.as_double();
+      } else if (name == node_name + ".weight_guide_yaw") {
+        optim.weight_guide_yaw = parameter.as_double();
       } else if (name == node_name + ".weight_viapoint") {
         optim.weight_viapoint = parameter.as_double();
       } else if (name == node_name + ".weight_prefer_rotdir") {

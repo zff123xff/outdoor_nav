@@ -73,8 +73,6 @@ controller_server:
       # Disable forced tangent alignment for omnidirectional motion.
       respect_guide_orientation: true
       global_plan_overwrite_orientation: false
-      guide_rotation_xy_tolerance: 0.08
-      guide_rotation_yaw_tolerance: 0.08
       heading_alignment_enabled: false
       heading_alignment_enter_angle: 1.5707963267948966
       heading_alignment_exit_angle: 0.3490658503988659
@@ -126,6 +124,7 @@ controller_server:
       weight_obstacle: 300.0
       weight_inflation: 1.0
       weight_viapoint: 1.0
+      weight_guide_yaw: 2.0  # soft intermediate SE(2) heading reference
       weight_kinematics_nh: 10.0
       weight_kinematics_forward_drive: 10.0
       weight_max_vel_y: 2.0

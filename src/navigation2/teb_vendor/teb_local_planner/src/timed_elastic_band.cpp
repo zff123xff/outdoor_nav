@@ -1,3 +1,4 @@
+#include "teb_local_planner/path_progress.h"
 /*********************************************************************
  *
  * Software License Agreement (BSD License)
@@ -555,7 +556,7 @@ int TimedElasticBand::findClosestTrajectoryPose(const Obstacle& obstacle, double
 }
 
 
-void TimedElasticBand::updateAndPruneTEB(boost::optional<const PoseSE2&> new_start, boost::optional<const PoseSE2&> new_goal, int min_samples)
+void TimedElasticBand::updateAndPruneTEB(boost::optional<const PoseSE2&> new_start, boost::optional<const PoseSE2&> new_goal, int min_samples, bool orientation_aware)
 {
   // first and simple approach: change only start confs (and virtual start conf for inital velocity)
   // TEST if optimizer can handle this "hard" placement
@@ -564,14 +565,19 @@ void TimedElasticBand::updateAndPruneTEB(boost::optional<const PoseSE2&> new_sta
   {
     // find nearest state (using l2-norm) in order to prune the trajectory
     // (remove already passed states)
-    double dist_cache = (new_start->position()- Pose(0).position()).norm();
+    const auto distance = [&](int i) {
+      const double xy=(new_start->position()-Pose(i).position()).norm();
+      return orientation_aware ? std::hypot(xy, path_progress::yaw_scale *
+        path_progress::wrapYaw(new_start->theta()-Pose(i).theta())) : xy;
+    };
+    double dist_cache = distance(0);
     double dist;
     int lookahead = std::min<int>( sizePoses()-min_samples, 10); // satisfy min_samples, otherwise max 10 samples
 
     int nearest_idx = 0;
     for (int i = 1; i<=lookahead; ++i)
     {
-      dist = (new_start->position()- Pose(i).position()).norm();
+      dist = distance(i);
       if (dist<dist_cache)
       {
         dist_cache = dist;

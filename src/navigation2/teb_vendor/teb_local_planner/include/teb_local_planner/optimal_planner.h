@@ -67,6 +67,7 @@
 #include "teb_local_planner/g2o_types/edge_obstacle.h"
 #include "teb_local_planner/g2o_types/edge_dynamic_obstacle.h"
 #include "teb_local_planner/g2o_types/edge_via_point.h"
+#include "teb_local_planner/g2o_types/edge_guide_yaw.h"
 #include "teb_local_planner/g2o_types/edge_prefer_rotdir.h"
 
 // messages
@@ -308,6 +309,16 @@ public:
    * @details Any previously set container will be overwritten.
    */
   void setViaPoints(const ViaPointContainer* via_points) {via_points_ = via_points;}
+  void setHeadingGuide(const std::vector<geometry_msgs::msg::PoseStamped>* guide) {
+    heading_guide_.clear();
+    if (!guide || cfg_->trajectory.global_plan_overwrite_orientation ||
+        !(cfg_->optim.weight_guide_yaw > 0.) || !std::isfinite(cfg_->optim.weight_guide_yaw)) return;
+    heading_guide_.reserve(guide->size());
+    for (const auto & p : *guide) {
+      const PoseSE2 pose(p.pose);
+      heading_guide_.push_back({pose.x(),pose.y(),pose.theta()});
+    }
+  }
   
   /**
    * @brief Access the internal via-point container.
@@ -646,6 +657,7 @@ protected:
    * @see optimizeGraph
    */
   void AddEdgesViaPoints();
+  void AddEdgesGuideYaw();
   
   /**
    * @brief Add all edges (local cost functions) related to keeping a distance from dynamic (moving) obstacles.
@@ -705,6 +717,7 @@ protected:
   // external objects (store weak pointers)
   const TebConfig* cfg_; //!< Config class that stores and manages all related parameters
   ObstContainer* obstacles_; //!< Store obstacles that are relevant for planning
+  std::vector<path_progress::GuidePose> heading_guide_;
   const ViaPointContainer* via_points_; //!< Store via points for planning
   std::vector<ObstContainer> obstacles_per_vertex_; //!< Store the obstacles associated with the n-1 initial vertices
   // Value-only audit of actual binary edges in the last graph before LM.

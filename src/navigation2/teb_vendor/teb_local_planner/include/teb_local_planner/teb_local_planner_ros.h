@@ -406,9 +406,6 @@ private:
   bool require_goal_heading_{false};
   bool heading_alignment_enabled_{false};
   bool respect_guide_orientation_{false};
-  bool guide_rotation_active_{false};
-  double guide_rotation_xy_tolerance_{0.08};
-  double guide_rotation_yaw_tolerance_{0.08};
   double heading_alignment_enter_angle_{heading_alignment::pi / 2.};
   double heading_alignment_exit_angle_{heading_alignment::pi / 9.};
   double heading_alignment_lookahead_{0.6};

@@ -97,16 +97,12 @@ void TebLocalPlannerROS::initialize(nav2_util::LifecycleNode::SharedPtr node)
     node->get_parameter(name_ + ".require_goal_heading", require_goal_heading_);
     declare_parameter_if_not_declared(node, name_ + ".respect_guide_orientation", rclcpp::ParameterValue(false));
     node->get_parameter(name_ + ".respect_guide_orientation", respect_guide_orientation_);
-    declare_parameter_if_not_declared(node, name_ + ".guide_rotation_xy_tolerance", rclcpp::ParameterValue(0.08));
-    node->get_parameter(name_ + ".guide_rotation_xy_tolerance", guide_rotation_xy_tolerance_);
-    declare_parameter_if_not_declared(node, name_ + ".guide_rotation_yaw_tolerance", rclcpp::ParameterValue(0.08));
-    node->get_parameter(name_ + ".guide_rotation_yaw_tolerance", guide_rotation_yaw_tolerance_);
+    if (!std::isfinite(cfg_->optim.weight_guide_yaw) || cfg_->optim.weight_guide_yaw < 0.) {
+      throw nav2_core::PlannerException("Invalid weight_guide_yaw");
+    }
     if (respect_guide_orientation_ &&
         (!(cfg_->robot.max_vel_y > 0.) || !(cfg_->robot.acc_lim_y > 0.) ||
-         cfg_->trajectory.global_plan_overwrite_orientation ||
-         !(guide_rotation_xy_tolerance_ > 0.) || !std::isfinite(guide_rotation_xy_tolerance_) ||
-         !(guide_rotation_yaw_tolerance_ > 0.) || !std::isfinite(guide_rotation_yaw_tolerance_) ||
-         guide_rotation_yaw_tolerance_ >= heading_alignment::pi)) {
+         cfg_->trajectory.global_plan_overwrite_orientation)) {
       throw nav2_core::PlannerException("Invalid orientation-aware omnidirectional TEB configuration");
     }
     declare_parameter_if_not_declared(node, name_ + ".heading_alignment_enabled", rclcpp::ParameterValue(false));
@@ -274,15 +270,6 @@ void TebLocalPlannerROS::setPlan(const nav_msgs::msg::Path & orig_global_plan)
     resetHeadingAlignment();
   }
 
-  // A materially different mission must not inherit an active rotation.
-  // Ordinary replans reacquire the source indices without discarding the band.
-  if (new_endpoint && guide_rotation_active_) {
-    planner_->clearPlanner();
-    guide_rotation_active_ = false;
-    failure_detector_.clear();
-    last_preferred_rotdir_ = RotType::none;
-    planner_->setPreferredTurningDir(RotType::none);
-  }
   source_plan_size_ = orig_global_plan.poses.size();
   projected_full_count_ = 0;
   progress_fraction_ = -1.;  // New source plan: reacquire along the route.
@@ -325,7 +312,6 @@ void TebLocalPlannerROS::setProjectedGuide(const nav_msgs::msg::Path & guide, bo
     progress_fraction_ = -1.;
   }
   if (reset_band) {
-    guide_rotation_active_ = false;
     collision_feedback_.clear();
     collision_horizon_.reset();
     planner_->clearPlanner();
@@ -618,8 +604,7 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   goal_idx = static_cast<int>(selected);
   transformed_plan.resize(selected + 1);
   if (!custom_via_points_active_) {
-    if (guide_rotation_active_) {via_points_.clear();}
-    else {updateViaPointsContainer(transformed_plan, cfg_->trajectory.global_plan_viapoint_sep);}
+    updateViaPointsContainer(transformed_plan, cfg_->trajectory.global_plan_viapoint_sep);
   }
   robot_goal_.x() = target.x;
   robot_goal_.y() = target.y;
@@ -627,40 +612,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   tf2::Quaternion goal_q;
   goal_q.setRPY(0., 0., target.theta);
   transformed_plan.back().pose.orientation = tf2::toMsg(goal_q);
-
-  // A positional nearest match cannot distinguish the samples of an
-  // in-place turn. Remove only the seed prefix that yaw has already passed,
-  // without pruning the canonical source turn or changing its fixed endpoint.
-  if (guide_rotation_active_) {
-    const auto passed = path_progress::passedRotationSamples(transformed_plan.size(),
-      [&](std::size_t i) {return tf2::getYaw(transformed_plan[i].pose.orientation);},
-      robot_pose_.theta(), target.theta);
-    transformed_plan.erase(transformed_plan.begin()+1, transformed_plan.begin()+1+passed);
-
-    // The single-band warm start also prunes by XY alone. During an explicit
-    // guide rotation, prune its elapsed angular prefix before updating Pose(0).
-    if (auto single = std::dynamic_pointer_cast<TebOptimalPlanner>(planner_)) {
-      auto & band = single->teb();
-      if (band.sizePoses() >= 2 &&
-          (band.BackPose().position() - robot_goal_.position()).norm() <= guide_rotation_xy_tolerance_ &&
-          std::abs(heading_alignment::wrap(band.BackPose().theta()-target.theta)) <= guide_rotation_yaw_tolerance_) {
-        const auto elapsed = path_progress::passedRotationSamples(
-          static_cast<std::size_t>(band.sizePoses()),
-          [&](std::size_t i) {return band.Pose(static_cast<int>(i)).theta();},
-          robot_pose_.theta(), target.theta);
-        if (band.sizePoses() - static_cast<int>(elapsed) < cfg_->trajectory.min_samples) {
-          single->clearPlanner(); // reseed from the remaining guide, not the old yaw
-        } else {
-          if (elapsed > 0) {
-            band.deletePoses(1, static_cast<int>(elapsed));
-            band.deleteTimeDiffs(1, static_cast<int>(elapsed));
-          }
-          // Prevent the normal positional prune from skipping turn samples.
-          band.Pose(0) = robot_pose_;
-        }
-      }
-    }
-  }
 
   // overwrite/update start of the transformed plan with the actual robot position (allows using the plan as initial trajectory)
   if (transformed_plan.size()==1) // plan only contains the goal
@@ -855,14 +806,6 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
   const double command_ms = perf_elapsed(perf_start);
   const auto & v = cmd_vel.twist;
 
-  if (guide_rotation_active_) {
-    NAV_ASYNC_INFO_THROTTLE(logger_, *clock_, 500,
-      "[TEB_GUIDE_ROTATION] state=active yaw=%.3f target=%.3f error=%.3f xy_error=%.3f vx=%.3f vy=%.3f wz=%.3f",
-      robot_pose_.theta(), target.theta,
-      heading_alignment::wrap(target.theta-robot_pose_.theta()),
-      std::hypot(target.x-robot_pose_.x(), target.y-robot_pose_.y()),
-      v.linear.x, v.linear.y, v.angular.z);
-  }
   // Store the last command for oscillation detection and recovery.
   last_cmd_ = cmd_vel.twist;
   
@@ -882,10 +825,11 @@ geometry_msgs::msg::TwistStamped TebLocalPlannerROS::computeVelocityCommands(con
     obstacle_ms, plan_ms, candidate_ms, feasibility_ms, feasibility_lock_ms,
     command_ms, perf_elapsed(perf_start));
   NAV_ASYNC_INFO_THROTTLE(logger_, *clock_, 1000,
-    "[TEB_CYCLE] obstacles=%zu guide_poses=%zu elapsed_ms=%.2f vx=%.3f wz=%.3f",
+    "[TEB_CYCLE] obstacles=%zu guide_poses=%zu elapsed_ms=%.2f vx=%.3f wz=%.3f vy=%.3f yaw=%.3f target_yaw=%.3f yaw_error=%.3f",
     obstacles_.size(), transformed_plan.size(),
     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cycle_start).count(),
-    v.linear.x, v.angular.z);
+    v.linear.x, v.angular.z, v.linear.y, robot_pose_.theta(), target.theta,
+    heading_alignment::wrap(target.theta-robot_pose_.theta()));
   probe.mark("existing_perf_logs");
   probe.complete();
   return cmd_vel;
@@ -1148,23 +1092,19 @@ bool TebLocalPlannerROS::transformGlobalPlan(std::vector<geometry_msgs::msg::Pos
   const bool reacquire = progress_fraction_ < 0.;
   const double advance = cfg_->trajectory.global_plan_prune_distance;
   if (!std::isfinite(advance) || !(advance > 0.)) {return false;}
-  path_progress::RotationWindow window{0, guide.poses.size(), false};
-  if (respect_guide_orientation_) {
-    struct GuidePose {double x,y,yaw;};
-    window = path_progress::rotationWindow(guide.poses.size(),
-      [&](std::size_t i) {
-        const auto & p = guide.poses[i].pose;
-        return GuidePose{p.position.x,p.position.y,tf2::getYaw(p.orientation)};
-      }, rx, ry, tf2::getYaw(global_pose.pose.orientation),
-      guide_rotation_xy_tolerance_, guide_rotation_yaw_tolerance_,
-      guide_rotation_active_ && !reacquire);
-  }
-  const auto match = path_progress::nearest(window.end-window.begin,
-    [&](std::size_t i) {return guide.poses[window.begin+i].pose.position;}, rx, ry,
-    reacquire || window.begin != 0 || window.turning ? 0. : progress_fraction_,
-    reacquire ? std::numeric_limits<double>::infinity() : advance);
+  const auto get_pose = [&](std::size_t i) {
+    const auto & p = guide.poses[i].pose;
+    return path_progress::GuidePose{p.position.x,p.position.y,tf2::getYaw(p.orientation)};
+  };
+  const double fraction = reacquire ? 0. : progress_fraction_;
+  const double limit = reacquire ? std::numeric_limits<double>::infinity() : advance;
+  const auto match = respect_guide_orientation_ ?
+    path_progress::nearestSE2(guide.poses.size(), get_pose,
+      {rx, ry, tf2::getYaw(global_pose.pose.orientation)}, fraction, limit) :
+    path_progress::nearest(guide.poses.size(),
+      [&](std::size_t i) {return guide.poses[i].pose.position;}, rx, ry, fraction, limit);
   if (!match) {return false;}
-  const size_t first = window.begin + match->index;
+  const size_t first = match->index;
   const double best = match->distance;
   auto anchor = guide.poses[first];
   if (match->fraction > 0. && first + 1 < guide.poses.size()) {
@@ -1197,7 +1137,7 @@ bool TebLocalPlannerROS::transformGlobalPlan(std::vector<geometry_msgs::msg::Pos
     // The interpolated anchor replaces (not inserts before) its segment's
     // start vertex, preserving the one-to-one endpoint index arithmetic.
     transformed_plan.push_back(anchor);
-    for (size_t i = first + 1; i < window.end; ++i) {
+    for (size_t i = first + 1; i < guide.poses.size(); ++i) {
       const auto & p = guide.poses[i].pose.position;
       const auto & prev = transformed_plan.back().pose.position;
       length += std::hypot(p.x-prev.x, p.y-prev.y);
@@ -1211,20 +1151,7 @@ bool TebLocalPlannerROS::transformGlobalPlan(std::vector<geometry_msgs::msg::Pos
     }
   }
   // A synthetic anchor alone is not a valid new local target.
-  if (transformed_plan.size() == 1 && first + 1 < window.end) {return false;}
-  if (guide_rotation_active_ != window.turning ||
-      (guide_rotation_active_ && window.turning && window.begin != 0 && !reacquire)) {
-    planner_->clearPlanner();
-    collision_feedback_.clear();
-    collision_horizon_.reset();
-    failure_detector_.clear();
-    last_preferred_rotdir_ = RotType::none;
-    planner_->setPreferredTurningDir(RotType::none);
-    guide_rotation_active_ = window.turning;
-    NAV_ASYNC_INFO(logger_, "[TEB_GUIDE_ROTATION] state=%s source_index=%zu target_yaw=%.3f",
-      window.turning ? "enter" : "exit", source_plan_size_ - global_plan.size() + first,
-      tf2::getYaw(transformed_plan.back().pose.orientation));
-  }
+  if (transformed_plan.size() == 1 && first + 1 < guide.poses.size()) {return false;}
   // Commit only after a valid local guide was constructed. Retain the actual
   // source vertex, not the synthetic anchor, so reprojection is exact.
   global_plan.erase(global_plan.begin(), global_plan.begin() + first);
@@ -1359,10 +1286,6 @@ void TebLocalPlannerROS::configureOscillationRecovery()
 {
     // Detect and resolve oscillations independently of planning horizon.
 
-    // Explicit guide rotation is intentional even at zero linear speed.
-    // Do not let generic oscillation recovery impose a conflicting turn bias.
-    if (guide_rotation_active_) {return;}
-
     if (cfg_->recovery.oscillation_recovery)
     {
         double max_vel_theta;
@@ -1471,7 +1394,6 @@ void TebLocalPlannerROS::activate() {
   return;
 }
 void TebLocalPlannerROS::deactivate() {
-  guide_rotation_active_ = false;
   collision_feedback_.clear();
   collision_horizon_.reset();
   resetHeadingAlignment();
@@ -1481,7 +1403,6 @@ void TebLocalPlannerROS::deactivate() {
   return;
 }
 void TebLocalPlannerROS::cleanup() {
-  guide_rotation_active_ = false;
   collision_feedback_.clear();
   collision_horizon_.reset();
   current_obstacle_count_=0;
