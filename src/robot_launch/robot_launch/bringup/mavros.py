@@ -48,7 +48,7 @@ def generate_launch_description():
         package="mavros",
         executable="mavros_node",
         name="mavros",
-        namespace=[ns, TextSubstitution(text="/mavros")],
+        namespace=[ns],
         output="screen",
         remappings=[
             # Keep the existing MAVROS compatibility remap.
