@@ -417,11 +417,22 @@ bool TebOptimalPlanner::buildGraph(double weight_multiplier)
   AddEdgesShortestPath();
   
   if (cfg_->robot.max_vel_y == 0) {
-    if (cfg_->robot.min_turning_radius == 0 || cfg_->optim.weight_kinematics_turning_radius == 0)
+    if (cfg_->robot.min_turning_radius == 0 || cfg_->optim.weight_kinematics_turning_radius == 0) {
       AddEdgesKinematicsDiffDrive();
-    else
+    } else {
       AddEdgesKinematicsCarlike();
-  } // Omni velocity/acceleration edges already model all three planar DOFs.
+    }
+  } else {
+    // Keep holonomic velocity/acceleration edges, but also add the soft
+    // non-holonomic preference edge. It penalizes lateral displacement and
+    // backward displacement without forbidding either motion, allowing the
+    // robot to strafe/reverse when obstacle avoidance requires it.
+    if (cfg_->optim.weight_kinematics_nh > 0 ||
+      cfg_->optim.weight_kinematics_forward_drive > 0)
+    {
+      AddEdgesKinematicsDiffDrive();
+    }
+  }
 
   AddEdgesPreferRotDir();
 
