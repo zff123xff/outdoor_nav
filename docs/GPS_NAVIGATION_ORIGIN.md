@@ -59,3 +59,15 @@ Stationary checks: `ros2 node list | grep mavros`, then
 and child, origin readiness, state and actual GPS rate before motion.
 This does not resolve the existing process-wide MAVLink /uas1 transport
 collision when multiple FCUs run in the same DDS domain.
+
+Origin retrieval: the hardware-owned mavros_global_rate node also sends
+read-only MAV_CMD_REQUEST_MESSAGE (512), param1=49 (GPS_GLOBAL_ORIGIN), via
+mavros/cmd/command (legacy mavros/command fallback). It attempts immediately
+on fresh FCU connection, then at most every 5 s while heartbeats are fresh,
+independently of the 30 Hz GPS rate verification. One pending command at a
+time; time out after 8 s and cancel locally on disconnect. The read polling
+continues even after success because a late-starting navigation subscriber
+requires a fresh origin message. ACK is not proof of receipt or readiness;
+the existing bridge checks the actual origin, source timestamp and FCU
+state. Polling does not write an EKF origin, reset the navigation latch,
+or relax any timestamp/position safety condition.
