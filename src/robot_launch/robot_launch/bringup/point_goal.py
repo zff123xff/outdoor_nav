@@ -8,27 +8,12 @@ from robot_launch.bringup import mavros, nav2, pipeline, real_common
 
 import os
 
-import yaml
 from yolo_detector.targets import DEFAULT_TARGETS_FILE
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, GroupAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction
 from launch.conditions import IfCondition
-from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
-
-
-def load_ref_from_yaml(yaml_path):
-    """Load reference lat/lon/alt from nav2_input_bridge params."""
-    with open(yaml_path, "r") as f:
-        params = yaml.safe_load(f)
-    bridge = params.get("nav2_input_bridge", {}).get("ros__parameters", {})
-    return (
-        bridge.get("reference_latitude", 30.8135718),
-        bridge.get("reference_longitude", 120.8338169),
-        bridge.get("reference_altitude", 12.318126322268082),
-    )
 
 
 def generate_launch_description():
@@ -45,7 +30,7 @@ def generate_launch_description():
     declare_use_auto_origin = DeclareLaunchArgument(
         "use_auto_origin",
         default_value="true",
-        description="Set and verify the PX4 origin from the navigation reference at GPS startup.",
+        description="Read-only FCU-to-navigation origin alignment (false only for already aligned simulation odometry).",
     )
     declare_fcu_url = DeclareLaunchArgument(
         "fcu_url",
@@ -109,21 +94,6 @@ def generate_launch_description():
         condition=IfCondition(use_mavros),
     )
 
-    # odom QoS relay: mavros publishes /{ns}/mavros/odom (the local_position
-    # plugin's ~/odom) as BEST_EFFORT, but Nav2 controller_server subscribes
-    # RELIABLE -> nothing gets through. This relay bridges the two QoS regimes
-    # by re-publishing to /{ns}/odom (RELIABLE).
-    odom_relay_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(
-                get_package_share_directory("mavros_odom_relay"),
-                "launch",
-                "mavros_odom_relay.launch.py",
-            )
-        ),
-        launch_arguments={"robot_namespace": ns}.items(),
-    )
-
     nav2_launch = GroupAction(actions=[IncludeLaunchDescription(
         ComponentSource(nav2.generate_launch_description),
         launch_arguments={
@@ -132,13 +102,12 @@ def generate_launch_description():
             "use_mid360": use_mid360,
             "use_foxglove": use_foxglove,
             "nav_cmd_vel_topic": "cmd_vel_nav_raw",
-            # GPS mode explicitly consumes MAVROS local odometry. The relay
-            # remains available to Nav2 consumers but is not a second input
-            # source for this bridge.
+            # Sole reliable odom and TF output from the same aligned pose.
             "input_odom_topic": "mavros/odom",
             "input_odom_fallback_topic": "",
             "use_static_map_odom": "true",
             "publish_base_odometry": "true",
+            "rebase_gps_odom": use_auto_origin,
             "use_sim_time": LaunchConfiguration("use_sim_time"),
         }.items(),
     )])
@@ -159,40 +128,10 @@ def generate_launch_description():
     )
 
     coordination_launch = real_common.coordination(
-        require_task_lease=False, require_localization_state=False)
+        require_task_lease=False, require_localization_state=False,
+        require_origin_ready=use_auto_origin)
     twist_mux_node = real_common.twist_mux()
     remote_override_launch = real_common.remote_override()
-
-    def auto_origin(context):
-        ref_lat, ref_lon, ref_alt = load_ref_from_yaml(nav2_params_file.perform(context))
-        return [Node(
-            package="robot_launch",
-            executable="auto_set_gp_origin",
-            name="auto_set_gp_origin",
-            namespace=ns,
-            output="screen",
-            parameters=[
-                {
-                    "latitude": ref_lat,
-                    "longitude": ref_lon,
-                    "altitude": ref_alt,
-                    "startup_delay_s": 0.0,
-                    "verify_tolerance_deg": 1e-6,
-                    "max_retries": 3,
-                    "verify_timeout_s": 5.0,
-                    # MAVROS node lives at /{ns}/mavros. The node builds topic
-                    # paths from mavros_ns and publishes to BOTH /{ns}/mavros/
-                    # set_gp_origin and /{ns}/mavros/global_position/set_gp_origin
-                    # (the allowlist loading drops the global_position/ prefix).
-                    "mavros_ns": ns,
-                }
-            ],
-            # MAVROS is normally already running in the hardware stack.
-            # Disable origin writes in simulation (use_auto_origin:=false).
-            condition=IfCondition(use_auto_origin),
-        )]
-
-    auto_set_origin_node = OpaqueFunction(function=auto_origin, condition=IfCondition(use_auto_origin))
 
     return LaunchDescription(
         [
@@ -214,12 +153,10 @@ def generate_launch_description():
                                   description="143 simulation observation: search, pause, visit and resume"),
             go2w_driver_launch,
             mavros_launch,
-            odom_relay_launch,
             nav2_launch,
             coordination_launch,
             task_pipeline_launch,
             twist_mux_node,
             remote_override_launch,
-            auto_set_origin_node,
         ]
     )
