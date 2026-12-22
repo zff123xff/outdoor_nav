@@ -20,7 +20,7 @@ def compose(context):
            'telemetry/global_costmap','telemetry/global_path','telemetry/plan',
            'telemetry/teb_global_plan','telemetry/teb_local_plan','telemetry/teb_candidate_plan',
            'telemetry/teb_local_guide','telemetry/teb_endpoint_check',
-           'telemetry/teb_poses','telemetry/teb_markers','front_camera/preview/compressed']
+           'telemetry/tf_static','telemetry/teb_poses','telemetry/teb_markers','front_camera/preview/compressed']
     services=('get_status','list_maps','start_mode','stop_mode','set_initial_pose','send_goal',
               'send_gps_goal','start_area_search','cancel_task','save_map','load_editable_map',
               'save_editable_map','load_road_network','save_road_network','preview_map')
@@ -40,15 +40,17 @@ def compose(context):
                  'costmap_hz':ParameterValue(LaunchConfiguration('costmap_hz'),value_type=float),
                  'odom_hz':ParameterValue(LaunchConfiguration('odom_hz'),value_type=float),
              }],output='screen'),
+        Node(package='outdoor_operator',executable='static_tf_cache.py',namespace=ns,
+             name='operator_static_tf_cache',output='screen'),
         Node(package='foxglove_bridge',executable='foxglove_bridge',name='foxglove_bridge',
              output='screen',parameters=[{
                  'address':'127.0.0.1','port':8765,'tls':False,
-                 'topic_whitelist':['^/tf$','^/tf_static$','^/rosout$']+[prefix+n+'$' for n in names],
+                 'topic_whitelist':['^/tf$','^/rosout$']+[prefix+n+'$' for n in names],
                  'service_whitelist':[prefix+'manager/'+n+'$' for n in services],
                  'client_topic_whitelist':[prefix+'operator/pick_initialpose$',prefix+'operator/pick_goal$'],
                  'param_whitelist':['(?!)'],
                  'capabilities':['connectionGraph','services','clientPublish'],
-                 'max_qos_depth':1,'send_buffer_limit':24000000,
+                 'min_qos_depth':1,'max_qos_depth':25,'send_buffer_limit':24000000,
              }])
     ]
 

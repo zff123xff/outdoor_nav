@@ -2,6 +2,9 @@
   "configById": {
     "3D!3uzxvs8": {
       "topics": {
+        "/robot_1/telemetry/tf_static": {
+          "visible": true
+        },
         "/robot_1/telemetry/teb_markers": {
           "visible": true
         },
@@ -163,6 +166,9 @@
     "outdoor-nav-studio.runtime-logs!runlogs": {},
     "3D!mappingcloud": {
       "topics": {
+        "/robot_1/telemetry/tf_static": {
+          "visible": true
+        },
         "/robot_1/slam/mapping_cloud": {
           "visible": true,
           "decayTime": 0
