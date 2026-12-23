@@ -141,6 +141,20 @@ class RoadEditor:
             self.selected = ('edge',i) if d <= .5 else None
 
 
+def edge_display_endpoints(start,end,clearance=.55):
+    """Leave a clickable gap around endpoint nodes, without changing the graph.
+
+    Clearance is measured in the displayed map XY plane; Z is interpolated
+    with XY. Very short edges retain a visible middle segment.
+    """
+    length = math.hypot(end[0]-start[0],end[1]-start[1])
+    if not length:
+        return start,end
+    t = min(clearance/length,.4)
+    return (tuple(a+(b-a)*t for a,b in zip(start,end)),
+            tuple(b-(b-a)*t for a,b in zip(start,end)))
+
+
 class RoadMarkerIds:
     """Stable, distinct IDs for native 3D selection, independent of file IDs."""
     def __init__(self):

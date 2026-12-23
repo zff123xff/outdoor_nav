@@ -58,7 +58,8 @@
           "visible": false
         },
         "/robot_1/operator/road_network": {
-          "visible": true
+          "visible": true,
+          "selectedIdVariable": "road_selected_id"
         }
       },
       "layers": {

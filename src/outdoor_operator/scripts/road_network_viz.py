@@ -4,7 +4,7 @@ from geometry_msgs.msg import Point, PointStamped
 from std_msgs.msg import String
 from visualization_msgs.msg import Marker, MarkerArray
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
-from road_network_editor import RoadEditor, RoadMarkerIds
+from road_network_editor import RoadEditor, RoadMarkerIds, edge_display_endpoints
 
 
 class RoadNetwork:
@@ -57,18 +57,22 @@ class RoadNetwork:
         # Only the previewed map is rendered; other loaded drafts remain in memory.
         if visible:
             def point(row):
-                return Point(x=float(row[3]),y=float(row[4]),z=float(row[5])+.08)
+                return Point(x=float(row[3]),y=float(row[4]),z=float(row[5])+.25)
             for i,row in e.graph.edges.items():
                 marker_id = self.ids.by_object[('edge',i)]
                 m = marker('road_edge',marker_id,Marker.LINE_STRIP,e.selected==('edge',i))
-                m.scale.x = .18
-                m.points = [point(e.graph.nodes[int(v)]) for v in row[3:5]]
+                m.scale.x = .22
+                a,b = [point(e.graph.nodes[int(v)]) for v in row[3:5]]
+                # Native 3D selection returns all overlapping objects. Keep
+                # the line out of both node hit areas (visual only).
+                start,end = edge_display_endpoints((a.x,a.y,a.z),(b.x,b.y,b.z))
+                m.points = [Point(x=v[0],y=v[1],z=v[2]) for v in (start,end)]
                 markers.markers.append(m)
             for i,row in e.graph.nodes.items():
                 marker_id = self.ids.by_object[('node',i)]
                 m = marker('road_node',marker_id,Marker.SPHERE,e.selected==('node',i))
                 m.pose.position = point(row)
-                m.scale.x = m.scale.y = m.scale.z = .5
+                m.scale.x = m.scale.y = m.scale.z = .6
                 markers.markers.append(m)
                 label = marker('road_label',marker_id,Marker.TEXT_VIEW_FACING)
                 label.pose.position = point(row)

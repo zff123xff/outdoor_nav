@@ -5,7 +5,7 @@ import tempfile
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from road_network_io import parse_net, from_json, load_graph, save_net
-from road_network_editor import RoadEditor, RoadMarkerIds
+from road_network_editor import RoadEditor, RoadMarkerIds, edge_display_endpoints
 
 REFERENCE = """map:
 0 default
@@ -102,6 +102,20 @@ class RoadTest(unittest.TestCase):
             self.assertNotEqual(ids.by_object[('node',3)],new)
             self.assertEqual(e.graph.nodes[3][5],'0')
             self.assertEqual(e.graph.edges[11],parse_net(REFERENCE).edges[11])
+
+    def test_edge_display_clearance_preserves_graph(self):
+        g=parse_net(REFERENCE)
+        before=g.to_text()
+        start,end=edge_display_endpoints((0,0,0),(10,0,2))
+        self.assertAlmostEqual(start[0],.55)
+        self.assertAlmostEqual(end[0],9.45)
+        self.assertAlmostEqual(start[2],.11)
+        self.assertAlmostEqual(end[2],1.89)
+        start,end=edge_display_endpoints((0,0,0),(0,.2,0))
+        self.assertAlmostEqual(start[1],.08)
+        self.assertAlmostEqual(end[1],.12)
+        self.assertEqual(edge_display_endpoints((1,2,0),(1,2,3)),((1,2,0),(1,2,3)))
+        self.assertEqual(g.to_text(),before)
 
     def test_marker_ids_not_reused_when_switching_maps(self):
         g=parse_net(REFERENCE)

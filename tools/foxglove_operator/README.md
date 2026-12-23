@@ -188,8 +188,17 @@ Only compressed preview is whitelisted; no raw image traffic over WebSocket.
   the route for the same directory. Missing net.yaml starts an empty draft;
   malformed road files report an error without hiding the PCD.
 - **Select:** use the native 3D Select tool and click a road node, label or
-  line directly. Foxglove's selected_id variable identifies the marker; road
-  marker IDs are distinct and stable across changes to the draft.
+  line directly. Under the road MarkerArray topic settings set Selection
+  variable to road_selected_id (included in the starter layout). The default
+  selected_id is also supported for existing layouts. The Road tab shows the
+  received ID and selection result. Road marker IDs are distinct and stable
+  across draft changes. If no object is picked, hide the PCD temporarily or
+  use the 2D point tool for coordinate-based picking in Select/Connect mode.
+  Markers are drawn 0.25 m above their stored positions for visibility. Edge
+  rendering ends 0.55 m short of each node (less for short edges), so clicking
+  a node does not also pick all incident edges. The graph topology, actual
+  edge endpoints and saved Z are unchanged. Crossing lines may still produce
+  the native multi-object selection menu.
 - **Add:** use Publish → 2D point on
   `/robot_1/operator/pick_road_node` (configured in the starter layout).
   **Connect:** switch to native Select, click the start and end nodes. A
