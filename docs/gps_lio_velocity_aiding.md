@@ -1,4 +1,4 @@
-# GPS-mode LIO velocity aiding (phase 1, experimental)
+# GPS-mode LIO velocity aiding (phase 1, PX4 1.16 experimental)
 
 GPS navigation still consumes MAVROS odometry and its existing GPS deskew output;
 mapping and PCD modes still start their own FAST-LIO and backend with the existing
@@ -11,12 +11,12 @@ publication and PCD accumulation, and stops with the navigation launch. Disabled
 
 Build affected Python packages in the existing workspace:
 ```sh
-colcon build --symlink-install --packages-select robot_launch outdoor_operator
+colcon build --symlink-install --packages-select fast_lio robot_launch outdoor_operator --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.bash
 ```
 
 Restart the existing hardware/MAVROS service to load the added `gps_status` and
-`vision_speed` plugins. Leave motor control disabled during initial tests.
+`odometry` plugins. Leave motor control disabled during initial tests.
 Start Operator with the normal arguments plus `enable_lio_velocity_aiding:=true`;
 the manager passes this only to GPS navigation. Alternatively, append the same
 argument to a navigation-only real.launch.py command (existing hardware running).
@@ -26,6 +26,8 @@ Do not run both Operator-owned and manual navigation stacks.
 ros2 topic echo /robot_1/mavros/gpsstatus/gps1/raw --once
 ros2 topic echo /robot_1/lio_velocity/status
 ros2 topic hz /robot_1/gps_lio/odometry
+ros2 topic hz /robot_1/gps_lio/imu_propagation_seed
+ros2 topic hz /robot_1/livox/imu
 ros2 topic hz /robot_1/lio_velocity/preview
 ros2 topic echo /robot_1/lio_velocity/preview --once
 ```
@@ -42,25 +44,49 @@ in this trial; request a suitable raw GPS stream rate (5–10Hz is a starting po
 if preview is intermittent. Never substitute course-over-ground or fused FCU velocity.
 Sample thresholds are trial values, not hardware-certified.
 
-Bridge observes only fresh successful LIO scan outputs, checks stamp, covariance,
-speed, gyro rate, yaw agreement, heartbeat and >=4Hz valid speed for >=0.8s.
-Sends original observation stamps and ENU velocity/covariance; MAVROS converts to NED.
-The bridge starts monitor-only; no external velocity reaches FCU until explicitly enabled.
-Loss of validity disarms the stream and requires a new explicit enable. A time gap resets
-heading alignment; a backward LIO time stamp requires restart. No fake zero measurements.
+FAST-LIO publishes the unchanged scan-rate Odometry only after a successful
+LiDAR update; the MID360's nominal scan rate is 10 Hz, not a guaranteed estimate
+rate. The opt-in `gps_lio/imu_propagation_seed` additionally carries that posterior's
+biases, gravity, normalized acceleration scale, boundary raw samples and variance
+estimates. The Python bridge buffers up to 256 actual MID360 IMU samples, replays
+samples newer than each posterior and propagates at each subsequent IMU timestamp.
+It uses midpoint gyro and endpoint-averaged gravity-compensated acceleration;
+velocity covariance is conservatively inflated with time, attitude/bias/gravity
+uncertainty, and an engineering noise floor (not an exact 23-state covariance).
+The bridge requires fixed sensor time offset, rejects gaps >15 ms and propagation
+>250 ms from the posterior, and rejects observations >100 ms old. Target output
+is nominally 40 Hz; actual sustained sample and wall-clock rate must reach 30 Hz
+for >=0.8 s. No resending old samples, synthetic timestamps, or fake zero speed.
+If the scan estimator falls behind, the bridge may disarm rather than fill gaps.
+
+The preview is ENU velocity. PX4 output is `nav_msgs/Odometry` on
+`mavros/odometry/out` with body FLU velocity at the configured reference point,
+finite attitude and unavailable (NaN) position. MAVROS's standard odometry plugin
+converts body FLU to BODY_FRD and sends MAVLink ODOMETRY; only the velocity
+measurement is intended for fusion. MAVROS publishes namespace-scoped static
+axis-convention leaves (map_ned, odom_ned, base_link_frd), no dynamic TF changes.
+The bridge checks those required transforms and exactly one MAVROS subscriber.
+Do not enable external position or yaw fusion. Verify actual PX4 reception and
+body-frame velocity/variance in ULog before driving. This message path has not
+been validated on the target firmware or ROS install.
+
+The bridge starts monitor-only; no external velocity reaches FCU until explicitly
+enabled. Loss of validity disables the stream and requires manual re-enable.
 
 ```sh
 ros2 service call /robot_1/lio_velocity/enable std_srvs/srv/SetBool "{data: true}"
 ros2 service call /robot_1/lio_velocity/enable std_srvs/srv/SetBool "{data: false}"
 ```
 
-Only enable after bench validation and confirming the FCU has a safe GPS-primary
-velocity configuration (GPS still supplying position and velocity; additional
-ExternalNav velocity source and FuseAllVelocities only if confirmed supported by
-the installed ArduPilot firmware). Do not switch the primary velocity source to
-ExternalNav alone for this lifecycle: stopping navigation stops the stream, and
-the bridge does not automatically change EKF sources. Check FCU logs/innovations
-for actual acceptance; ROS publication alone is not fusion. Restore GPS-only
-parameters in Mission Planner before normal operation if behavior is uncertain.
+Only enable on a secured, stationary robot after bench validation. Back up
+the QGC parameters. On PX4 1.16, `EKF2_EV_CTRL=4` selects only external 3D
+velocity. Preserve existing GNSS position and velocity inputs. Verify
+`EKF2_EV_POS_X/Y/Z` is consistent with the actual reference point sent by the
+bridge (avoid counting the lever arm twice), and inspect actual delay before
+adjusting `EKF2_EV_DELAY`. No automatic FCU parameter writes are made. Check
+ULog external-vision velocity acceptance/innovations, GNSS status, and fallback
+when stopping the bridge. A ROS publish rate is not proof of EKF fusion.
+Restore GPS-only parameters before normal operation if behavior is uncertain.
+
 Compare raw GPS, FCU global position, and preview in manual, low-speed stop/return
 tests only after both the hardware reference and fallback behavior are verified.

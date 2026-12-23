@@ -1,0 +1,13 @@
+# Successful LiDAR posterior and IMU boundary at exactly its observation stamp.
+nav_msgs/Odometry odometry
+geometry_msgs/Vector3 accelerometer_bias
+geometry_msgs/Vector3 gyroscope_bias
+geometry_msgs/Vector3 gravity
+geometry_msgs/Vector3 boundary_acceleration
+geometry_msgs/Vector3 boundary_angular_velocity
+float64 acceleration_scale
+float64 imu_time_offset_s
+float64 attitude_variance
+float64 accelerometer_bias_variance
+float64 gyroscope_bias_variance
+float64 gravity_variance

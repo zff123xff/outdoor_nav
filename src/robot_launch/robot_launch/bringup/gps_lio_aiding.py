@@ -30,6 +30,7 @@ def compose(context):
                  'initialization.base_imu_R': mounts['base_imu_R'],
                  'pcd_save.pcd_save_en': False,
                  'publish.path_en': False,
+                 'publish.imu_propagation_seed': True,
                  'publish.scan_publish_en': False,
                  'publish.scan_bodyframe_pub_en': False,
                  'publish.effect_map_en': False,
@@ -38,7 +39,7 @@ def compose(context):
                  'scheduler.async_body_publish': False,
              }], remappings=[('Odometry', 'gps_lio/odometry')] + [
                  (topic, 'gps_lio/' + topic) for topic in (
-                     'cloud_registered', 'cloud_registered_body', 'cloud_effected',
+                     'imu_propagation_seed', 'cloud_registered', 'cloud_registered_body', 'cloud_effected',
                      'Laser_map', 'path', 'lio_frame_diagnostics', 'map_save')]),
         Node(package='robot_launch', executable='lio_velocity_bridge', name='lio_velocity_bridge',
              namespace=ns, output='screen', parameters=[yaml, {

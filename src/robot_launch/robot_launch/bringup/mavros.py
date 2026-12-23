@@ -40,7 +40,13 @@ def _mavros_settings(namespace, fcu_url, gcs_url):
                 "tgt_system": 1, "tgt_component": 1,
             },
         },
-        base: {"ros__parameters": {"fcu_protocol": "v2.0"}},
+        base: {"ros__parameters": {
+            "fcu_protocol": "v2.0",
+            # MAVROS owns only these static convention-conversion leaves.
+            "map_frame_id": frame_prefix + "map",
+            "odom_frame_id": frame_prefix + "odom",
+            "base_link_frame_id": frame_prefix + "base_link",
+        }},
         base + "/local_position": {
             "ros__parameters": {
                 "frame_id": frame_prefix + "odom",

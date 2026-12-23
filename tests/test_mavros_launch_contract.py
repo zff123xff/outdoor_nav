@@ -39,6 +39,10 @@ class MavrosLaunchContract(unittest.TestCase):
                 self.assertEqual(config[prefix + "/mavros_node"]["ros__parameters"]["fcu_url"],
                                  "/dev/ttyACM0:230400")
                 self.assertEqual(yaml.safe_load(yaml.safe_dump(config)), config)
+                uas = config[base]["ros__parameters"]
+                self.assertEqual(uas["map_frame_id"], frame + "map")
+                self.assertEqual(uas["odom_frame_id"], frame + "odom")
+                self.assertEqual(uas["base_link_frame_id"], frame + "base_link")
 
     def test_no_hardcoded_robot_frames_in_pluginlist(self):
         data = yaml.safe_load(
@@ -48,6 +52,8 @@ class MavrosLaunchContract(unittest.TestCase):
         self.assertIn("local_position", plugins)
         self.assertIn("global_position", plugins)
         self.assertIn("sys_status", plugins)
+        self.assertIn("odometry", plugins)
+        self.assertNotIn("vision_speed", plugins)
 
     def test_invalid_namespace(self):
         with self.assertRaises(ValueError):

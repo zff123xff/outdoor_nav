@@ -72,6 +72,7 @@
 #include "runtime_debug_stream.hpp"
 #include <memory>
 #include <nav_msgs/msg/odometry.hpp>
+#include "fast_lio/msg/imu_propagation_seed.hpp"
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker.hpp>
 #include <pcl_conversions/pcl_conversions.h>
@@ -2226,6 +2227,7 @@ public:
     LaserMappingNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions()) : Node("laser_mapping", options)
     {
         this->declare_parameter<bool>("publish.path_en", true);
+        this->declare_parameter<bool>("publish.imu_propagation_seed", false);
         this->declare_parameter<bool>("publish.effect_map_en", false);
         this->declare_parameter<bool>("publish.map_en", false);
         this->declare_parameter<bool>("publish.scan_publish_en", true);
@@ -2556,6 +2558,12 @@ public:
         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_effected", 20);
         pubLaserCloudMap_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("Laser_map", 20);
         pubOdomAftMapped_ = this->create_publisher<nav_msgs::msg::Odometry>("Odometry", 20);
+        if (this->get_parameter("publish.imu_propagation_seed").as_bool()) {
+            if (time_sync_en)
+                throw std::runtime_error("External IMU propagation requires fixed sensor time offset");
+            seed_pub_ = this->create_publisher<fast_lio::msg::ImuPropagationSeed>(
+                "imu_propagation_seed", rclcpp::SensorDataQoS().keep_last(1));
+        }
         pubPath_ = this->create_publisher<nav_msgs::msg::Path>("path", 20);
         frame_diagnostics_pub_ = this->create_publisher<std_msgs::msg::String>(
             "lio_frame_diagnostics", rclcpp::QoS(10));
@@ -2594,6 +2602,38 @@ public:
     }
 
 private:
+    void publish_propagation_seed() {
+        const auto &c = p_imu->propagation_context();
+        const auto stamp = rclcpp::Time(odomAftMapped.header.stamp).nanoseconds();
+        // The scan timestamp is converted via double seconds; tolerate only
+        // sub-microsecond rounding, not a different physical boundary.
+        if (std::abs(c.integration_end_ns - stamp) > 1000 ||
+            c.boundary_time_ns != c.integration_end_ns ||
+            !c.boundary_acc.allFinite() || !c.boundary_gyr.allFinite() ||
+            !c.mean_acc.allFinite() || c.mean_acc.norm() <= 1e-6) return;
+        fast_lio::msg::ImuPropagationSeed seed;
+        seed.odometry = odomAftMapped;
+        seed.odometry.header.stamp = rclcpp::Time(c.integration_end_ns);
+        auto vector = [](auto &out, const auto &v) {
+            out.x = v[0]; out.y = v[1]; out.z = v[2];
+        };
+        vector(seed.accelerometer_bias, state_point.ba);
+        vector(seed.gyroscope_bias, state_point.bg);
+        vector(seed.gravity, state_point.grav);
+        vector(seed.boundary_acceleration, c.boundary_acc);
+        vector(seed.boundary_angular_velocity, c.boundary_gyr);
+        seed.acceleration_scale = G_m_s2 / c.mean_acc.norm();
+        seed.imu_time_offset_s = time_diff_lidar_to_imu;
+        const auto &P = kf.get_P();
+        seed.attitude_variance = P.block<3,3>(3,3).trace();
+        seed.gyroscope_bias_variance = P.block<3,3>(15,15).trace();
+        seed.accelerometer_bias_variance = P.block<3,3>(18,18).trace();
+        // S2 gravity perturbation is two-dimensional; scale its variance
+        // conservatively by gravity magnitude squared for acceleration units.
+        seed.gravity_variance = G_m_s2 * G_m_s2 * P.block<2,2>(21,21).trace();
+        seed_pub_->publish(seed);
+    }
+
     static void write_json_number(std::ostream &out, double value) {
         if (std::isfinite(value)) out << std::setprecision(12) << value;
         else out << "null";
@@ -3486,6 +3526,7 @@ private:
                 return;
             }
             publish_odometry(pubOdomAftMapped_);
+            if (seed_pub_) publish_propagation_seed();
             probe.mark("odom_publish");
             sched_odom_age_max_ms_ = std::max(sched_odom_age_max_ms_,
                 (this->now()-rclcpp::Time(odomAftMapped.header.stamp, this->get_clock()->get_clock_type())).seconds()*1000.);
@@ -3643,6 +3684,7 @@ private:
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudEffect_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudMap_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pubOdomAftMapped_;
+    rclcpp::Publisher<fast_lio::msg::ImuPropagationSeed>::SharedPtr seed_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pubPath_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr frame_diagnostics_pub_;
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_imu_;

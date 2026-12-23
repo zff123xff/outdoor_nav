@@ -62,6 +62,7 @@ def test_gps_mode_selects_mavros_odom_and_optional_lio_is_isolated():
     assert 'fastlio_mapping' not in point_goal
     aiding = (ROOT / 'src/robot_launch/robot_launch/bringup/gps_lio_aiding.py').read_text()
     assert "('Odometry', 'gps_lio/odometry')" in aiding
+    assert "'publish.imu_propagation_seed': True" in aiding
     assert "'common.odom_frame': ns + '/gps_lio_internal'" in aiding
     assert "'publish.scan_publish_en': False" in aiding
     assert 'lio_backend' not in aiding
