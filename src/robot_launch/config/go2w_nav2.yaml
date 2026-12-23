@@ -362,3 +362,9 @@ lidar_deskew:
     max_wait_s: 0.25
     max_odom_speed_mps: 5.0
     max_odom_angular_speed_radps: 12.0
+
+# GPS-only experimental LIO speed aiding; not used in mapping/PCD navigation.
+/**/lio_velocity_bridge:
+  ros__parameters:
+    gps_receiver: 1             # GPS_RAW_INT; change to 2 for GPS2_RAW yaw
+    base_reference_xyz: [0.0, 0.0, 0.0]  # metres FLU; verify FCU velocity reference before enabling

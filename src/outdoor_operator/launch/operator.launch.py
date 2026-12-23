@@ -26,7 +26,7 @@ def compose(context):
               'save_editable_map','load_road_network','save_road_network','edit_road_network','preview_map')
     settings={k:LaunchConfiguration(k) for k in ('workspace','map_root','params_file')}
     settings.update({k:ParameterValue(LaunchConfiguration(k),value_type=bool)
-                     for k in ('allow_control','allow_motion','allow_map_write','cleanup_external_navigation')})
+                     for k in ('allow_control','allow_motion','allow_map_write','cleanup_external_navigation','enable_lio_velocity_aiding')})
     return [
         Node(package='outdoor_operator',executable='robot_manager.py',namespace=ns,
              name='robot_manager',parameters=[settings],output='screen',
@@ -63,6 +63,7 @@ def generate_launch_description():
         DeclareLaunchArgument('map_root',default_value='',description='Optional narrower browsing root; empty uses workspace'),
         DeclareLaunchArgument('params_file',default_value=''),
         DeclareLaunchArgument('allow_control',default_value='false'),
+        DeclareLaunchArgument('enable_lio_velocity_aiding',default_value='false'),
         DeclareLaunchArgument('allow_motion',default_value='false'),
         DeclareLaunchArgument('allow_map_write',default_value='false'),
         DeclareLaunchArgument('cleanup_external_navigation',default_value='true',

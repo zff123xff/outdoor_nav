@@ -51,6 +51,7 @@ MODES = {
             Component('map_to_odom_tf', 'GPS navigation frame alignment from existing bridge'),
             Component('mavros + mavros_global_rate', 'FCU transport and GPS stream request', switch='use_mavros'),
             Component('nav2_input_bridge', 'sole reliable odom and odom -> base_link TF; GPS goal conversion'),
+            Component('fast_lio + lio_velocity_bridge', 'optional isolated LIO speed preview; explicit service enables FCU stream', switch='enable_lio_velocity_aiding'),
             Component('lidar_deskew', 'FCU odometry motion compensation; GPS real mode only; configurable in YAML'),
             Component('gps_origin_alignment', 'read FCU EKF origin; align to navigation reference without FCU writes', switch='use_auto_origin'),
             Component('straight_planner', 'NavigateToPose -> FollowPath'),
@@ -104,7 +105,7 @@ MODES = {
 # an exclusive coordinator lease once their primitive executors are integrated.
 SWITCH_DEFAULTS = {
     'use_go2w_driver': True, 'use_mid360': True, 'use_foxglove': True,
-    'mqtt': False, 'inspection_search_mode': False,
+    'mqtt': False, 'inspection_search_mode': False, 'enable_lio_velocity_aiding': False,
 }
 
 
@@ -136,7 +137,7 @@ def resolve_options(name, options):
         raise ValueError(f'{name} requires localization_source={mode.localization}')
     resolved['localization_source'] = mode.localization
     if name != 'gps_navigation':
-        for key in ('use_mavros', 'use_auto_origin', 'inspection_search_mode'):
+        for key in ('use_mavros', 'use_auto_origin', 'inspection_search_mode', 'enable_lio_velocity_aiding'):
             if resolved[key] == 'true':
                 raise ValueError(f'{key}=true is not supported in {name}; localization/legacy tasks must not overlap')
     return resolved

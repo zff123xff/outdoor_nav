@@ -3,7 +3,7 @@
 Selected lazily by real.launch.py; indoor and road modes never include it.
 """
 from robot_launch.bringup.source import ComponentSource
-from robot_launch.bringup import mavros, nav2, pipeline, real_common
+from robot_launch.bringup import mavros, nav2, pipeline, real_common, gps_lio_aiding
 
 
 import os
@@ -11,7 +11,7 @@ import os
 from yolo_detector.targets import DEFAULT_TARGETS_FILE
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 
@@ -145,6 +145,7 @@ def generate_launch_description():
             declare_use_foxglove,
             declare_use_go2w_driver,
             declare_use_mavros,
+            DeclareLaunchArgument("enable_lio_velocity_aiding", default_value="false"),
             declare_mqtt,
             declare_address,
             declare_mqtt_username,
@@ -154,6 +155,7 @@ def generate_launch_description():
                                   description="143 simulation observation: search, pause, visit and resume"),
             go2w_driver_launch,
             mavros_launch,
+            OpaqueFunction(function=gps_lio_aiding.compose),
             nav2_launch,
             coordination_launch,
             task_pipeline_launch,

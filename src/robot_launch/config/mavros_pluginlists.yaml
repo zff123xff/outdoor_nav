@@ -9,6 +9,8 @@
       - imu               # /mavros/imu/data；local_position 插件需要它来填 pose.orientation，否则恒为 (0,0,0,1)
       - local_position    # /{ns}/mavros/odom (launch remap from native local_position/odom)
       - global_position   # /{ns}/mavros/gp_origin (read-only alignment; launch remap)
+      - gps_status        # raw GNSS yaw for optional LIO alignment
+      - vision_speed      # external LIO velocity; no publisher until explicitly enabled
       - vision_pose       # /mavros/vision_pose/pose (vio_bridge 向 PX4 注入 VIO 位姿)
       # 注意：不要同时启用 waypoint 和 param！mavros 2.14.0（2026-03 构建）里
       # 两者都会创建名为 "~/pull" 的服务（ParamPull vs WaypointPull，类型不同），

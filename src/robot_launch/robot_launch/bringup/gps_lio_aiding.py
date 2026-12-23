@@ -1,0 +1,47 @@
+"""GPS-only experimental auxiliary LIO; no TF or navigation pose ownership."""
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node
+from launch_ros.substitutions import FindPackageShare
+from robot_launch.bringup.tf_extrinsics import read_mounts
+
+
+def compose(context):
+    if LaunchConfiguration('enable_lio_velocity_aiding').perform(context).lower() != 'true':
+        return []
+    if LaunchConfiguration('use_sim_time').perform(context).lower() == 'true':
+        raise RuntimeError('GPS LIO aiding requires real sensor time')
+    ns = LaunchConfiguration('robot_namespace').perform(context).strip('/')
+    yaml = LaunchConfiguration('params_file').perform(context)
+    mounts = read_mounts(yaml, ns)
+    # This private algorithm coordinate label is not broadcast in the TF tree.
+    # No consumer of the navigation Odometry topic can see this estimate.
+    return [
+        Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio',
+             namespace=ns, output='screen',
+             parameters=[PathJoinSubstitution([FindPackageShare('fast_lio'), 'config', 'mid360.yaml']), {
+                 'common.odom_frame': ns + '/gps_lio_internal',
+                 'common.body_frame': ns + '/imu_link',
+                 'common.lid_topic': 'livox/lidar',
+                 'common.imu_topic': 'livox/imu',
+                 'mapping.extrinsic_est_en': False,
+                 'mapping.extrinsic_T': mounts['fastlio_extrinsic_T'],
+                 'mapping.extrinsic_R': mounts['fastlio_extrinsic_R'],
+                 'initialization.base_imu_T': mounts['base_imu_T'],
+                 'initialization.base_imu_R': mounts['base_imu_R'],
+                 'pcd_save.pcd_save_en': False,
+                 'publish.path_en': False,
+                 'publish.scan_publish_en': False,
+                 'publish.scan_bodyframe_pub_en': False,
+                 'publish.effect_map_en': False,
+                 'publish.map_en': False,
+                 'scheduler.async_preview_publish': False,
+                 'scheduler.async_body_publish': False,
+             }], remappings=[('Odometry', 'gps_lio/odometry')] + [
+                 (topic, 'gps_lio/' + topic) for topic in (
+                     'cloud_registered', 'cloud_registered_body', 'cloud_effected',
+                     'Laser_map', 'path', 'lio_frame_diagnostics', 'map_save')]),
+        Node(package='robot_launch', executable='lio_velocity_bridge', name='lio_velocity_bridge',
+             namespace=ns, output='screen', parameters=[yaml, {
+                 'base_imu_R': mounts['base_imu_R'], 'base_imu_T': mounts['base_imu_T'],
+             }]),
+    ]

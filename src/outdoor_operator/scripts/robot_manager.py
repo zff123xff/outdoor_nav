@@ -89,7 +89,7 @@ class Manager(Node):
                            ('map_root', ''),
                            ('params_file', ''), ('allow_control', False),
                            ('allow_motion', False), ('allow_map_write', False),
-                           ('cleanup_external_navigation', True)):
+                           ('cleanup_external_navigation', True), ('enable_lio_velocity_aiding', False)):
             self.declare_parameter(key, value)
         self.workspace = Path(self.get_parameter('workspace').value).resolve(strict=True)
         self.root = resolve_map_root(self.workspace, self.get_parameter('map_root').value)
@@ -275,6 +275,8 @@ class Manager(Node):
             if self.count_publishers('/' + self.ns + '/mavros/odom') != 1:
                 raise ValueError('GPS mode requires exactly one external MAVROS odometry publisher')
             cmd.append('use_auto_origin:=true')
+            if self.get_parameter('enable_lio_velocity_aiding').value:
+                cmd.append('enable_lio_velocity_aiding:=true')
         configured = self.get_parameter('params_file').value
         if configured:
             config = Path(configured).resolve(strict=True)

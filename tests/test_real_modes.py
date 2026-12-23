@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_gps_defaults_to_external_mavros_and_aligns_origin():
     defaults = resolve_options('gps_navigation', {})
+    assert defaults['enable_lio_velocity_aiding'] == 'false'
+    assert resolve_options('gps_navigation', {'enable_lio_velocity_aiding': 'true'})['enable_lio_velocity_aiding'] == 'true'
     assert defaults['use_mavros'] == 'false'
     assert defaults['use_auto_origin'] == 'true'
     assert defaults['robot_namespace'] == 'robot_1'
@@ -45,6 +47,8 @@ def test_lio_modes_do_not_select_legacy_localization_or_planner(mode):
     ('network_nav', {'use_auto_origin': 'true'}),
     ('network_nav', {'localization_source': 'mavros'}),
     ('lidar_mapping', {'inspection_search_mode': 'true'}),
+    ('lidar_mapping', {'enable_lio_velocity_aiding': 'true'}),
+    ('network_nav', {'enable_lio_velocity_aiding': 'true'}),
 ])
 def test_invalid_combinations_are_rejected(mode, options):
     with pytest.raises(ValueError):

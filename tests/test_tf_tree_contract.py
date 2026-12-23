@@ -49,7 +49,7 @@ def test_only_bridge_and_global_adapter_own_dynamic_tf_edges():
     assert 'publish_map_to_odom(*map_to_odom_, odom.header.stamp)' in backend
 
 
-def test_gps_mode_selects_mavros_odom_and_does_not_start_fast_lio():
+def test_gps_mode_selects_mavros_odom_and_optional_lio_is_isolated():
     point_goal = (ROOT / 'src/robot_launch/robot_launch/bringup/point_goal.py').read_text(
         encoding='utf-8')
     mavros = (ROOT / 'src/robot_launch/robot_launch/bringup/mavros.py').read_text(
@@ -60,7 +60,12 @@ def test_gps_mode_selects_mavros_odom_and_does_not_start_fast_lio():
     assert '"input_odom_fallback_topic": ""' in point_goal
     assert '"use_static_map_odom": "true"' in point_goal
     assert 'fastlio_mapping' not in point_goal
-    assert '"local_position.tf.send": False' in mavros
+    aiding = (ROOT / 'src/robot_launch/robot_launch/bringup/gps_lio_aiding.py').read_text()
+    assert "('Odometry', 'gps_lio/odometry')" in aiding
+    assert "'common.odom_frame': ns + '/gps_lio_internal'" in aiding
+    assert "'publish.scan_publish_en': False" in aiding
+    assert 'lio_backend' not in aiding
+    assert '"tf.send": False' in mavros
     assert 'source_frame == tf_imu_frame_id_' in bridge
     assert 'odom_source * base_from_imu.inverse()' in bridge
     assert 'if (source_frame == tf_imu_frame_id_)' in bridge

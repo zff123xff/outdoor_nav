@@ -13,7 +13,7 @@ from robot_launch.bringup.source import ComponentSource
 MODE_ARGUMENTS = (
     'robot_namespace', 'localization_source', 'use_go2w_driver', 'use_mid360',
     'use_foxglove', 'use_mavros', 'use_auto_origin', 'mqtt', 'inspection_search_mode',
-    'enable_area_search', 'pcd_only',
+    'enable_area_search', 'pcd_only', 'enable_lio_velocity_aiding',
 )
 
 
@@ -47,6 +47,7 @@ def generate_launch_description():
         DeclareLaunchArgument('params_file', default_value=os.path.join(share, 'config', 'go2w_nav2.yaml'),
                               description='Existing GPS navigation YAML; LiDAR profiles are not integrated yet.'),
         DeclareLaunchArgument('use_mavros', default_value='auto'),
+        DeclareLaunchArgument('enable_lio_velocity_aiding', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('use_auto_origin', default_value='auto',
                               description='Read-only GPS origin alignment; false only for prealigned simulation odometry.'),
         DeclareLaunchArgument('use_mid360', default_value='true'),

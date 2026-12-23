@@ -23,6 +23,7 @@ NAV_EXECUTABLES = {
     'navigation_velocity_gate': ('nav_coordination', 'navigation_velocity_gate'),
     'task_coordinator_v2': ('nav_coordination', 'task_coordinator_v2'),
     'twist_mux': ('twist_mux', 'twist_mux'),
+    'lio_velocity_bridge': ('robot_launch', 'lio_velocity_bridge'),
     'lidar_deskew': ('robot_launch', 'lidar_deskew'),
     'mavros_odom_relay': ('mavros_odom_relay', 'mavros_odom_relay'),
     'lifecycle_manager_navigation': ('nav2_lifecycle_manager', 'lifecycle_manager'),
