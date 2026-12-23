@@ -119,7 +119,7 @@ class GpsPoints:
             self.set_reference(None, '', str(exc))
 
     def publish(self):
-        self.state_pub.publish(String(data=json.dumps(self.state(), ensure_ascii=False, allow_nan=False)))
+        self.state_pub.publish(String(data=json.dumps(self.state(), ensure_ascii=True, allow_nan=False)))
         def marker(ns, marker_id, kind):
             m = Marker()
             m.header.frame_id = self.m.frame

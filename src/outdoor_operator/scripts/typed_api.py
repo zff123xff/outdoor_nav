@@ -9,6 +9,7 @@ import numpy as np
 from nav_msgs.msg import OccupancyGrid
 from outdoor_operator import srv
 from contracts import validate_road_graph
+from gps_points_store import decode_note
 from map_store import within, read_grid, save_grid, map_pcd, _regular, MAX_PCD_BYTES
 
 
@@ -187,8 +188,8 @@ class TypedAPI:
         d = self.directory(req.relative_directory)
         res.point_id = self.m.gps_points.operate(
             d, req.operation, req.point_id, req.latitude, req.longitude,
-            req.altitude, req.note, req.folder_name)
-        res.state_json = json.dumps(self.m.gps_points.state(), ensure_ascii=False, allow_nan=False)
+            req.altitude, decode_note(req.note, req.note_json), req.folder_name)
+        res.state_json = json.dumps(self.m.gps_points.state(), ensure_ascii=True, allow_nan=False)
         res.message = {'load':'已加载 GPS 点文件夹','create_folder':'已新建 GPS 点文件夹',
                        'create':'已保存新 GPS 点','update':'已修改 GPS 点','delete':'已删除 GPS 点'}[req.operation]
 

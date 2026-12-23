@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from gps_points_store import (FILENAME, configured_origin, coordinates,
-                              create_folder, edit_points, load_points,
+                              create_folder, decode_note, edit_points, load_points,
                               origin_from_parameters)
 
 
@@ -37,6 +37,26 @@ class GpsPointStoreTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 edit_points(d, 'delete', first)
             self.assertEqual(len(load_points(d)), 1)
+
+    def test_unicode_note_wire_round_trip(self):
+        text = '教学楼东侧停车点 ABC 123 🚗\n双引号 "测试" 反斜杠 \\'
+        payload = json.dumps(text, ensure_ascii=True)
+        self.assertEqual(len(payload), len(payload.encode('utf-8')))
+        self.assertEqual(decode_note('', payload), text)
+        self.assertEqual(decode_note('原始中文备注'), '原始中文备注')
+        self.assertEqual(decode_note('old', '""'), '')
+        with self.assertRaises(ValueError):
+            decode_note('', '123')
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            points, point_id = edit_points(d, 'create', latitude=30., longitude=120.,
+                                          altitude=10., note=decode_note('', payload))
+            self.assertEqual(load_points(d)[0]['note'], text)
+            self.assertIn('教学楼东侧停车点', (d/FILENAME).read_text(encoding='utf-8'))
+            state = json.loads(json.dumps(dict(points=points), ensure_ascii=True))
+            self.assertEqual(state['points'][0]['note'], text)
+            edit_points(d, 'update', point_id, 30., 120., 10., decode_note('', '""'))
+            self.assertEqual(load_points(d)[0]['note'], '')
 
     def test_input_and_file_validation(self):
         with tempfile.TemporaryDirectory() as tmp:

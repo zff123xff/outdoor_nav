@@ -259,7 +259,10 @@ Choose New point, enter latitude/longitude/altitude and a note, then Save new
 point. Selecting an existing item fills the same fields; Save modification
 updates that point and Delete point removes it. Each CRUD operation writes
 the file immediately and atomically; the original navigation goal is not
-sent. Loading and selecting need neither localization nor navigation nor
+sent. The extension sends remarks through the GpsPoints service as ASCII
+JSON in note_json to avoid multibyte string truncation; the backend decodes
+it before saving plain Unicode JSON and publishing marker text. Direct ROS
+service clients may still use note when note_json is empty. Loading and selecting need neither localization nor navigation nor
 motion/control permissions. Creating a folder and point edits require
 `allow_map_write:=true`, but do not require navigation to stop.
 

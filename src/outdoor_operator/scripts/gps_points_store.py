@@ -49,6 +49,16 @@ def configured_origin(path, namespace):
     return coordinates(*(params.get(k) for k in REFERENCE_NAMES))
 
 
+def decode_note(note, note_json=''):
+    """Decode the optional ASCII JSON wire value; leave direct ROS callers compatible."""
+    if not note_json:
+        return note
+    value = json.loads(note_json)
+    if not isinstance(value, str):
+        raise ValueError('备注 JSON 必须是字符串')
+    return value
+
+
 def make_point(point_id, latitude, longitude, altitude, note):
     if not isinstance(point_id, str) or not point_id:
         raise ValueError('GPS 点 ID 无效')

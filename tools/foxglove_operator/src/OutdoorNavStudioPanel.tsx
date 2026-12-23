@@ -2,6 +2,7 @@ import type { PanelExtensionContext } from "@foxglove/extension";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent, ReactElement } from "react";
 import { createRoot } from "react-dom/client";
+import { encodeGpsNote } from "./gpsText";
 
 type Grid = {
   header: { frame_id: string };
@@ -401,7 +402,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     const response=await callService("gps_points",{
       relative_directory:directory,operation,point_id:gpsSelected,
       latitude:editing?Number(gps.latitude):0,longitude:editing?Number(gps.longitude):0,
-      altitude:editing?Number(gps.altitude):0,note:editing?gpsNote:"",
+      altitude:editing?Number(gps.altitude):0,note:"",note_json:editing?encodeGpsNote(gpsNote):"",
       folder_name:operation==="create_folder"?gpsFolderName:""});
     if(!response.success)throw new Error(response.message);
     const result=JSON.parse(response.state_json) as GpsPointsState;
