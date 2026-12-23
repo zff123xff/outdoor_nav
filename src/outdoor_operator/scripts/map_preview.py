@@ -57,28 +57,22 @@ class MapPreview:
         self.m.preview_pub.publish(make_cloud(header, self.xyz))
         self.directory = directory.relative_to(self.m.workspace).as_posix()
         self.file = path.relative_to(self.m.workspace).as_posix()
+        try:
+            self.m.road_network.load(directory)
+        except (ValueError, OSError, TypeError, KeyError) as exc:
+            self.m.get_logger().warning('Road network preview: ' + str(exc))
 
     def clear(self):
         self.directory = self.file = ''
         header = Header(frame_id=self.m.frame, stamp=self.m.get_clock().now().to_msg())
         self.m.preview_pub.publish(make_cloud(header, np.empty((0,3), dtype='<f4')))
-
-    def on_start(self, expected):
-        if not self.file:
-            return
-        if expected is None or self.m.workspace / self.file != expected:
-            self.clear()
+        self.m.road_network.publish()
 
     def request(self, directory, path):
-        if self.m.external_navigation():
-            raise ValueError('External navigation is not owned by this manager')
-        if self.m.running() and not self.matches_running(path):
-            raise ValueError('Only the active PCD map can be previewed during navigation')
         key = self.key(path)
         if self.cache_key == key and self.xyz is not None:
             self.publish(directory, path)
             return True, len(self.xyz)
-        self.m.require_idle()
         if self.future is not None:
             if not self.future.done():
                 if self.pending_key != key:

@@ -125,8 +125,10 @@ def read_grid(root, directory):
                 raise ValueError('Keepout dimensions differ from map')
             mask = (np.asarray(im.convert('L')) <= 20).astype(np.uint8)
     graph_bytes = b''
-    if (directory / 'road_network.json').exists():
-        graph_bytes = _regular(directory, directory / 'road_network.json', 4_000_000).read_bytes()
+    for name in ('net.yaml', 'road_network.json'):
+        if (directory / name).exists():
+            graph_bytes = _regular(directory, directory / name, 4_000_000).read_bytes()
+            break
     digest = hashlib.sha256(raw + b'\0' + contents + b'\0' + mask_bytes + b'\0' + graph_bytes).hexdigest()
     return dict(directory=directory.relative_to(root).as_posix(), width=width, height=height, resolution=res,
                 origin=origin, revision=digest, cells=base64.b64encode(cells.tobytes()).decode(),
@@ -198,9 +200,16 @@ def save_grid(root, directory, revision, cells, mask, name, origin=None, graph_j
                              staging / 'metadata.txt')
         if graph_json:
             from contracts import validate_road_graph
-            graph = validate_road_graph(graph_json)
             import json
-            (staging / 'road_network.json').write_text(json.dumps(graph, ensure_ascii=False, indent=2, allow_nan=False))
+            doc = json.loads(graph_json)
+            if 'net_meta' in doc:
+                from road_network_io import from_json, save_net
+                save_net(staging / 'net.yaml',from_json(doc))
+            else:
+                graph = validate_road_graph(doc)
+                (staging / 'road_network.json').write_text(json.dumps(graph, ensure_ascii=False, indent=2, allow_nan=False))
+        elif not changed_origin and (source / 'net.yaml').is_file():
+            shutil.copy2(_regular(source, source / 'net.yaml', 4_000_000), staging / 'net.yaml')
         elif not changed_origin and (source / 'road_network.json').is_file():
             shutil.copy2(_regular(source, source / 'road_network.json', 4_000_000),
                          staging / 'road_network.json')

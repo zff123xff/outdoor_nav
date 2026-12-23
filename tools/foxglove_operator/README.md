@@ -58,7 +58,7 @@ or verified package lock in this integration candidate.
 
 ## API and map contract
 
-15 typed services under /robot_1/manager/*, generated in outdoor_operator
+16 typed services under /robot_1/manager/*, generated in outdoor_operator
 (not the task_interfaces package). No arbitrary shell or client cmd_vel
 publication. Actions and permissions are checked on the robot.
 Request acceptance is not task completion: consult /robot_1/manager/status.
@@ -76,8 +76,7 @@ does not free an already occupied cell. PCD is copied only when origin is
 unchanged. A transformed raster becomes a grid-only bundle; tomograms are
 never copied to an edited bundle. Road graphs are stored and validated but
 not yet used by the global planner. PCD-only bundles need an offline grid
-generated with existing pcd_to_grid before raster editing. Direct 3D
-editing and binary_compressed PCD preview are not supported.
+generated with existing pcd_to_grid before raster editing. Native 3D road editing is described below; binary_compressed PCD preview is not supported.
 
 ## Telemetry
 
@@ -165,7 +164,7 @@ service contract, layout, HIL/robot and load tests pass.
 
 ## Static PCD and 3D draft selection
 
-Select a PCD map directory or PCD file to load a static preview asynchronously; the same active PCD can be previewed while navigation is waiting for initial pose or running. Only one preview is cached; selecting another map invalidates the prior preview when loading begins. The preview adds a visualization-only `robot_1/operator_preview` child of `robot_1/map`; it does NOT publish `map -> odom`. In 3D choose `robot_1/map` as Fixed and Display frame, and enable `/robot_1/operator/preview_cloud`. The native 3D Publish tools must use `/robot_1/operator/pick_initialpose` (2D pose estimate) and `/robot_1/operator/pick_goal` (2D pose). Only these two client publish topics are whitelisted. They relay validated map-frame pose drafts to the control panel, never to Nav2 or localization directly. Check Z manually, confirm the coordinates and click Send. `allow_motion:=false` still permits initial pose with `allow_control:=true`. No native 3D publish directly to `/initialpose`, `/goal_pose`, or `/cmd_vel` is authorized. Rebuild both the operator ROS package and extension and reimport the updated layout. Binary and ASCII PCD remain supported; binary_compressed is not supported by the preview reader.
+Select a PCD map directory or PCD file to load a static preview asynchronously; PCD preview and road editing are independent of running navigation and localization. Only one preview is cached; selecting another map invalidates the prior preview when loading begins. The preview adds a visualization-only `robot_1/operator_preview` child of `robot_1/map`; it does NOT publish `map -> odom`. In 3D choose `robot_1/map` as Fixed and Display frame, and enable `/robot_1/operator/preview_cloud`. The native 3D Publish tools must use `/robot_1/operator/pick_initialpose` (2D pose estimate) and `/robot_1/operator/pick_goal` (2D pose). These two client publish topics are exclusively navigation pose drafts; the independent road point topic is described below. They relay validated map-frame pose drafts to the control panel, never to Nav2 or localization directly. Check Z manually, confirm the coordinates and click Send. `allow_motion:=false` still permits initial pose with `allow_control:=true`. No native 3D publish directly to `/initialpose`, `/goal_pose`, or `/cmd_vel` is authorized. Rebuild both the operator ROS package and extension and reimport the updated layout. Binary and ASCII PCD remain supported; binary_compressed is not supported by the preview reader.
 
 ## Front camera video
 
@@ -179,3 +178,38 @@ can add the native Image panel manually; no extension rebuild is required.
 Rebuild rtsp_camera_ros2, robot_launch and outdoor_operator, stop motion and
 restart the existing hardware and operator services (do not launch duplicates).
 Only compressed preview is whitelisted; no raw image traffic over WebSocket.
+
+
+## Native 3D road network editing (net.yaml)
+
+- Use the existing map/path 3D panel, Fixed and Display frame `robot_1/map`.
+  Select a map directory or PCD in the Road tab and click Preview PCD.
+  `operator/preview_cloud` and `operator/road_network` show the cloud and
+  the route for the same directory. Missing net.yaml starts an empty draft;
+  malformed road files report an error without hiding the PCD.
+- In the native 3D Publish tool select **2D point**, with topic
+  `/robot_1/operator/pick_road_node` (already configured in the starter layout).
+  Select Add / Connect / Move / Select from the Road tab. Point-click hit
+  testing selects nodes first, then edges within 0.5 m in selection mode.
+  Connect takes two node clicks; Move takes a node then a new location.
+  Delete and Undo use the backend draft. New nodes have z=0; existing Z
+  and unknown reference columns are preserved. No direction is inferred.
+- Save writes only net.yaml in the selected draft's map directory; it
+  requires existing allow_map_write, not allow_motion/control, idle navigation,
+  odometry, or dynamic TF. SaveRoadNetwork's legacy graph_json/revision
+  fields are retained for wire compatibility but the backend draft is
+  authoritative (send empty graph_json and revision). External changes to
+  saved road contents require reloading, not a timestamp check. No planner consumes this draft yet. Switching maps requires
+  saving or explicitly discarding unsaved changes.
+- Existing road_network.json may be imported as topology when net.yaml does
+  not exist. Legacy arbitrary string IDs are mapped to integers; direction,
+  width, speed and other legacy attributes are not representable in the
+  reference format and are not inferred/copied into net.yaml. The original
+  JSON file is left untouched; net.yaml takes precedence after save.
+- Static road markers and editor state are published on change with
+  transient-local QoS. Click picking uses a 2D map plane, not point-cloud
+  surface raycasting. Initial pose and goal tools remain separate.
+- Rebuild outdoor_operator and the extension, restart operator (not hardware),
+  and import layouts/robot_1.json. For customized layouts manually enable the
+  road MarkerArray and configure the 2D point publish topic. Check picking and
+  late subscriptions on the installed Foxglove version before relying on it.

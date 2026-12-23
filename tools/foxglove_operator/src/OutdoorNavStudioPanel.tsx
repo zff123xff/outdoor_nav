@@ -15,6 +15,7 @@ type Pose2D = { x: number; y: number; z?: number; yaw: number };
 type RoadNode = { id: string; x: number; y: number; z: number; attributes: Record<string, unknown> };
 type RoadEdge = { id: string; from: string; to: string; width_m: number; speed_limit_mps: number; direction: "both" | "forward" | "reverse"; attributes: Record<string, unknown> };
 type RoadGraph = { version: 1; frame_id: string; nodes: RoadNode[]; edges: RoadEdge[] };
+type RoadState = { directory:string; nodes:number; edges:number; mode:string; selected:[string,number]|null; dirty:boolean; undo:boolean; error:string; source:string; previewed:boolean };
 type Snapshot = { grid: Grid; mask: number[]; graph: RoadGraph };
 type LogRow = { level: string; message: string };
 type DraftPick = { kind: "initialpose" | "goal"; directory: string; pcd: string; x: number; y: number; yaw_deg: number };
@@ -80,7 +81,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [loadedDirectory,setLoadedDirectory]=useState("");
   const [mapRevision,setMapRevision]=useState("");
   const [graphDirectory,setGraphDirectory]=useState("");
-  const [graphRevision,setGraphRevision]=useState("");
+  const [roadState,setRoadState]=useState<RoadState|undefined>();
   const [backendStatus,setBackendStatus]=useState("unknown");
   const [logs,setLogs]=useState<LogRow[]>([]);
   const [busy,setBusy]=useState(false);
@@ -116,14 +117,6 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [polygonDraft,setPolygonDraft]=useState<Array<{x:number;y:number}>>([]);
   const [translate,setTranslate]=useState({x:"0",y:"0",z:"0",yaw:"0"});
   const [graph,setGraph]=useState<RoadGraph>({version:1,frame_id:mapFrame,nodes:[],edges:[]});
-  const [nodeX,setNodeX]=useState("0");
-  const [nodeY,setNodeY]=useState("0");
-  const [selectedNode,setSelectedNode]=useState("");
-  const [edgeFrom,setEdgeFrom]=useState("");
-  const [edgeTo,setEdgeTo]=useState("");
-  const [edgeWidth,setEdgeWidth]=useState("1.0");
-  const [edgeSpeed,setEdgeSpeed]=useState("0.8");
-  const [edgeDirection,setEdgeDirection]=useState<"both"|"forward"|"reverse">("both");
   const [history,setHistory]=useState<Snapshot[]>([]);
   const [future,setFuture]=useState<Snapshot[]>([]);
   const canvasRef=useRef<HTMLCanvasElement>(null);
@@ -143,7 +136,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     const canControl=live&&Boolean(current.value.control_enabled);
     if(["start_mode","stop_mode","cancel_task","save_map","set_initial_pose","send_goal","send_gps_goal","start_area_search"].includes(name)
        && !canControl) throw new Error("Robot control disabled or status stale.");
-    if(["save_editable_map","save_road_network"].includes(name)&&(!live||!writable))
+    if(name==="save_editable_map"&&(!live||!writable))
       throw new Error("Map writes disabled or navigation is running.");
     if(["set_initial_pose","send_goal","send_gps_goal","start_area_search"].includes(name)){
       if(!confirmed) throw new Error("Confirm coordinates and physical safety first.");
@@ -165,7 +158,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   };
 
   useLayoutEffect(()=>{
-    context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"},{topic:"/"+ns+"/operator/selection"}]);
+    context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"},{topic:"/"+ns+"/operator/selection"},{topic:"/"+ns+"/operator/road_network_state"}]);
     context.watch("currentFrame");
     context.watch("topics");
     context.onRender=(renderState,done)=>{
@@ -178,6 +171,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             latestStatus.current={value:parsed,at:Date.now()};setStatus(parsed);setStatusAt(Date.now());
             if(parsed.mode_running&&typeof parsed.active_mode==="string")setMode(parsed.active_mode);
           }else if(event.topic==="/"+ns+"/operator/selection")setDraftPick(JSON.parse(msg.data) as DraftPick);
+          else if(event.topic==="/"+ns+"/operator/road_network_state")setRoadState(JSON.parse(msg.data) as RoadState);
           else if(event.topic==="/"+ns+"/backend_status")setBackendStatus(msg.data);
           else if(event.topic==="/"+ns+"/manager/log"){
             const row=JSON.parse(msg.data) as LogRow;
@@ -194,7 +188,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   useEffect(()=>{setConfirmed(false);},[mode,mapDirectory,initialPose,goalPose,gps,area,initialFields,goalFields]);
   useEffect(()=>{
     setGrid(undefined);setMask([]);setLoadedDirectory("");setMapRevision("");setInitialPose(undefined);setGoalPose(undefined);
-    setGraph({version:1,frame_id:mapFrame,nodes:[],edges:[]});setGraphDirectory("");setGraphRevision("");setHistory([]);setFuture([]);
+    setGraph({version:1,frame_id:mapFrame,nodes:[],edges:[]});setGraphDirectory("");setHistory([]);setFuture([]);
   },[mapDirectory,mapFrame]);
   useEffect(()=>{setInitialPose(undefined);setGoalPose(undefined);setConfirmed(false);},[pcdPath,mapSource]);
   useEffect(()=>{
@@ -251,11 +245,16 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   },[fresh,busy,browseRoot]);
   const previewPcd=async(directory:string,file:string)=>{
     // The service schedules disk IO off the ROS executor and reports completion on polling.
+    if(roadState?.dirty&&roadState.directory!==directory){
+      if(!window.confirm("当前路网未保存。放弃修改并切换地图？"))return;
+      const result=await callService("edit_road_network",{relative_directory:roadState.directory,operation:"discard",mode:""});
+      if(!result.success)throw new Error(result.message);
+    }
     const deadline=Date.now()+90000;
     while(Date.now()<deadline){
       const result=await callService("preview_map",{relative_directory:directory,pcd_path:file});
       if(!result.success)throw new Error(result.message);
-      if(result.ready){setMessage("静态 PCD 已加载： "+result.pcd_path+" · "+result.points+" 点");return;}
+      if(result.ready){setMessage(result.message+" · "+result.points+" 点");return;}
       await new Promise<void>(resolve=>setTimeout(resolve,300));
     }
     throw new Error("PCD 预览等待超时，可重试。");
@@ -320,13 +319,10 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     setGraph(road.success
       ? JSON.parse(road.graph_json) as RoadGraph
       : {version:1,frame_id:mapFrame,nodes:[],edges:[]});
-    setGraphDirectory(mapDirectory);
-    setGraphRevision(road.success ? road.revision : "");
-    if(!road.success)throw new Error(road.message);
+    setGraphDirectory(road.success?mapDirectory:"");
     if(!loaded.info.width||!loaded.info.height||loaded.data.length!==loaded.info.width*loaded.info.height)
       throw new Error("Returned OccupancyGrid is invalid.");
     setGrid(loaded);setLoadedDirectory(mapDirectory);setMapRevision(response.revision);
-    setGraph(JSON.parse(road.graph_json) as RoadGraph);setGraphDirectory(mapDirectory);setGraphRevision(road.revision);
     const returnedMask=Array.from(response.keepout_mask??[]) as number[];
     setMask(returnedMask.length===loaded.data.length?returnedMask:new Array(loaded.data.length).fill(255));
     setHistory([]);setFuture([]);setPolygonDraft([]);
@@ -391,7 +387,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     if(goalPose)drawArrow(goalPose,"#fb923c");
     for(const node of graph.nodes){
       const p=worldToCell(node.x,node.y),cx=g.dx+p.x*g.scale,cy=g.dy+(height-p.y)*g.scale;
-      ctx.fillStyle=node.id===selectedNode?"#facc15":"#a78bfa";
+      ctx.fillStyle="#a78bfa";
       ctx.beginPath();ctx.arc(cx,cy,5,0,Math.PI*2);ctx.fill();
     }
     for(const edge of graph.edges){
@@ -402,7 +398,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       ctx.moveTo(g.dx+pa.x*g.scale,g.dy+(height-pa.y)*g.scale);
       ctx.lineTo(g.dx+pb.x*g.scale,g.dy+(height-pb.y)*g.scale);ctx.stroke();
     }
-  },[grid,mask,initialPose,goalPose,graph,selectedNode]);
+  },[grid,mask,initialPose,goalPose,graph]);
 
   const eventCell=(event:PointerEvent<HTMLCanvasElement>)=>{
     if(!grid||!canvasRef.current)return undefined;
@@ -457,8 +453,6 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const pointerDown=(event:PointerEvent<HTMLCanvasElement>)=>{
     const cell=eventCell(event);if(!cell||!grid)return;
     canvasRef.current?.setPointerCapture(event.pointerId);
-    const world=cellWorld(cell);setNodeX(world.x.toFixed(3));setNodeY(world.y.toFixed(3));
-    if(tool==="road-node"){if(selectedNode){setGraph(old=>({...old,nodes:old.nodes.map(node=>node.id===selectedNode?{...node,x:world.x,y:world.y}:node)}));setMessage("Moved road node "+selectedNode+".");}return;}
     if(tool==="initialpose"||tool==="goal"){dragStart.current=cell;return;}
     if(shape==="polygon"){setPolygonDraft(old=>[...old,cell]);return;}
     dragStart.current=cell;dragCells.current=[cell];
@@ -557,43 +551,17 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     setGrid(next);
   };
 
-  const loadRoadNetwork=()=>runBusy("Loading road network",async()=>{
-    const response=await callService("load_road_network",{relative_directory:mapDirectory});
+  const roadEdit=(operation:string,mode="")=>runBusy("路网编辑",async()=>{
+    const response=await callService("edit_road_network",{relative_directory:roadState?.directory||mapDirectory,operation,mode});
     if(!response.success)throw new Error(response.message);
-    setGraph(JSON.parse(response.graph_json) as RoadGraph);setSelectedNode("");setGraphDirectory(mapDirectory);setGraphRevision(response.revision);
-    setMessage("Road network loaded.");
+    setMessage(response.message);
   });
-  const saveRoadNetwork=()=>runBusy("Saving road network",async()=>{
-    if(graphDirectory!==mapDirectory||!graphRevision)throw new Error("Load this road network first.");
-    const response=await callService("save_road_network",{relative_directory:mapDirectory,graph_json:JSON.stringify(graph),revision:graphRevision});
+  const saveRoadNetwork=()=>runBusy("保存路网",async()=>{
+    const response=await callService("save_road_network",{relative_directory:roadState?.directory||mapDirectory,graph_json:"",revision:""});
     if(!response.success)throw new Error(response.message);
-    const reloaded=await callService("load_road_network",{relative_directory:mapDirectory});
-    if(reloaded.success)setGraphRevision(reloaded.revision);
-    setMapRevision("");setMessage(response.message+" · Reload raster before saving it.");
+    setMapRevision("");setMessage(response.message);
   });
-  const addRoadNode=()=>{
-    const x=Number(nodeX),y=Number(nodeY);
-    if(!Number.isFinite(x)||!Number.isFinite(y)){setMessage("Road node coordinates must be finite.");return;}
-    const id="n_"+Date.now();
-    setGraph(old=>({...old,frame_id:mapFrame,nodes:[...old.nodes,{id,x,y,z:0,attributes:{}}]}));
-    setSelectedNode(id);
-  };
-  const removeRoadNode=()=>{
-    if(!selectedNode)return;
-    setGraph(old=>({...old,nodes:old.nodes.filter(node=>node.id!==selectedNode),
-      edges:old.edges.filter(edge=>edge.from!==selectedNode&&edge.to!==selectedNode)}));
-    setSelectedNode("");
-  };
-  const addRoadEdge=()=>{
-    const width=Number(edgeWidth),speed=Number(edgeSpeed);
-    if(!edgeFrom||!edgeTo||edgeFrom===edgeTo||!Number.isFinite(width)||width<=0||!Number.isFinite(speed)||speed<0){
-      setMessage("Choose two different nodes; width must be positive and speed nonnegative.");return;
-    }
-    const id="e_"+Date.now();
-    setGraph(old=>({...old,frame_id:mapFrame,edges:[...old.edges,{id,from:edgeFrom,to:edgeTo,width_m:width,
-      speed_limit_mps:speed,direction:edgeDirection,attributes:{}}]}));
-  };
-
+  const roadReady=Boolean(roadState?.directory===mapDirectory&&roadState.previewed&&!roadState.error);
   const running=Boolean(status.mode_running),activeMode=String(status.active_mode??"none");
   const taskBusy=["checking","sending","active","canceling"].includes(String(status.task_state));
   const saveBlock=!fresh?"等待机器人状态更新":!control?"机器人未启用控制":
@@ -609,25 +577,25 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     <strong>项目文件管理器</strong>
     <div style={styles.muted}>机器人项目目录 / {browseDir==="."?"":browseDir}</div>
     <div style={styles.row}>
-      <button style={styles.button} disabled={busy||!fresh} onClick={()=>openDirectory(browseRoot)}>项目根目录</button>
-      <button style={styles.button} disabled={busy||!fresh||browseDir===browseRoot} onClick={()=>openDirectory(parentDirectory)}>上一级</button>
-      <button style={styles.button} disabled={busy||!fresh} onClick={()=>openDirectory(browseDir)}>刷新</button>
+      <button style={styles.button} disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>openDirectory(browseRoot)}>项目根目录</button>
+      <button style={styles.button} disabled={busy||(tab!=="road"&&!fresh)||browseDir===browseRoot} onClick={()=>openDirectory(parentDirectory)}>上一级</button>
+      <button style={styles.button} disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>openDirectory(browseDir)}>刷新</button>
     </div>
     <div style={{maxHeight:230,overflow:"auto",border:"1px solid var(--color-border, #8993a3)",borderRadius:4,padding:4}}>
       {dirs.map(dir=><button key={"dir/"+dir} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
-        disabled={busy||!fresh} onClick={()=>openDirectory(joinPath(browseDir,dir))}>📁 {dir} /</button>)}
+        disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>openDirectory(joinPath(browseDir,dir))}>📁 {dir} /</button>)}
       {pcdFiles.map(file=><button key={"pcd/"+file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
-        disabled={busy||!fresh} onClick={()=>selectPcd(file)}>{pcdPath===joinPath(browseDir,file)?"✓ ":""}{file}</button>)}
+        disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>selectPcd(file)}>{pcdPath===joinPath(browseDir,file)?"✓ ":""}{file}</button>)}
       {yamlFiles.filter(file=>file==="map.yaml").map(file=><button key={file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
-        disabled={busy||!fresh} onClick={()=>{selectDirectory(browseDir);if(tab==="navigation"&&mode==="network_nav")setMapSource("grid");}}>{file} · 栅格地图</button>)}
+        disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>{selectDirectory(browseDir);if(tab==="navigation"&&mode==="network_nav")setMapSource("grid");}}>{file} · 栅格地图</button>)}
       {tab==="navigation"&&mode==="network_nav"&&tomogramFiles.map(file=><button key={"tomo/"+file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
         disabled={busy||!fresh} onClick={()=>{if(browseDir!==mapDirectory){setMapDirectory(browseDir);setPcdPath("");}setMapSource("pcd");setTomogramPath(joinPath(browseDir,file));}}>{tomogramPath===joinPath(browseDir,file)?"✓ ":""}{file} · Tomogram</button>)}
       {!dirs.length&&!pcdFiles.length&&!yamlFiles.includes("map.yaml")&&!(tab==="navigation"&&mode==="network_nav"&&tomogramFiles.length)&&<div style={styles.muted}>当前目录暂无可选地图文件或子目录</div>}
     </div>
     <div style={styles.row}>
-      <button style={styles.button} disabled={busy||!fresh} onClick={()=>selectDirectory(browseDir)}>选用当前目录</button>
+      <button style={styles.button} disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>selectDirectory(browseDir)}>选用当前目录</button>
       {tab==="navigation"&&mode==="lidar_mapping"&&<button style={styles.button} disabled={busy||!fresh||running} onClick={()=>setMapOutputDir(joinPath(browseDir,"new_mapping"))}>在此新建地图</button>}
-      {tab==="navigation"&&<button style={styles.button} disabled={busy||!fresh} onClick={()=>void runBusy("加载静态地图",async()=>previewPcd(mapDirectory,pcdPath))}>预览 PCD</button>}
+      {(tab==="navigation"||tab==="road")&&<button style={styles.button} disabled={busy} onClick={()=>void runBusy("加载静态地图",async()=>previewPcd(mapDirectory,pcdPath))}>预览 PCD</button>}
     </div>
     <div style={styles.muted}>所选：{pcdPath||mapDirectory}{tomogramPath&&" · "+tomogramPath}</div>
     {tab==="navigation"&&<div style={styles.muted}>运行 PCD：{String(status.active_pcd||"无")} · 预览：{String(status.preview_pcd||"无")}</div>}
@@ -742,7 +710,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       <div style={styles.row}>
         <label style={styles.field}>工具<select style={styles.input} value={tool} onChange={e=>setTool(e.target.value)}>
           <option value="initialpose">初始位姿</option><option value="goal">导航目标</option><option value="paint">绘制障碍</option>
-          <option value="erase">擦除 / 自由空间</option><option value="unscan">设为未知</option><option value="keepout">禁区遮罩</option><option value="clear-keepout">擦除禁区</option><option value="road-node">路网节点选点</option>
+          <option value="erase">擦除 / 自由空间</option><option value="unscan">设为未知</option><option value="keepout">禁区遮罩</option><option value="clear-keepout">擦除禁区</option>
         </select></label>
         <label style={styles.field}>图形<select style={styles.input} value={shape} onChange={e=>setShape(e.target.value)}>
           <option value="point">笔刷</option><option value="line">直线</option><option value="rect">矩形</option><option value="polygon">多边形</option>
@@ -769,42 +737,27 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     </div>}
 
     {tab==="road"&&<div style={styles.panel}>
-      <strong>路网拓扑编辑</strong>
+      <strong>3D 路网编辑</strong>
       {fileBrowser}
       <div style={styles.row}>
-        <button style={styles.button} disabled={busy} onClick={()=>void loadRoadNetwork()}>加载路网</button>
-        <button style={{...styles.button,...styles.primary}} disabled={busy||!writable||graphDirectory!==mapDirectory||!graphRevision} onClick={()=>void saveRoadNetwork()}>保存路网</button>
-        <span style={styles.muted}>节点 {graph.nodes.length} · 边 {graph.edges.length}</span>
+        {([["select","选择"],["add","添加节点"],["connect","连接节点"],["move","移动节点"]] as const).map(([mode,label])=>
+          <button key={mode} style={roadState?.mode===mode?styles.activeTab:styles.button}
+            disabled={busy||!roadReady} onClick={()=>void roadEdit("set_mode",mode)}>{label}</button>)}
       </div>
       <div style={styles.row}>
-        <label style={styles.field}>节点 X<input style={styles.input} value={nodeX} onChange={e=>setNodeX(e.target.value)}/></label>
-        <label style={styles.field}>节点 Y<input style={styles.input} value={nodeY} onChange={e=>setNodeY(e.target.value)}/></label>
-        <button style={styles.button} onClick={addRoadNode}>添加节点</button>
-        <button style={styles.button} disabled={!selectedNode} onClick={removeRoadNode}>删除选中节点及关联边</button>
+        <button style={styles.button} disabled={busy||!roadReady||!roadState?.selected} onClick={()=>void roadEdit("delete")}>删除选中</button>
+        <button style={styles.button} disabled={busy||!roadReady||!roadState?.undo} onClick={()=>void roadEdit("undo")}>撤销</button>
+        <button style={styles.button} disabled={busy||!roadReady||!roadState?.dirty} onClick={()=>void roadEdit("discard")}>放弃修改</button>
+        <button style={{...styles.button,...styles.primary}} disabled={busy||!roadState?.directory||Boolean(roadState.error)||!status.map_write_enabled} onClick={()=>void saveRoadNetwork()}>保存 net.yaml</button>
       </div>
-      <div style={styles.row}>
-        <label style={styles.field}>选中节点<select style={styles.input} value={selectedNode} onChange={e=>setSelectedNode(e.target.value)}><option value="">无</option>{graph.nodes.map(node=><option key={node.id} value={node.id}>{node.id}</option>)}</select></label>
-        <label style={styles.field}>边起点<select style={styles.input} value={edgeFrom} onChange={e=>setEdgeFrom(e.target.value)}><option value="">选择</option>{graph.nodes.map(node=><option key={node.id} value={node.id}>{node.id}</option>)}</select></label>
-        <label style={styles.field}>边终点<select style={styles.input} value={edgeTo} onChange={e=>setEdgeTo(e.target.value)}><option value="">选择</option>{graph.nodes.map(node=><option key={node.id} value={node.id}>{node.id}</option>)}</select></label>
-      </div>
-      <div style={styles.row}>
-        <label style={styles.field}>道路宽度 m<input style={styles.input} value={edgeWidth} onChange={e=>setEdgeWidth(e.target.value)}/></label>
-        <label style={styles.field}>限速 m/s<input style={styles.input} value={edgeSpeed} onChange={e=>setEdgeSpeed(e.target.value)}/></label>
-        <label style={styles.field}>方向<select style={styles.input} value={edgeDirection} onChange={e=>setEdgeDirection(e.target.value as "both"|"forward"|"reverse")}><option value="both">双向</option><option value="forward">正向</option><option value="reverse">反向</option></select></label>
-        <button style={styles.button} onClick={addRoadEdge}>添加边</button>
-      </div>
-      <div style={{maxHeight:240,overflow:"auto"}}>
-        {graph.nodes.map(node=><div key={node.id} style={{...styles.row,borderBottom:"1px solid var(--color-border, #8993a3)",padding:4}}>
-          <button style={selectedNode===node.id?styles.activeTab:styles.button} onClick={()=>{setSelectedNode(node.id);setNodeX(String(node.x));setNodeY(String(node.y));}}>{node.id}</button>
-          <span>x={node.x.toFixed(3)} y={node.y.toFixed(3)}</span>
-          <span style={styles.muted}>{graph.edges.filter(edge=>edge.from===node.id||edge.to===node.id).length} connected edges</span>
-        </div>)}
-        {graph.edges.map(edge=><div key={edge.id} style={{...styles.row,borderBottom:"1px solid var(--color-border, #8993a3)",padding:4}}>
-          <span>{edge.id}: {edge.from} → {edge.to} · {edge.width_m} m · {edge.direction}</span>
-          <button style={styles.button} onClick={()=>setGraph(old=>({...old,edges:old.edges.filter(item=>item.id!==edge.id)}))}>删除边</button>
-        </div>)}
-      </div>
-      <div style={styles.muted}>路网保存为 road_network.json。当前管理节点、边、宽度、方向和限速，尚未接入全局规划器执行。</div>
+      {roadState?.directory&&<div style={styles.muted}>
+        {roadState.directory} ·
+        节点 {roadState.nodes} · 边 {roadState.edges} · {roadState.dirty?"未保存":"未修改"}
+        {roadState.selected&&" · 选中 "+roadState.selected[0]+" "+roadState.selected[1]}
+        {roadState.error&&" · "+roadState.error}
+        {roadState.source==="road_network.json"&&" · 旧 JSON 拓扑导入，保存为 net.yaml；旧文件保留"}
+      </div>}
+      <div style={styles.muted}>在原生 3D 面板选择 Publish → 2D point，话题 /{ns}/operator/pick_road_node。点击节点或线段附近选择；连接模式依次点两个节点，移动模式先点节点再点新位置。</div>
     </div>}
 
     {tab==="logs"&&<div style={styles.panel}>

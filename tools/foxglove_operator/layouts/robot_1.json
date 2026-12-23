@@ -56,6 +56,9 @@
         },
         "/robot_1/telemetry/global_costmap": {
           "visible": false
+        },
+        "/robot_1/operator/road_network": {
+          "visible": true
         }
       },
       "layers": {
@@ -99,7 +102,7 @@
       "publish": {
         "type": "pose_estimate",
         "poseTopic": "/robot_1/operator/pick_goal",
-        "pointTopic": "/robot_1/operator/pick_point_disabled",
+        "pointTopic": "/robot_1/operator/pick_road_node",
         "poseEstimateTopic": "/robot_1/operator/pick_initialpose",
         "poseEstimateXDeviation": 0.5,
         "poseEstimateYDeviation": 0.5,

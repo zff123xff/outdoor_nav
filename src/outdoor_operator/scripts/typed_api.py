@@ -3,8 +3,6 @@ import base64
 import hashlib
 import json
 import math
-import os
-import uuid
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +41,7 @@ class TypedAPI:
             (srv.SaveEditableMap, 'save_editable_map', self.save_grid),
             (srv.LoadRoadNetwork, 'load_road_network', self.load_road),
             (srv.SaveRoadNetwork, 'save_road_network', self.save_road),
+            (srv.EditRoadNetwork, 'edit_road_network', self.edit_road),
             (srv.PreviewMap, 'preview_map', self.preview),
         ]
         self.services = [manager.create_service(kind, 'manager/'+name, self.wrap(fn))
@@ -253,58 +252,71 @@ class TypedAPI:
         res.saved_relative_directory=self.project_rel(self.m.root/result['directory'])
         res.message='New map saved. PCD copied: '+str(result['pcd_copied'])+'; tomogram not copied'
 
-    def read_road(self, directory):
-        path=directory/'road_network.json'
-        if path.exists() or path.is_symlink():
-            raw=_regular(directory,path,4_000_000).read_bytes()
-            graph=validate_road_graph(raw.decode())
-        else:
-            raw=b''
-            graph={'version':1,'frame_id':self.m.frame,'nodes':[],'edges':[]}
-        if graph['frame_id']!=self.m.frame:
-            raise ValueError('Road graph frame mismatch')
-        return graph,hashlib.sha256(raw).hexdigest()
-
     def load_road(self, req, res):
-        self.m.require_idle()
-        graph,res.revision=self.read_road(self.directory(req.relative_directory))
-        res.graph_json=json.dumps(graph,ensure_ascii=False,allow_nan=False)
+        d = self.directory(req.relative_directory)
+        road = self.m.road_network
+        road.load(d)
+        graph = road.editor.graph
+        res.graph_json = json.dumps(graph.to_json(self.m.frame),ensure_ascii=False,allow_nan=False)
+        res.revision = hashlib.sha256(road.editor.saved.encode()).hexdigest()
+        res.message = '路网已加载'
 
     def save_road(self, req, res):
-        self.require_edit()
-        d=self.directory(req.relative_directory)
-        _,revision=self.read_road(d)
-        if req.revision!=revision:
-            raise ValueError('Road graph changed; reload before saving')
-        graph=validate_road_graph(req.graph_json)
-        if graph['frame_id']!=self.m.frame:
-            raise ValueError('Road graph frame mismatch')
-        temp=d/('.road-'+uuid.uuid4().hex)
-        try:
-            with temp.open('x') as f:
-                json.dump(graph,f,ensure_ascii=False,allow_nan=False,indent=2)
-            if self.read_road(d)[1]!=revision:
-                raise ValueError('Road graph changed during save')
-            os.replace(temp,d/'road_network.json')
-        finally:
-            temp.unlink(missing_ok=True)
+        if not self.m.edit:
+            raise ValueError('Map writing requires allow_map_write')
+        d = self.directory(req.relative_directory)
+        road = self.m.road_network
+        if road.editor.directory != d:
+            raise ValueError('Selected road draft does not match directory')
+        # Authoritative backend draft; never pretend to save an old client's payload.
+        if req.graph_json:
+            raise ValueError('Road saving now uses the backend draft; update the operator extension')
+        road.editor.save()
+        road.publish()
+        res.message = '已保存 net.yaml'
+
+    def edit_road(self, req, res):
+        d = self.directory(req.relative_directory)
+        road = self.m.road_network
+        editor = road.editor
+        if editor.directory != d:
+            raise ValueError('Selected road draft does not match directory')
+        if req.operation == 'discard':
+            road.load(d,discard=True)
+        else:
+            editor.require_graph()
+            if req.operation == 'set_mode':
+                editor.set_mode(req.mode)
+            elif req.operation == 'delete':
+                editor.remove()
+            elif req.operation == 'undo':
+                editor.undo()
+            else:
+                raise ValueError('Unknown road edit operation')
+            road.publish()
+        res.message = '路网状态已更新'
 
     def preview(self, req, res):
         d=self.directory(req.relative_directory)
         selected=self.selected_file(d,req.pcd_path)
         if selected:
             path=_regular(d,within(d,selected),MAX_PCD_BYTES)
-        elif self.m.running() and self.m.source == 'pcd' and self.m.expected_map is not None:
+        elif (self.m.running() and self.m.source == 'pcd' and self.m.expected_map is not None
+              and self.m.expected_map.is_relative_to(d)):
             path=self.m.expected_map
-            path.relative_to(d)
             path=_regular(d,path,MAX_PCD_BYTES)
         else:
             path=map_pcd(d)
         if path is None or path.suffix.lower()!='.pcd':
             raise ValueError('PCD not found')
+        road = self.m.road_network.editor
+        if road.directory != d and road.dirty:
+            raise ValueError('路网尚未保存；请保存或放弃后切换地图')
         ready,points=self.m.map_preview.request(d,path)
         res.ready=ready
         res.points=points
         res.preview_directory=self.project_rel(d)
         res.pcd_path=self.project_rel(path)
         res.message='Static PCD ready' if ready else 'Loading static PCD; poll preview_map'
+        if ready and self.m.road_network.editor.error:
+            res.message += '; 路网读取失败: ' + self.m.road_network.editor.error

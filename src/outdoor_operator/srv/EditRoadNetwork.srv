@@ -1,0 +1,6 @@
+string relative_directory
+string operation
+string mode
+---
+bool success
+string message

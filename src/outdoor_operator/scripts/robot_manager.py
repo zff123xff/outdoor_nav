@@ -30,6 +30,7 @@ from tf2_ros import Buffer, TransformListener
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from typed_api import TypedAPI
 from map_preview import MapPreview
+from road_network_viz import RoadNetwork
 from owned_launch import OwnedLaunch
 from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES, resolve_map_root
 
@@ -148,6 +149,7 @@ class Manager(Node):
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
         self.map_preview = MapPreview(self)
+        self.road_network = RoadNetwork(self)
         self.api = TypedAPI(self)
         self.create_timer(.2, self.tick)
 
@@ -313,7 +315,6 @@ class Manager(Node):
                 expected_map = pcd.resolve()
                 active_map, source = directory.relative_to(self.root).as_posix(), 'pcd'
                 cmd.append('map_path:=' + str(expected_map))
-        self.map_preview.on_start(expected_map if source == 'pcd' else None)
         self.ready, self.ready_at, self.costmap = False, 0., None
         self.started_ns = self.get_clock().now().nanoseconds
         self.initial_pending = expected_map is not None
