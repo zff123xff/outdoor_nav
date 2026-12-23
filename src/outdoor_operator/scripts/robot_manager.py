@@ -34,6 +34,7 @@ from road_network_viz import RoadNetwork
 from gps_points_viz import GpsPoints
 from gps_points_store import origin_from_parameters, REFERENCE_NAMES
 from owned_launch import OwnedLaunch
+from external_navigation_cleanup import cleanup, matches, NAV_EXECUTABLES
 from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES, resolve_map_root
 
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
@@ -42,7 +43,7 @@ MODES = ('gps_navigation', 'lidar_mapping', 'network_nav')
 NAV_NODES = {'controller_server', 'planner_server', 'net_navigator',
              'straight_planner', 'lio_backend', 'fast_lio', 'nav2_input_bridge',
              'navigation_velocity_gate', 'twist_mux', 'area_search_co_search',
-             'auto_set_gp_origin', 'mavros_odom_relay', 'localization_readiness'}
+             'auto_set_gp_origin', 'mavros_odom_relay', 'localization_readiness'} | set(NAV_EXECUTABLES)
 BUSY = {'checking', 'sending', 'active', 'canceling'}
 
 
@@ -87,7 +88,8 @@ class Manager(Node):
         for key, value in (('workspace', str(Path.home() / 'ww/outdoor_nav_1111')),
                            ('map_root', ''),
                            ('params_file', ''), ('allow_control', False),
-                           ('allow_motion', False), ('allow_map_write', False)):
+                           ('allow_motion', False), ('allow_map_write', False),
+                           ('cleanup_external_navigation', True)):
             self.declare_parameter(key, value)
         self.workspace = Path(self.get_parameter('workspace').value).resolve(strict=True)
         self.root = resolve_map_root(self.workspace, self.get_parameter('map_root').value)
@@ -103,6 +105,13 @@ class Manager(Node):
         self.lock_fd = os.open(self.workspace / ('.operator-' + self.ns + '.lock'),
                                os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Only a control-enabled manager holding the namespace ownership lock
+        # may stop local external navigation. Read-only operator is passive.
+        if self.control and self.get_parameter('cleanup_external_navigation').value:
+            try:
+                cleanup(self.workspace, self.ns, self.get_logger().info)
+            except (OSError, RuntimeError) as exc:
+                self.get_logger().error('External navigation cleanup failed: ' + str(exc))
         self.proc = None
         self.mode = ''
         self.active_map = ''
@@ -248,7 +257,7 @@ class Manager(Node):
     def start(self, args):
         self.require_control()
         self.require_idle()
-        if self.proc is not None or self.external_navigation():
+        if self.proc is not None or self.external_navigation() or matches(self.workspace, self.ns):
             raise ValueError('Stop the existing navigation stack before launching another')
         if self.count_publishers('/' + self.ns + '/livox/lidar') != 1:
             raise ValueError('Expected exactly one live MID360 publisher; start hardware separately')

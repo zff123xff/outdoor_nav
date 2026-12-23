@@ -26,7 +26,7 @@ def compose(context):
               'save_editable_map','load_road_network','save_road_network','edit_road_network','preview_map')
     settings={k:LaunchConfiguration(k) for k in ('workspace','map_root','params_file')}
     settings.update({k:ParameterValue(LaunchConfiguration(k),value_type=bool)
-                     for k in ('allow_control','allow_motion','allow_map_write')})
+                     for k in ('allow_control','allow_motion','allow_map_write','cleanup_external_navigation')})
     return [
         Node(package='outdoor_operator',executable='robot_manager.py',namespace=ns,
              name='robot_manager',parameters=[settings],output='screen',
@@ -65,6 +65,8 @@ def generate_launch_description():
         DeclareLaunchArgument('allow_control',default_value='false'),
         DeclareLaunchArgument('allow_motion',default_value='false'),
         DeclareLaunchArgument('allow_map_write',default_value='false'),
+        DeclareLaunchArgument('cleanup_external_navigation',default_value='true',
+                              description='Stop allowlisted local navigation leftovers at control-enabled startup.'),
         DeclareLaunchArgument('cloud_hz',default_value='2.0'),
         DeclareLaunchArgument('max_points',default_value='10000'),
         DeclareLaunchArgument('path_hz',default_value='5.0'),
