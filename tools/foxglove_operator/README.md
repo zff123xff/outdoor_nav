@@ -205,8 +205,12 @@ Only compressed preview is whitelisted; no raw image traffic over WebSocket.
   newly added or previously selected node is retained as the start; click
   Cancel selection to choose a different start. New and existing nodes
   share one graph. **Move:** select a node, then publish its new location.
-  The two delete buttons remove only the matching selected object type;
-  deleting a node removes its incident edges. Undo restores the last edit.
+  The two delete buttons remove a matching selection immediately; if nothing
+  of that type is selected, they enter a delete mode. Click the object using
+  Select, or publish a nearby 2D point for type-specific coordinate picking.
+  Click the active delete button again to exit. Deleting a node removes its
+  incident edges; deleting an edge preserves both endpoint nodes. Undo
+  restores the last edit.
   New nodes have z=0; existing Z and unknown reference columns are preserved.
   No direction is inferred.
 - Save writes only net.yaml in the selected draft's map directory; it

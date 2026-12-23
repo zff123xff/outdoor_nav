@@ -617,7 +617,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const roadEdit=(operation:string,mode="")=>runBusy("路网编辑",async()=>{
     const response=await queueRoad(()=>callService("edit_road_network",{relative_directory:roadState?.directory||mapDirectory,operation,mode,marker_id:0}));
     if(!response.success)throw new Error(response.message);
-    if(operation==="clear_selection"||operation==="undo"||operation==="discard"||operation==="set_mode"){
+    if(operation==="clear_selection"||operation==="undo"||operation==="discard"||operation==="set_mode"||operation==="delete_node"||operation==="delete_edge"){
       lastMarker.current=undefined;
     }
     setMessage(response.message);
@@ -811,8 +811,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             disabled={busy||!roadReady} onClick={()=>void roadEdit("set_mode",mode)}>{label}</button>)}
       </div>
       <div style={styles.row}>
-        <button style={styles.button} disabled={busy||!roadReady||roadState?.selected?.[0]!=="node"} onClick={()=>void roadEdit("delete_node")}>删除节点</button>
-        <button style={styles.button} disabled={busy||!roadReady||roadState?.selected?.[0]!=="edge"} onClick={()=>void roadEdit("delete_edge")}>删除线段</button>
+        <button style={roadState?.mode==="delete_node"?styles.activeTab:styles.button} disabled={busy||!roadReady} onClick={()=>void roadEdit("delete_node")}>{roadState?.mode==="delete_node"?"退出删点":"删除节点"}</button>
+        <button style={roadState?.mode==="delete_edge"?styles.activeTab:styles.button} disabled={busy||!roadReady} onClick={()=>void roadEdit("delete_edge")}>{roadState?.mode==="delete_edge"?"退出删线":"删除线段"}</button>
         <button style={styles.button} disabled={busy||!roadReady||!roadState?.selected} onClick={()=>void roadEdit("clear_selection")}>取消选中</button>
         <button style={styles.button} disabled={busy||!roadReady||!roadState?.undo} onClick={()=>void roadEdit("undo")}>撤销</button>
         <button style={styles.button} disabled={busy||!roadReady||!roadState?.dirty} onClick={()=>void roadEdit("discard")}>放弃修改</button>
@@ -826,8 +826,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         {roadState.source==="road_network.json"&&" · 旧 JSON 拓扑导入，保存为 net.yaml；旧文件保留"}
       </div>}
       <div style={styles.muted}>{roadPickFeedback}</div>
-      <div style={styles.muted}>{roadState?.mode==="add"?"新增：3D 面板 Publish → 2D point，点击新节点位置。":roadState?.mode==="connect"?(roadState.selected?.[0]==="node"?"连接：已选起点，使用 3D Select 点击终点。":"连接：使用 3D Select 依次点击两个节点。"):roadState?.mode==="move"?"移动：3D Select 选节点，再用 Publish → 2D point 点击新位置。":"选择：使用 3D 面板右侧 Select，直接点击节点或线段。若点云遮挡，可暂时隐藏预览点云，或使用 2D point 吸附选择。"}
-        {(roadState?.mode==="add"||roadState?.mode==="move")&&" 发布话题 /"+ns+"/operator/pick_road_node。"}</div>
+      <div style={styles.muted}>{roadState?.mode==="delete_node"?"删点模式：直接点击节点（Select），或发布节点附近的 2D point；同时删除相连线段。":roadState?.mode==="delete_edge"?"删线模式：直接点击线段（Select），或发布线段附近的 2D point；保留两端节点。":roadState?.mode==="add"?"新增：3D 面板 Publish → 2D point，点击新节点位置。":roadState?.mode==="connect"?(roadState.selected?.[0]==="node"?"连接：已选起点，使用 3D Select 点击终点。":"连接：使用 3D Select 依次点击两个节点。"):roadState?.mode==="move"?"移动：3D Select 选节点，再用 Publish → 2D point 点击新位置。":"选择：使用 3D 面板右侧 Select，直接点击节点或线段。若点云遮挡，可暂时隐藏预览点云，或使用 2D point 吸附选择。"}
+        {(roadState?.mode==="add"||roadState?.mode==="move"||roadState?.mode==="delete_node"||roadState?.mode==="delete_edge")&&" 发布话题 /"+ns+"/operator/pick_road_node。"}</div>
     </div>}
 
     {tab==="logs"&&<div style={styles.panel}>

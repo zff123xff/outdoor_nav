@@ -60,13 +60,13 @@ class RoadEditor:
             self.selected = None
 
     def set_mode(self, mode):
-        if mode not in ('select','add','connect','move'):
+        if mode not in ('select','add','connect','move','delete_node','delete_edge'):
             raise ValueError('Invalid road edit mode')
         self.mode = mode
         # Retain a picked/new node when switching to Connect or Move.
         if mode in ('connect','move') and self.selected and self.selected[0] != 'node':
             self.selected = None
-        elif mode == 'add':
+        elif mode in ('add','delete_node','delete_edge'):
             self.selected = None
 
     def add_node(self,x,y):
@@ -88,10 +88,30 @@ class RoadEditor:
         objects = self.graph.nodes if kind == 'node' else self.graph.edges if kind == 'edge' else {}
         if i not in objects:
             raise ValueError('路网对象不存在')
-        if kind == 'node' and self.mode == 'connect' and self.selected and self.selected[0] == 'node':
+        if self.mode in ('delete_node','delete_edge'):
+            target = self.mode.split('_')[1]
+            if kind != target:
+                raise ValueError('请点击要删除的'+('节点' if target == 'node' else '线段'))
+            self.selected = (kind,i)
+            self.remove(target)
+        elif kind == 'node' and self.mode == 'connect' and self.selected and self.selected[0] == 'node':
             self.add_edge(self.selected[1],i)
         else:
             self.selected = (kind,i)
+
+    def delete_or_arm(self,kind):
+        """A delete button works with an existing selection or the next click."""
+        self.require_graph()
+        mode = 'delete_'+kind
+        label = '节点' if kind == 'node' else '线段'
+        if self.mode == mode:
+            self.set_mode('select')
+            return '已退出删除'+label+'模式'
+        if self.selected and self.selected[0] == kind:
+            self.remove(kind)
+            return '已删除'+label
+        self.set_mode(mode)
+        return '请在 3D 中点击要删除的'+label
 
     def remove(self,expected_kind=None):
         if self.selected is None or (expected_kind and self.selected[0] != expected_kind):
@@ -131,6 +151,12 @@ class RoadEditor:
             self.remember()
             self.graph.nodes[self.selected[1]][3:5] = [str(x),str(y)]
             self.selected = None
+            return
+        if self.mode in ('delete_node','delete_edge'):
+            kind = self.mode.split('_')[1]
+            d,i = self.nearest_node(x,y) if kind == 'node' else self.nearest_edge(x,y)
+            if d <= .5:
+                self.select_object(kind,i)
             return
         # A visible 0.5m picking radius is just UI hit testing, not a navigation constraint.
         d,i = self.nearest_node(x,y)

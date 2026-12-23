@@ -292,7 +292,7 @@ class TypedAPI:
             elif req.operation == 'select_marker':
                 road.select_marker(req.marker_id)
             elif req.operation in ('delete_node','delete_edge'):
-                editor.remove(req.operation.split('_')[1])
+                res.message = editor.delete_or_arm(req.operation.split('_')[1])
             elif req.operation == 'delete':
                 editor.remove()
             elif req.operation == 'undo':
@@ -300,7 +300,8 @@ class TypedAPI:
             else:
                 raise ValueError('Unknown road edit operation')
             road.publish()
-        res.message = '路网状态已更新'
+        if not res.message:
+            res.message = '路网状态已更新'
 
     def preview(self, req, res):
         d=self.directory(req.relative_directory)

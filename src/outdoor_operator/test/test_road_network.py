@@ -103,6 +103,48 @@ class RoadTest(unittest.TestCase):
             self.assertEqual(e.graph.nodes[3][5],'0')
             self.assertEqual(e.graph.edges[11],parse_net(REFERENCE).edges[11])
 
+    def test_delete_button_without_selection_and_native_pick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            (d/'net.yaml').write_text(REFERENCE)
+            e=RoadEditor(); e.load(d)
+            e.delete_or_arm('edge')
+            self.assertEqual(e.mode,'delete_edge')
+            with self.assertRaises(ValueError):
+                e.select_object('node',0)
+            self.assertEqual(set(e.graph.edges),{11})
+            e.select_object('edge',11)
+            self.assertFalse(e.graph.edges)
+            self.assertEqual(set(e.graph.nodes),{0,2})
+            e.undo()
+            self.assertEqual(set(e.graph.edges),{11})
+            e.delete_or_arm('edge')
+            self.assertEqual(e.mode,'select')
+            e.select_object('edge',11)
+            e.delete_or_arm('edge')
+            self.assertFalse(e.graph.edges)
+            self.assertEqual(e.mode,'select')
+
+    def test_delete_modes_type_specific_coordinate_pick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            (d/'net.yaml').write_text(REFERENCE)
+            e=RoadEditor(); e.load(d)
+            # Clicking near an endpoint in edge-delete mode must never
+            # delete the node, even though node hit testing would win.
+            e.delete_or_arm('edge')
+            e.pick(*e.graph.xy(0))
+            self.assertFalse(e.graph.edges)
+            self.assertEqual(set(e.graph.nodes),{0,2})
+            e.undo()
+            e.delete_or_arm('node')
+            self.assertEqual(e.mode,'delete_node')
+            e.pick(*e.graph.xy(0))
+            self.assertEqual(set(e.graph.nodes),{2})
+            self.assertFalse(e.graph.edges)
+            e.undo()
+            self.assertEqual(e.graph.to_text(),REFERENCE)
+
     def test_edge_display_clearance_preserves_graph(self):
         g=parse_net(REFERENCE)
         before=g.to_text()
