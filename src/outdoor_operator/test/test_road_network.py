@@ -5,7 +5,7 @@ import tempfile
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from road_network_io import parse_net, from_json, load_graph, save_net
-from road_network_editor import RoadEditor
+from road_network_editor import RoadEditor, RoadMarkerIds
 
 REFERENCE = """map:
 0 default
@@ -36,14 +36,15 @@ class RoadTest(unittest.TestCase):
             e.pick(20,30)
             self.assertEqual(e.graph.nodes[3][5],'0')
             e.set_mode('connect')
-            e.pick(14.3,6)
-            e.pick(20,30)
+            self.assertEqual(e.selected,('node',3))
+            e.select_object('node',2)
             self.assertEqual(len(e.graph.edges),2)
+            self.assertEqual(e.graph.edges[12][3:5],['3','2'])
             self.assertTrue(e.dirty)
             with self.assertRaises(ValueError):
                 e.load(d/'other')
             e.set_mode('move')
-            e.pick(20,30)
+            e.select_object('node',3)
             e.pick(21,31)
             self.assertEqual(e.graph.xy(3),(21,31))
             e.set_mode('select')
@@ -58,6 +59,62 @@ class RoadTest(unittest.TestCase):
             self.assertEqual(load_graph(d)[0].to_text(),e.graph.to_text())
             self.assertEqual(e.graph.nodes[2][5],'2')
             self.assertEqual(e.graph.edges[11][-1],'7')
+
+    def test_native_selection_new_old_and_typed_deletion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            (d/'net.yaml').write_text(REFERENCE)
+            e=RoadEditor(); e.load(d)
+            ids=RoadMarkerIds(); ids.sync(d,e.graph)
+            old=ids.by_object[('node',2)]
+            original_edge=ids.by_object[('edge',11)]
+            e.set_mode('add'); e.pick(20,30)
+            ids.sync(d,e.graph)
+            new=ids.by_object[('node',3)]
+            self.assertNotEqual(new,old)
+            self.assertNotEqual(old,original_edge)
+            self.assertEqual(ids.by_object[('node',2)],old)
+            e.set_mode('connect')
+            e.select_object(*ids.resolve(new)) # same node: keep start
+            e.select_object(*ids.resolve(old))
+            self.assertEqual(e.graph.edges[12][3:5],['3','2'])
+            ids.sync(d,e.graph)
+            edge=ids.by_object[('edge',12)]
+            e.select_object(*ids.resolve(old))
+            e.select_object(*ids.resolve(new))
+            self.assertEqual(e.graph.edges[13][3:5],['2','3'])
+            e.set_mode('select')
+            e.select_object(*ids.resolve(edge))
+            with self.assertRaises(ValueError):
+                e.remove('node')
+            e.remove('edge')
+            removed=ids.sync(d,e.graph)
+            self.assertEqual(removed[('edge',12)],edge)
+            self.assertEqual(len(e.graph.nodes),3)
+            with self.assertRaises(ValueError):
+                ids.resolve(edge)
+            e.select_object(*ids.resolve(new))
+            e.remove('node')
+            ids.sync(d,e.graph)
+            self.assertEqual(set(e.graph.edges),{11})
+            self.assertEqual(ids.by_object[('edge',11)],original_edge)
+            e.undo(); ids.sync(d,e.graph)
+            self.assertNotEqual(ids.by_object[('node',3)],new)
+            self.assertEqual(e.graph.nodes[3][5],'0')
+            self.assertEqual(e.graph.edges[11],parse_net(REFERENCE).edges[11])
+
+    def test_marker_ids_not_reused_when_switching_maps(self):
+        g=parse_net(REFERENCE)
+        ids=RoadMarkerIds()
+        ids.sync('map_a',g)
+        previous=set(ids.by_id)
+        self.assertEqual(ids.sync('map_a',g),{})
+        self.assertEqual(set(ids.by_id),previous)
+        removed=ids.sync('map_b',g)
+        self.assertEqual(set(removed.values()),previous)
+        self.assertFalse(previous.intersection(ids.by_id))
+        ids.sync(None,g)
+        self.assertFalse(ids.by_id)
 
     def test_external_change_not_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -187,13 +187,19 @@ Only compressed preview is whitelisted; no raw image traffic over WebSocket.
   `operator/preview_cloud` and `operator/road_network` show the cloud and
   the route for the same directory. Missing net.yaml starts an empty draft;
   malformed road files report an error without hiding the PCD.
-- In the native 3D Publish tool select **2D point**, with topic
-  `/robot_1/operator/pick_road_node` (already configured in the starter layout).
-  Select Add / Connect / Move / Select from the Road tab. Point-click hit
-  testing selects nodes first, then edges within 0.5 m in selection mode.
-  Connect takes two node clicks; Move takes a node then a new location.
-  Delete and Undo use the backend draft. New nodes have z=0; existing Z
-  and unknown reference columns are preserved. No direction is inferred.
+- **Select:** use the native 3D Select tool and click a road node, label or
+  line directly. Foxglove's selected_id variable identifies the marker; road
+  marker IDs are distinct and stable across changes to the draft.
+- **Add:** use Publish → 2D point on
+  `/robot_1/operator/pick_road_node` (configured in the starter layout).
+  **Connect:** switch to native Select, click the start and end nodes. A
+  newly added or previously selected node is retained as the start; click
+  Cancel selection to choose a different start. New and existing nodes
+  share one graph. **Move:** select a node, then publish its new location.
+  The two delete buttons remove only the matching selected object type;
+  deleting a node removes its incident edges. Undo restores the last edit.
+  New nodes have z=0; existing Z and unknown reference columns are preserved.
+  No direction is inferred.
 - Save writes only net.yaml in the selected draft's map directory; it
   requires existing allow_map_write, not allow_motion/control, idle navigation,
   odometry, or dynamic TF. SaveRoadNetwork's legacy graph_json/revision
@@ -207,8 +213,8 @@ Only compressed preview is whitelisted; no raw image traffic over WebSocket.
   reference format and are not inferred/copied into net.yaml. The original
   JSON file is left untouched; net.yaml takes precedence after save.
 - Static road markers and editor state are published on change with
-  transient-local QoS. Click picking uses a 2D map plane, not point-cloud
-  surface raycasting. Initial pose and goal tools remain separate.
+  transient-local QoS. Adding/moving uses a 2D map plane, not point-cloud
+  surface raycasting. Selecting uses native marker identity. Initial pose and goal tools remain separate.
 - Rebuild outdoor_operator and the extension, restart operator (not hardware),
   and import layouts/robot_1.json. For customized layouts manually enable the
   road MarkerArray and configure the 2D point publish topic. Check picking and

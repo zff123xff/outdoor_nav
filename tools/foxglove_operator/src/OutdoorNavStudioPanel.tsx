@@ -15,7 +15,7 @@ type Pose2D = { x: number; y: number; z?: number; yaw: number };
 type RoadNode = { id: string; x: number; y: number; z: number; attributes: Record<string, unknown> };
 type RoadEdge = { id: string; from: string; to: string; width_m: number; speed_limit_mps: number; direction: "both" | "forward" | "reverse"; attributes: Record<string, unknown> };
 type RoadGraph = { version: 1; frame_id: string; nodes: RoadNode[]; edges: RoadEdge[] };
-type RoadState = { directory:string; nodes:number; edges:number; mode:string; selected:[string,number]|null; dirty:boolean; undo:boolean; error:string; source:string; previewed:boolean };
+type RoadState = { directory:string; nodes:number; edges:number; mode:string; selected:[string,number]|null; dirty:boolean; undo:boolean; error:string; source:string; previewed:boolean; marker_ids?:number[] };
 type Snapshot = { grid: Grid; mask: number[]; graph: RoadGraph };
 type LogRow = { level: string; message: string };
 type DraftPick = { kind: "initialpose" | "goal"; directory: string; pcd: string; x: number; y: number; yaw_deg: number };
@@ -82,6 +82,10 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [mapRevision,setMapRevision]=useState("");
   const [graphDirectory,setGraphDirectory]=useState("");
   const [roadState,setRoadState]=useState<RoadState|undefined>();
+  const latestRoad=useRef<RoadState|undefined>();
+  const roadView=useRef({tab:"",directory:""});
+  const lastMarker=useRef<unknown>();
+  const roadQueue=useRef<Promise<void>>(Promise.resolve());
   const [backendStatus,setBackendStatus]=useState("unknown");
   const [logs,setLogs]=useState<LogRow[]>([]);
   const [busy,setBusy]=useState(false);
@@ -157,10 +161,20 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     finally{busyRef.current=false;setBusy(false);}
   };
 
+  // Serialize native clicks and button commands; consecutive endpoint clicks
+  // must not be dropped by the panel's general-purpose busy flag.
+  const queueRoad=<T,>(action:()=>Promise<T>):Promise<T>=>{
+    const result=roadQueue.current.then(action);
+    roadQueue.current=result.then(()=>undefined,()=>undefined);
+    return result;
+  };
+  useLayoutEffect(()=>{roadView.current={tab,directory:mapDirectory};},[tab,mapDirectory]);
+
   useLayoutEffect(()=>{
     context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"},{topic:"/"+ns+"/operator/selection"},{topic:"/"+ns+"/operator/road_network_state"}]);
     context.watch("currentFrame");
     context.watch("topics");
+    context.watch("variables");
     context.onRender=(renderState,done)=>{
       try{
         for(const event of renderState.currentFrame??[]){
@@ -171,11 +185,34 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             latestStatus.current={value:parsed,at:Date.now()};setStatus(parsed);setStatusAt(Date.now());
             if(parsed.mode_running&&typeof parsed.active_mode==="string")setMode(parsed.active_mode);
           }else if(event.topic==="/"+ns+"/operator/selection")setDraftPick(JSON.parse(msg.data) as DraftPick);
-          else if(event.topic==="/"+ns+"/operator/road_network_state")setRoadState(JSON.parse(msg.data) as RoadState);
+          else if(event.topic==="/"+ns+"/operator/road_network_state"){
+            const parsed=JSON.parse(msg.data) as RoadState;
+            latestRoad.current=parsed;setRoadState(parsed);
+          }
           else if(event.topic==="/"+ns+"/backend_status")setBackendStatus(msg.data);
           else if(event.topic==="/"+ns+"/manager/log"){
             const row=JSON.parse(msg.data) as LogRow;
             setLogs(old=>[...old,row].slice(-150));
+          }
+        }
+        if(renderState.variables){
+          const raw=renderState.variables.get("selected_id");
+          const id=typeof raw==="number"?raw:typeof raw==="string"&&/^\d+$/.test(raw)?Number(raw):undefined;
+          if(id!==lastMarker.current){
+            lastMarker.current=id;
+            const road=latestRoad.current;
+            const view=roadView.current;
+            if(id!==undefined&&view.tab==="road"&&road?.previewed&&!road.error&&road.directory===view.directory&&road.marker_ids?.includes(id)){
+              const directory=road.directory;
+              // Consume this road selection so a later click on the same
+              // object is also observable. Other objects are left untouched.
+              context.setVariable("selected_id",0);
+              void queueRoad(async()=>{
+                const response=await callService("edit_road_network",{relative_directory:directory,operation:"select_marker",mode:"",marker_id:id});
+                if(!response.success)throw new Error(response.message);
+                setMessage(response.message);
+              }).catch(error=>setMessage("路网选择: "+String(error)));
+            }
           }
         }
       }catch(error){setMessage(String(error));}
@@ -247,7 +284,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     // The service schedules disk IO off the ROS executor and reports completion on polling.
     if(roadState?.dirty&&roadState.directory!==directory){
       if(!window.confirm("当前路网未保存。放弃修改并切换地图？"))return;
-      const result=await callService("edit_road_network",{relative_directory:roadState.directory,operation:"discard",mode:""});
+      const result=await callService("edit_road_network",{relative_directory:roadState.directory,operation:"discard",mode:"",marker_id:0});
       if(!result.success)throw new Error(result.message);
     }
     const deadline=Date.now()+90000;
@@ -552,12 +589,12 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   };
 
   const roadEdit=(operation:string,mode="")=>runBusy("路网编辑",async()=>{
-    const response=await callService("edit_road_network",{relative_directory:roadState?.directory||mapDirectory,operation,mode});
+    const response=await queueRoad(()=>callService("edit_road_network",{relative_directory:roadState?.directory||mapDirectory,operation,mode,marker_id:0}));
     if(!response.success)throw new Error(response.message);
     setMessage(response.message);
   });
   const saveRoadNetwork=()=>runBusy("保存路网",async()=>{
-    const response=await callService("save_road_network",{relative_directory:roadState?.directory||mapDirectory,graph_json:"",revision:""});
+    const response=await queueRoad(()=>callService("save_road_network",{relative_directory:roadState?.directory||mapDirectory,graph_json:"",revision:""}));
     if(!response.success)throw new Error(response.message);
     setMapRevision("");setMessage(response.message);
   });
@@ -745,7 +782,9 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             disabled={busy||!roadReady} onClick={()=>void roadEdit("set_mode",mode)}>{label}</button>)}
       </div>
       <div style={styles.row}>
-        <button style={styles.button} disabled={busy||!roadReady||!roadState?.selected} onClick={()=>void roadEdit("delete")}>删除选中</button>
+        <button style={styles.button} disabled={busy||!roadReady||roadState?.selected?.[0]!=="node"} onClick={()=>void roadEdit("delete_node")}>删除节点</button>
+        <button style={styles.button} disabled={busy||!roadReady||roadState?.selected?.[0]!=="edge"} onClick={()=>void roadEdit("delete_edge")}>删除线段</button>
+        <button style={styles.button} disabled={busy||!roadReady||!roadState?.selected} onClick={()=>void roadEdit("clear_selection")}>取消选中</button>
         <button style={styles.button} disabled={busy||!roadReady||!roadState?.undo} onClick={()=>void roadEdit("undo")}>撤销</button>
         <button style={styles.button} disabled={busy||!roadReady||!roadState?.dirty} onClick={()=>void roadEdit("discard")}>放弃修改</button>
         <button style={{...styles.button,...styles.primary}} disabled={busy||!roadState?.directory||Boolean(roadState.error)||!status.map_write_enabled} onClick={()=>void saveRoadNetwork()}>保存 net.yaml</button>
@@ -753,11 +792,12 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       {roadState?.directory&&<div style={styles.muted}>
         {roadState.directory} ·
         节点 {roadState.nodes} · 边 {roadState.edges} · {roadState.dirty?"未保存":"未修改"}
-        {roadState.selected&&" · 选中 "+roadState.selected[0]+" "+roadState.selected[1]}
+        {roadState.selected&&" · 选中 "+(roadState.selected[0]==="node"?"节点 ":"线段 ")+roadState.selected[1]}
         {roadState.error&&" · "+roadState.error}
         {roadState.source==="road_network.json"&&" · 旧 JSON 拓扑导入，保存为 net.yaml；旧文件保留"}
       </div>}
-      <div style={styles.muted}>在原生 3D 面板选择 Publish → 2D point，话题 /{ns}/operator/pick_road_node。点击节点或线段附近选择；连接模式依次点两个节点，移动模式先点节点再点新位置。</div>
+      <div style={styles.muted}>{roadState?.mode==="add"?"新增：3D 面板 Publish → 2D point，点击新节点位置。":roadState?.mode==="connect"?(roadState.selected?.[0]==="node"?"连接：已选起点，使用 3D Select 点击终点。":"连接：使用 3D Select 依次点击两个节点。"):roadState?.mode==="move"?"移动：3D Select 选节点，再用 Publish → 2D point 点击新位置。":"选择：使用 3D 面板右侧 Select，直接点击节点或线段。"}
+        {(roadState?.mode==="add"||roadState?.mode==="move")&&" 发布话题 /"+ns+"/operator/pick_road_node。"}</div>
     </div>}
 
     {tab==="logs"&&<div style={styles.panel}>

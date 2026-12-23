@@ -1,6 +1,7 @@
 string relative_directory
 string operation
 string mode
+int32 marker_id
 ---
 bool success
 string message

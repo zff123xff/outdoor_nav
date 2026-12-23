@@ -287,6 +287,12 @@ class TypedAPI:
             editor.require_graph()
             if req.operation == 'set_mode':
                 editor.set_mode(req.mode)
+            elif req.operation == 'clear_selection':
+                editor.selected = None
+            elif req.operation == 'select_marker':
+                road.select_marker(req.marker_id)
+            elif req.operation in ('delete_node','delete_edge'):
+                editor.remove(req.operation.split('_')[1])
             elif req.operation == 'delete':
                 editor.remove()
             elif req.operation == 'undo':

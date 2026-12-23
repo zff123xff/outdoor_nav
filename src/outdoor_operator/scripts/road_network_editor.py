@@ -63,7 +63,11 @@ class RoadEditor:
         if mode not in ('select','add','connect','move'):
             raise ValueError('Invalid road edit mode')
         self.mode = mode
-        self.selected = None
+        # Retain a picked/new node when switching to Connect or Move.
+        if mode in ('connect','move') and self.selected and self.selected[0] != 'node':
+            self.selected = None
+        elif mode == 'add':
+            self.selected = None
 
     def add_node(self,x,y):
         self.remember()
@@ -79,8 +83,20 @@ class RoadEditor:
         self.graph.edges[i] = [str(i),'0','0',str(a),str(b),'0']
         self.selected = ('edge',i)
 
-    def remove(self):
-        if self.selected is None:
+    def select_object(self,kind,i):
+        self.require_graph()
+        objects = self.graph.nodes if kind == 'node' else self.graph.edges if kind == 'edge' else {}
+        if i not in objects:
+            raise ValueError('路网对象不存在')
+        if kind == 'node' and self.mode == 'connect' and self.selected and self.selected[0] == 'node':
+            self.add_edge(self.selected[1],i)
+        else:
+            self.selected = (kind,i)
+
+    def remove(self,expected_kind=None):
+        if self.selected is None or (expected_kind and self.selected[0] != expected_kind):
+            if expected_kind:
+                raise ValueError('请先选中要删除的'+('节点' if expected_kind == 'node' else '线段'))
             return
         kind,i = self.selected
         self.remember()
@@ -119,12 +135,38 @@ class RoadEditor:
         # A visible 0.5m picking radius is just UI hit testing, not a navigation constraint.
         d,i = self.nearest_node(x,y)
         if d <= .5:
-            if self.mode == 'connect' and self.selected and self.selected[0] == 'node':
-                self.add_edge(self.selected[1],i)
-                if self.selected and self.selected[0] == 'edge':
-                    self.selected = None
-            else:
-                self.selected = ('node',i)
+            self.select_object('node',i)
         elif self.mode == 'select':
             d,i = self.nearest_edge(x,y)
             self.selected = ('edge',i) if d <= .5 else None
+
+
+class RoadMarkerIds:
+    """Stable, distinct IDs for native 3D selection, independent of file IDs."""
+    def __init__(self):
+        self.directory = None
+        self.by_object = {}
+        self.by_id = {}
+        self.next_id = 1_000_000_000
+
+    def sync(self,directory,graph):
+        wanted = ({('node',i) for i in graph.nodes} | {('edge',i) for i in graph.edges}) if directory is not None else set()
+        removed = {}
+        for key,marker_id in list(self.by_object.items()):
+            if directory != self.directory or key not in wanted:
+                removed[key] = marker_id
+                del self.by_object[key]
+                del self.by_id[marker_id]
+        self.directory = directory
+        for key in sorted(wanted):
+            if key not in self.by_object:
+                marker_id = self.next_id
+                self.next_id += 1
+                self.by_object[key] = marker_id
+                self.by_id[marker_id] = key
+        return removed
+
+    def resolve(self,marker_id):
+        if marker_id not in self.by_id:
+            raise ValueError('未找到当前预览路网对象')
+        return self.by_id[marker_id]
