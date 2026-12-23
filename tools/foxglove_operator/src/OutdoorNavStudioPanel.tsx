@@ -16,6 +16,8 @@ type RoadNode = { id: string; x: number; y: number; z: number; attributes: Recor
 type RoadEdge = { id: string; from: string; to: string; width_m: number; speed_limit_mps: number; direction: "both" | "forward" | "reverse"; attributes: Record<string, unknown> };
 type RoadGraph = { version: 1; frame_id: string; nodes: RoadNode[]; edges: RoadEdge[] };
 type RoadState = { directory:string; nodes:number; edges:number; mode:string; selected:[string,number]|null; dirty:boolean; undo:boolean; error:string; source:string; previewed:boolean; marker_ids?:number[] };
+type GpsPoint = {id:string;latitude:number;longitude:number;altitude:number;note:string;marker_id:number};
+type GpsPointsState = {directory:string;points:GpsPoint[];reference:number[]|null;reference_source:string;reference_message:string};
 type Snapshot = { grid: Grid; mask: number[]; graph: RoadGraph };
 type LogRow = { level: string; message: string };
 type DraftPick = { kind: "initialpose" | "goal"; directory: string; pcd: string; x: number; y: number; yaw_deg: number };
@@ -85,7 +87,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const latestRoad=useRef<RoadState|undefined>();
   const roadView=useRef({tab:"",directory:""});
   const lastMarker=useRef<number|undefined>();
-  const nativeVariables=useRef<{road:unknown;general:unknown}>({road:undefined,general:undefined});
+  const nativeVariables=useRef<{road:unknown;general:unknown;gps:unknown}>({road:undefined,general:undefined,gps:undefined});
   const [roadPickFeedback,setRoadPickFeedback]=useState("等待 3D 选中事件");
   const roadQueue=useRef<Promise<void>>(Promise.resolve());
   const [backendStatus,setBackendStatus]=useState("unknown");
@@ -108,6 +110,13 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [enableAreaSearch,setEnableAreaSearch]=useState(false);
   const [pcdOnly,setPcdOnly]=useState(true);
   const [gps,setGps]=useState({latitude:"",longitude:"",altitude:"0"});
+  const [gpsNote,setGpsNote]=useState("");
+  const [gpsSelected,setGpsSelected]=useState("");
+  const [gpsPoints,setGpsPoints]=useState<GpsPointsState|undefined>();
+  const latestGpsPoints=useRef<GpsPointsState|undefined>();
+  const gpsView=useRef(false);
+  const lastGpsMarker=useRef<number|undefined>();
+  const [gpsFolderName,setGpsFolderName]=useState("");
   const [area,setArea]=useState({x:"0",y:"0",length:"10",width:"10",yaw:"0"});
   const [grid,setGrid]=useState<Grid|undefined>();
   const [mask,setMask]=useState<number[]>([]);
@@ -170,10 +179,27 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     roadQueue.current=result.then(()=>undefined,()=>undefined);
     return result;
   };
+  const selectGpsPoint=(point:GpsPoint)=>{
+    setGpsSelected(point.id);
+    setGps({latitude:String(point.latitude),longitude:String(point.longitude),altitude:String(point.altitude)});
+    setGpsNote(point.note);
+    setConfirmed(false);
+  };
+  const resetGpsPoint=()=>{
+    setGpsSelected("");setGps({latitude:"",longitude:"",altitude:"0"});setGpsNote("");
+    lastGpsMarker.current=undefined;setConfirmed(false);
+  };
+  const acceptGpsState=(value:GpsPointsState)=>{
+    latestGpsPoints.current=value;setGpsPoints(value);
+  };
+  useLayoutEffect(()=>{gpsView.current=tab==="navigation"&&mode==="gps_navigation";},[tab,mode]);
+  useEffect(()=>{
+    if(gpsSelected&&!gpsPoints?.points.some(p=>p.id===gpsSelected))resetGpsPoint();
+  },[gpsPoints,gpsSelected]);
   useLayoutEffect(()=>{roadView.current={tab,directory:mapDirectory};},[tab,mapDirectory]);
 
   useLayoutEffect(()=>{
-    context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"},{topic:"/"+ns+"/operator/selection"},{topic:"/"+ns+"/operator/road_network_state"}]);
+    context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"},{topic:"/"+ns+"/operator/selection"},{topic:"/"+ns+"/operator/road_network_state"},{topic:"/"+ns+"/operator/gps_points_state"}]);
     context.watch("currentFrame");
     context.watch("topics");
     context.watch("variables");
@@ -191,6 +217,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             const parsed=JSON.parse(msg.data) as RoadState;
             latestRoad.current=parsed;setRoadState(parsed);
           }
+          else if(event.topic==="/"+ns+"/operator/gps_points_state")acceptGpsState(JSON.parse(msg.data) as GpsPointsState);
           else if(event.topic==="/"+ns+"/backend_status")setBackendStatus(msg.data);
           else if(event.topic==="/"+ns+"/manager/log"){
             const row=JSON.parse(msg.data) as LogRow;
@@ -202,10 +229,25 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           const read=(name:string):unknown=>typeof vars.get==="function"?vars.get(name):(vars as unknown as Record<string,unknown>)[name];
           const roadValue=read("road_selected_id");
           const generalValue=read("selected_id");
+          const gpsValue=read("gps_selected_id");
           const previous=nativeVariables.current;
           const dedicatedChanged=roadValue!==previous.road;
           const generalChanged=generalValue!==previous.general;
-          nativeVariables.current={road:roadValue,general:generalValue};
+          const gpsChanged=gpsValue!==previous.gps;
+          nativeVariables.current={road:roadValue,general:generalValue,gps:gpsValue};
+          if(gpsView.current&&(gpsChanged||generalChanged)){
+            const raw=gpsChanged&&gpsValue!=null?gpsValue:generalValue;
+            const id=typeof raw==="number"?raw:typeof raw==="string"&&/^\d+$/.test(raw)?Number(raw):undefined;
+            const collection=latestGpsPoints.current;
+            const point=collection?.reference&&collection.points.find(p=>p.marker_id===id);
+            if(point&&id!==lastGpsMarker.current){
+              lastGpsMarker.current=id;
+              selectGpsPoint(point);
+              setMessage("已选择 GPS 点："+(point.note||point.latitude+", "+point.longitude));
+            }else if(!point){
+              lastGpsMarker.current=undefined;
+            }
+          }
           const road=latestRoad.current;
           const view=roadView.current;
           if(view.tab==="road"&&(dedicatedChanged||generalChanged)){
@@ -348,6 +390,32 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     setDiscard(false);
     const response=await callService("stop_mode",{save_mapping:!force&&activeMode==="lidar_mapping",confirm_discard:force});
     if(!response.success)throw new Error(response.message);
+    setMessage(response.message);
+  });
+  const gpsPointAction=(operation:string)=>runBusy("GPS 常用点",async()=>{
+    const editing=operation==="create"||operation==="update";
+    if(editing&&Object.values(gps).some(v=>!v.trim()||!Number.isFinite(Number(v))))
+      throw new Error("请输入有效的经纬高");
+    const directory=operation==="load"||operation==="create_folder"?browseDir:gpsPoints?.directory;
+    if(!directory)throw new Error("请先选择 GPS 点文件夹");
+    const response=await callService("gps_points",{
+      relative_directory:directory,operation,point_id:gpsSelected,
+      latitude:editing?Number(gps.latitude):0,longitude:editing?Number(gps.longitude):0,
+      altitude:editing?Number(gps.altitude):0,note:editing?gpsNote:"",
+      folder_name:operation==="create_folder"?gpsFolderName:""});
+    if(!response.success)throw new Error(response.message);
+    const result=JSON.parse(response.state_json) as GpsPointsState;
+    acceptGpsState(result);
+    if(editing){
+      const point=result.points.find(p=>p.id===response.point_id);
+      if(point)selectGpsPoint(point);
+    }else if(operation==="delete"||operation==="create_folder"||operation==="load"){
+      resetGpsPoint();
+      if(operation==="create_folder"){
+        setGpsFolderName("");
+        await refreshDirectory(result.directory);
+      }
+    }
     setMessage(response.message);
   });
   const sendGpsGoal=()=>runBusy("Sending GPS goal",async()=>{
@@ -729,11 +797,49 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           {mode==="lidar_mapping"&&saveBlock&&<span style={styles.muted}>{saveBlock}</span>}
         </div>
       </div>
-      {mode==="gps_navigation"&&<div style={styles.panel}><strong>GPS 目标</strong><div style={styles.row}>
-        {(["latitude","longitude","altitude"] as const).map(key=><label key={key} style={styles.field}>{key}
-          <input style={styles.input} value={gps[key]} onChange={e=>setGps(old=>({...old,[key]:e.target.value}))}/></label>)}
-        <button style={{...styles.button,...styles.primary}} disabled={busy||!running||!movement||!confirmed} onClick={()=>void sendGpsGoal()}>发送 GPS 目标</button>
-      </div></div>}
+      {mode==="gps_navigation"&&<div style={styles.panel}>
+        <strong>GPS 常用点与目标</strong>
+        <details><summary>GPS 点文件夹：{gpsPoints?.directory||"未选择"}</summary>
+          <div style={styles.muted}>项目目录 / {browseDir}</div>
+          <div style={styles.row}>
+            <button style={styles.button} disabled={busy} onClick={()=>openDirectory(browseRoot)}>项目根目录</button>
+            <button style={styles.button} disabled={busy||browseDir===browseRoot} onClick={()=>openDirectory(parentDirectory)}>上一级</button>
+            <button style={styles.button} disabled={busy} onClick={()=>openDirectory(browseDir)}>刷新目录</button>
+          </div>
+          <div style={{maxHeight:180,overflow:"auto",border:"1px solid var(--color-border, #8993a3)",borderRadius:4,padding:4}}>
+            {dirs.map(dir=><button key={dir} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}} disabled={busy} onClick={()=>openDirectory(joinPath(browseDir,dir))}>📁 {dir} /</button>)}
+            {!dirs.length&&<div style={styles.muted}>没有子目录</div>}
+          </div>
+          <div style={styles.row}>
+            <button style={{...styles.button,...styles.primary}} disabled={busy} onClick={()=>void gpsPointAction("load")}>加载当前文件夹</button>
+            <input style={{...styles.input,flex:1,width:"auto"}} value={gpsFolderName} onChange={e=>setGpsFolderName(e.target.value)} placeholder="新文件夹名称"/>
+            <button style={styles.button} disabled={busy||!gpsFolderName.trim()||!status.map_write_enabled} onClick={()=>void gpsPointAction("create_folder")}>新建文件夹</button>
+          </div>
+        </details>
+        {gpsPoints?.directory&&<div style={styles.muted}>
+          {gpsPoints.directory}/gps_points.json · {gpsPoints.points.length} 个点
+          {gpsPoints.reference?" · "+(gpsPoints.reference_source==="active"?"运行参考原点":"配置参考原点")+" "+gpsPoints.reference.join(", "):" · "+(gpsPoints.reference_message||"未取得参考原点")}
+        </div>}
+        <label style={styles.field}>选择常用点<select style={styles.input} value={gpsSelected} onChange={e=>{
+          const point=gpsPoints?.points.find(p=>p.id===e.target.value);
+          if(point)selectGpsPoint(point);else resetGpsPoint();
+        }}>
+          <option value="">手动输入 / 新建点</option>
+          {gpsPoints?.points.map(p=><option key={p.id} value={p.id}>{p.note||"未命名"} · {p.latitude.toFixed(7)}, {p.longitude.toFixed(7)}, {p.altitude} m</option>)}
+        </select></label>
+        <div style={styles.row}>
+          {([["latitude","纬度"],["longitude","经度"],["altitude","高度 (m)"]] as const).map(([key,label])=><label key={key} style={styles.field}>{label}
+            <input style={styles.input} value={gps[key]} onChange={e=>setGps(old=>({...old,[key]:e.target.value}))}/></label>)}
+        </div>
+        <label style={styles.field}>备注<input style={styles.input} value={gpsNote} onChange={e=>setGpsNote(e.target.value)} placeholder="例如：大门东侧"/></label>
+        <div style={styles.row}>
+          <button style={styles.button} disabled={busy} onClick={resetGpsPoint}>新建点</button>
+          <button style={styles.button} disabled={busy||!gpsPoints?.directory||!status.map_write_enabled} onClick={()=>void gpsPointAction(gpsSelected?"update":"create")}>{gpsSelected?"保存修改":"保存新点"}</button>
+          <button style={styles.button} disabled={busy||!gpsSelected||!status.map_write_enabled} onClick={()=>void gpsPointAction("delete")}>删除点</button>
+          <button style={{...styles.button,...styles.primary}} disabled={busy||!running||!movement||!confirmed} onClick={()=>void sendGpsGoal()}>发送 GPS 目标</button>
+        </div>
+        <div style={styles.muted}>可在地图与路径 3D 面板用 Select 点击绿色 GPS 点或备注；选中只填充坐标，不发送导航目标。</div>
+      </div>}
       {mode==="lidar_mapping"&&(enableAreaSearch||running)&&<div style={styles.panel}><strong>ENU 区域搜索</strong><div style={styles.row}>
         {(["x","y","length","width","yaw"] as const).map(key=><label key={key} style={styles.field}>{key}
           <input style={styles.input} value={area[key]} onChange={e=>setArea(old=>({...old,[key]:e.target.value}))}/></label>)}

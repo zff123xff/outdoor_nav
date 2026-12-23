@@ -232,3 +232,53 @@ Only compressed preview is whitelisted; no raw image traffic over WebSocket.
   and import layouts/robot_1.json. For customized layouts manually enable the
   road MarkerArray and configure the 2D point publish topic. Check picking and
   late subscriptions on the installed Foxglove version before relying on it.
+
+## GPS favorite points
+
+In GPS Navigation mode, open the GPS point folder chooser, browse the robot
+project directory (same browsing root as map selection), and choose Load
+current folder. Create folder creates a new collection with an empty
+`gps_points.json`. Each collection uses a fixed JSON file:
+
+```json
+{
+  "version": 1,
+  "points": [
+    {
+      "id": "stable-point-id",
+      "latitude": 30.1234567,
+      "longitude": 120.1234567,
+      "altitude": 12.5,
+      "note": "测试位置 A"
+    }
+  ]
+}
+```
+
+Choose New point, enter latitude/longitude/altitude and a note, then Save new
+point. Selecting an existing item fills the same fields; Save modification
+updates that point and Delete point removes it. Each CRUD operation writes
+the file immediately and atomically; the original navigation goal is not
+sent. Loading and selecting need neither localization nor navigation nor
+motion/control permissions. Creating a folder and point edits require
+`allow_map_write:=true`, but do not require navigation to stop.
+
+The map/path 3D panel displays `/robot_1/operator/gps_points` as green
+spheres and note labels. Set this topic's Selection variable to
+`gps_selected_id` (included in the provided layout). Select a marker or
+label to fill the same GPS target fields; the default `selected_id` also
+works when the topic is enabled in an existing layout. Select in the
+dropdown if native object picking is ambiguous. The existing Confirm and
+Send GPS goal workflow remains unchanged; clicking a point never sends
+a goal directly.
+
+File coordinates are LLA, not ENU. With no navigation running, visualization
+uses the nav2_input_bridge reference from the configured `params_file` or
+the same installed robot_launch/config/go2w_nav2.yaml selected by real.launch.
+While GPS navigation is running, the adapter asynchronously reads the active
+nav2_input_bridge reference and frame and refreshes markers if it changes.
+Both goal submission and visualization use the existing
+multi_goal_to_gp_goal.coordinates.lla_to_enu projection. If no reference is
+available or a non-GPS navigation mode is running, the point list remains
+editable but no geographically misleading markers are drawn. No timestamps,
+odometry or TF freshness checks are added to file editing.

@@ -60,6 +60,10 @@
         "/robot_1/operator/road_network": {
           "visible": true,
           "selectedIdVariable": "road_selected_id"
+        },
+        "/robot_1/operator/gps_points": {
+          "visible": true,
+          "selectedIdVariable": "gps_selected_id"
         }
       },
       "layers": {

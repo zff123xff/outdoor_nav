@@ -14,7 +14,7 @@ def compose(context):
         raise ValueError('Invalid robot namespace')
     prefix='^/'+re.escape(ns)+'/'
     names=['backend_status','navigation/localization_ready','navigation/localization_status',
-           'manager/status','manager/log','operator/live_cloud','operator/preview_cloud','operator/road_network','operator/road_network_state','operator/selection','slam/mapping_cloud',
+           'manager/status','manager/log','operator/live_cloud','operator/preview_cloud','operator/road_network','operator/road_network_state','operator/gps_points','operator/gps_points_state','operator/selection','slam/mapping_cloud',
            'telemetry/map','telemetry/mapping_grid','telemetry/odom','telemetry/cmd_vel',
            'telemetry/map_pose','telemetry/map_to_odom','telemetry/local_costmap',
            'telemetry/global_costmap','telemetry/global_path','telemetry/plan',
@@ -22,7 +22,7 @@ def compose(context):
            'telemetry/teb_local_guide','telemetry/teb_endpoint_check',
            'telemetry/tf_static','telemetry/teb_poses','telemetry/teb_markers','front_camera/preview/compressed']
     services=('get_status','list_maps','start_mode','stop_mode','set_initial_pose','send_goal',
-              'send_gps_goal','start_area_search','cancel_task','save_map','load_editable_map',
+              'send_gps_goal','gps_points','start_area_search','cancel_task','save_map','load_editable_map',
               'save_editable_map','load_road_network','save_road_network','edit_road_network','preview_map')
     settings={k:LaunchConfiguration(k) for k in ('workspace','map_root','params_file')}
     settings.update({k:ParameterValue(LaunchConfiguration(k),value_type=bool)

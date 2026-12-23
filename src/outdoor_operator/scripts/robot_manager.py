@@ -31,6 +31,8 @@ from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from typed_api import TypedAPI
 from map_preview import MapPreview
 from road_network_viz import RoadNetwork
+from gps_points_viz import GpsPoints
+from gps_points_store import origin_from_parameters, REFERENCE_NAMES
 from owned_launch import OwnedLaunch
 from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES, resolve_map_root
 
@@ -150,6 +152,7 @@ class Manager(Node):
         self.listener = TransformListener(self.tf, self)
         self.map_preview = MapPreview(self)
         self.road_network = RoadNetwork(self)
+        self.gps_points = GpsPoints(self)
         self.api = TypedAPI(self)
         self.create_timer(.2, self.tick)
 
@@ -443,8 +446,7 @@ class Manager(Node):
         self.cancel_requested = False
         self.task_state, self.task_message = 'checking', 'Reading active GPS reference'
         self.progress = {}
-        req = GetParameters.Request(names=['reference_latitude', 'reference_longitude',
-                                           'reference_altitude', 'goal_output_frame'])
+        req = GetParameters.Request(names=[*REFERENCE_NAMES, 'goal_output_frame'])
         self.param_future = self.gps_param.call_async(req)
         def checked(future):
             self.param_future = None
@@ -452,13 +454,7 @@ class Manager(Node):
                 if self.cancel_requested or not self.running() or self.stopping_at is not None:
                     self.finish('canceled', 'GPS request canceled')
                     return
-                vals = future.result().values
-                if (len(vals) != 4 or any(v.type != 3 for v in vals[:3])
-                        or vals[3].type != 4 or vals[3].string_value != self.frame):
-                    raise ValueError('Active ENU reference/frame unavailable')
-                origin = [v.double_value for v in vals[:3]]
-                if not all(math.isfinite(v) for v in origin) or abs(origin[0]) > 90 or abs(origin[1]) > 180:
-                    raise ValueError('Invalid active GPS reference')
+                origin = origin_from_parameters(future.result().values, self.frame)
                 x, y, z = lla_to_enu(lat, lon, alt, *origin)
                 if not all(math.isfinite(v) for v in (x, y, z)) or math.hypot(x, y) > 5000:
                     raise ValueError('GPS request exceeds supported 5 km local projection')

@@ -34,6 +34,7 @@ class TypedAPI:
             (srv.SetInitialPose, 'set_initial_pose', self.initial),
             (srv.SendGoal, 'send_goal', self.goal),
             (srv.SendGpsGoal, 'send_gps_goal', self.gps),
+            (srv.GpsPoints, 'gps_points', self.gps_points),
             (srv.StartAreaSearch, 'start_area_search', self.area),
             (srv.CancelTask, 'cancel_task', self.cancel),
             (srv.SaveMap, 'save_map', self.save_map),
@@ -177,6 +178,19 @@ class TypedAPI:
     def gps(self, req, res):
         self.confirmed(req)
         self.m.request_gps(dict(latitude=req.latitude, longitude=req.longitude, altitude=req.altitude))
+
+    def gps_points(self, req, res):
+        if req.operation not in ('load', 'create_folder', 'create', 'update', 'delete'):
+            raise ValueError('未知的 GPS 点操作')
+        if req.operation != 'load' and not self.m.edit:
+            raise ValueError('未启用 allow_map_write')
+        d = self.directory(req.relative_directory)
+        res.point_id = self.m.gps_points.operate(
+            d, req.operation, req.point_id, req.latitude, req.longitude,
+            req.altitude, req.note, req.folder_name)
+        res.state_json = json.dumps(self.m.gps_points.state(), ensure_ascii=False, allow_nan=False)
+        res.message = {'load':'已加载 GPS 点文件夹','create_folder':'已新建 GPS 点文件夹',
+                       'create':'已保存新 GPS 点','update':'已修改 GPS 点','delete':'已删除 GPS 点'}[req.operation]
 
     def area(self, req, res):
         self.confirmed(req)

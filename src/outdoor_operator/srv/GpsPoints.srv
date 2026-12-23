@@ -1,0 +1,13 @@
+string relative_directory
+string operation
+string point_id
+float64 latitude
+float64 longitude
+float64 altitude
+string note
+string folder_name
+---
+bool success
+string message
+string point_id
+string state_json
