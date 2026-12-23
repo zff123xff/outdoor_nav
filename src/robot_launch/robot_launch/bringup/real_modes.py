@@ -51,6 +51,7 @@ MODES = {
             Component('map_to_odom_tf', 'GPS navigation frame alignment from existing bridge'),
             Component('mavros + mavros_global_rate', 'FCU transport and GPS stream request', switch='use_mavros'),
             Component('nav2_input_bridge', 'sole reliable odom and odom -> base_link TF; GPS goal conversion'),
+            Component('lidar_deskew', 'FCU odometry motion compensation; GPS real mode only; configurable in YAML'),
             Component('gps_origin_alignment', 'read FCU EKF origin; align to navigation reference without FCU writes', switch='use_auto_origin'),
             Component('straight_planner', 'NavigateToPose -> FollowPath'),
             Component('pipeline_dispatcher', 'legacy task admission and dispatch'),

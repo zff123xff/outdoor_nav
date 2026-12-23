@@ -100,6 +100,7 @@ def generate_launch_description():
             "robot_namespace": ns,
             "params_file": nav2_params_file,
             "use_mid360": use_mid360,
+            "use_gps_deskew": "true",
             "use_foxglove": use_foxglove,
             "nav_cmd_vel_topic": "cmd_vel_nav_raw",
             # Sole reliable odom and TF output from the same aligned pose.

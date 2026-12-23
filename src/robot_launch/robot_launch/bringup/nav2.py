@@ -158,7 +158,31 @@ def _make_namespaced_params(context, *args, **kwargs):
         LaunchConfiguration("params_file"),
         LaunchConfiguration("robot_namespace"),
     )
-    return [SetLaunchConfiguration("params_file", rewritten)]
+    actions = [SetLaunchConfiguration("params_file", rewritten)]
+    # The deskew source is selected only by the GPS composition, not by
+    # shared mapping/network/simulation callers of this bringup.
+    if context.launch_configurations.get('use_gps_deskew', 'false') != 'true':
+        return actions
+    ns = LaunchConfiguration('robot_namespace').perform(context).strip('/')
+    prefix = '/' + ns if ns else ''
+    with open(rewritten) as stream:
+        config = yaml.safe_load(stream)
+    deskew = config.get(prefix + '/lidar_deskew', {}).get('ros__parameters', {})
+    if not deskew.get('enabled', False):
+        return actions
+    if LaunchConfiguration('use_sim_time').perform(context).lower() == 'true':
+        return actions  # simulated clouds need not have hardware point timing
+    obstacle = config[prefix + '/local_costmap/local_costmap']['ros__parameters']['obstacle_layer']
+    source = obstacle['pointcloud']
+    output = deskew.get('output_cloud_topic', 'livox/lidar_deskewed')
+    source['topic'] = output if output.startswith('/') else prefix + '/' + output
+    source['sensor_frame'] = (ns + '/' if ns else '') + 'livox_frame'
+    with open(rewritten, 'w') as stream:
+        yaml.safe_dump(config, stream)
+    actions.append(Node(package='robot_launch', executable='lidar_deskew',
+                        name='lidar_deskew', namespace=ns, output='screen',
+                        parameters=[rewritten]))
+    return actions
 
 
 def _lidar_transform(context):
@@ -520,6 +544,7 @@ def generate_launch_description():
             declare_nav_cmd_vel_topic,
             declare_static_map_odom,
             declare_independent_correction,
+            DeclareLaunchArgument('use_gps_deskew', default_value='false', choices=['true', 'false']),
             declare_input_bridge,
             declare_straight_planner,
             declare_odom_topic,
