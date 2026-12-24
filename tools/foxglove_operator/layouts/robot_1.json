@@ -173,12 +173,7 @@
             "second": {
               "direction": "row",
               "first": "Plot!liovelocityz",
-              "second": {
-                "direction": "column",
-                "first": "RawMessages!liovelocitystatus",
-                "second": "RawMessages!mavrosodom",
-                "splitPercentage": 50
-              },
+              "second": "RawMessages!liovelocitystatus",
               "splitPercentage": 50
             },
             "splitPercentage": 55
@@ -336,24 +331,24 @@
     "Plot!liovelocityz": {
       "paths": [
         {
-          "value": "/robot_1/lio_velocity/raw_base.twist.linear.z",
-          "label": "GPS辅助 LIO 后验",
+          "value": "/robot_1/mavros/odom.pose.pose.position.x",
+          "label": "Pixhawk EKF2 X",
           "enabled": true,
           "color": "#16a34a",
           "timestampMethod": "headerStamp",
           "id": "f85777b7-0d5e-5c5f-9800-b0754976429e"
         },
         {
-          "value": "/robot_1/lio_velocity/propagated_base.twist.linear.z",
-          "label": "GPS辅助 LIO 高频传播",
+          "value": "/robot_1/mavros/odom.pose.pose.position.y",
+          "label": "Pixhawk EKF2 Y",
           "enabled": true,
           "color": "#3b82f6",
           "timestampMethod": "headerStamp",
           "id": "fb95831c-aefa-54f0-abc5-89649f26c140"
         },
         {
-          "value": "/robot_1/mavros/odom.twist.twist.linear.z",
-          "label": "Pixhawk EKF2",
+          "value": "/robot_1/mavros/odom.pose.pose.position.z",
+          "label": "Pixhawk EKF2 Z",
           "enabled": true,
           "color": "#f59e0b",
           "timestampMethod": "headerStamp",
@@ -363,15 +358,11 @@
       "showLegend": true,
       "showPlotValuesInLegend": true,
       "xAxisVal": "timestamp",
-      "foxglovePanelTitle": "垂直速度 Z（m/s）"
+      "foxglovePanelTitle": "飞控位置 XYZ（m）"
     },
     "RawMessages!liovelocitystatus": {
       "topicPath": "/robot_1/lio_velocity/status",
       "foxglovePanelTitle": "激光速度桥接状态（非 EKF 融合确认）"
-    },
-    "RawMessages!mavrosodom": {
-      "topicPath": "/robot_1/mavros/odom",
-      "foxglovePanelTitle": "飞控原始里程计（MAVROS Odom）"
     }
   },
   "layout": {
