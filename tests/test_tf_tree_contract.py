@@ -72,6 +72,8 @@ def test_gps_mode_selects_mavros_odom_and_optional_lio_is_isolated():
     assert 'OpaqueFunction(function=gps_lio_aiding.compose)' in hardware
     assert "'enable_lio_velocity_aiding', default_value='true'" in hardware
     assert 'gps_lio/cloud_registered_body' in point_goal
+    assert 'enable_lio_velocity_aiding' not in point_goal
+    assert '"use_gps_lio_cloud": LaunchConfiguration("use_gps_lio_cloud")' in point_goal
     assert 'lio_backend' not in aiding
     assert '"tf.send": False' in mavros
     assert 'source_frame == tf_imu_frame_id_' in bridge

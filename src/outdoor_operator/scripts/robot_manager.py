@@ -89,7 +89,7 @@ class Manager(Node):
                            ('map_root', ''),
                            ('params_file', ''), ('allow_control', False),
                            ('allow_motion', False), ('allow_map_write', False),
-                           ('cleanup_external_navigation', True), ('enable_lio_velocity_aiding', True)):
+                           ('cleanup_external_navigation', True), ('use_gps_lio_cloud', True)):
             self.declare_parameter(key, value)
         self.workspace = Path(self.get_parameter('workspace').value).resolve(strict=True)
         self.root = resolve_map_root(self.workspace, self.get_parameter('map_root').value)
@@ -275,12 +275,12 @@ class Manager(Node):
             if self.count_publishers('/' + self.ns + '/mavros/odom') != 1:
                 raise ValueError('GPS mode requires exactly one external MAVROS odometry publisher')
             cmd.append('use_auto_origin:=true')
-            if self.get_parameter('enable_lio_velocity_aiding').value:
+            use_gps_lio_cloud = self.get_parameter('use_gps_lio_cloud').value
+            if use_gps_lio_cloud:
                 if (sum(name == 'fast_lio_gps' and ns == '/' + self.ns for name, ns in nodes) != 1
-                        or sum(name == 'lio_velocity_bridge' and ns == '/' + self.ns for name, ns in nodes) != 1
                         or self.count_publishers('/' + self.ns + '/gps_lio/cloud_registered_body') != 1):
-                    raise ValueError('GPS mode requires one hardware auxiliary FAST-LIO and velocity bridge; restart hardware')
-                cmd.append('enable_lio_velocity_aiding:=true')
+                    raise ValueError('GPS mode requires one hardware auxiliary FAST-LIO cloud publisher; restart hardware')
+            cmd.append('use_gps_lio_cloud:=' + str(use_gps_lio_cloud).lower())
         configured = self.get_parameter('params_file').value
         if configured:
             config = Path(configured).resolve(strict=True)

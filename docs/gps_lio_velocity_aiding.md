@@ -18,11 +18,21 @@ source install/setup.bash
 ```
 
 Stop navigation and disable any active external velocity stream before restarting
-hardware. Restart the existing hardware service, then Operator. Hardware and
-Operator both default to `enable_lio_velocity_aiding:=true`. Operator passes it
-only to GPS navigation to select the private cloud, not to start another LIO.
-Manual navigation-only GPS launch must explicitly pass true to select this cloud.
-For legacy GPS deskew, set false on both hardware and Operator. If overriding
+hardware. Restart the existing hardware service, then Operator.
+Hardware alone defaults to `enable_lio_velocity_aiding:=true`, controlling
+both auxiliary FAST-LIO and its bridge. Operator defaults to
+`use_gps_lio_cloud:=true` and passes that setting (true or false) only to GPS
+navigation to select its obstacle cloud, not to start/stop a LIO. Neither
+switch enables FCU velocity streaming.
+
+For manual `real.launch.py`, `use_gps_lio_cloud:=auto` defaults to true in
+physical GPS navigation with an external MID360 (`use_mid360:=false`) and
+false for legacy embedded-MID360/simulated runs and LiDAR modes. Explicit
+`use_gps_lio_cloud:=true` selects the running hardware auxiliary; no fallback
+if it is missing. To keep the auxiliary active but use legacy GPS deskew,
+set only Operator's `use_gps_lio_cloud:=false`. To disable the auxiliary as
+well, additionally set hardware's `enable_lio_velocity_aiding:=false`.
+The old navigation-side parameter name is no longer supported. If overriding
 `params_file`, use the same physical mounts on hardware and Operator; GPS startup
 checks the running auxiliary's mounts. Keep motor control disabled in initial tests.
 The bridge is monitor-only at boot; a manually enabled valid stream remains

@@ -12,8 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_gps_defaults_to_external_mavros_and_aligns_origin():
     defaults = resolve_options('gps_navigation', {})
-    assert defaults['enable_lio_velocity_aiding'] == 'false'
-    assert resolve_options('gps_navigation', {'enable_lio_velocity_aiding': 'true'})['enable_lio_velocity_aiding'] == 'true'
+    assert defaults['use_gps_lio_cloud'] == 'false'  # legacy embedded MID360
+    external = resolve_options('gps_navigation', {'use_mid360': 'false'})
+    assert external['use_gps_lio_cloud'] == 'true'
+    assert resolve_options('gps_navigation', {'use_mid360': 'false', 'use_gps_lio_cloud': 'false'})['use_gps_lio_cloud'] == 'false'
+    assert resolve_options('gps_navigation', {'use_mid360': 'false', 'use_sim_time': 'true'})['use_gps_lio_cloud'] == 'false'
     assert defaults['use_mavros'] == 'false'
     assert defaults['use_auto_origin'] == 'true'
     assert defaults['robot_namespace'] == 'robot_1'
@@ -32,7 +35,7 @@ def test_gps_defaults_to_external_mavros_and_aligns_origin():
 @pytest.mark.parametrize('mode', ['lidar_mapping', 'network_nav'])
 def test_lio_modes_do_not_select_legacy_localization_or_planner(mode):
     values = resolve_options(mode, {})
-    assert values['use_mavros'] == values['use_auto_origin'] == 'false'
+    assert values['use_mavros'] == values['use_auto_origin'] == values['use_gps_lio_cloud'] == 'false'
     names = {c.name for c in MODES[mode].components}
     assert not names & {'straight_planner', 'nav2_input_bridge', 'mavros_odom_relay', 'auto_set_gp_origin'}
     assert MODES[mode].lifecycle_nodes.count('controller_server') == 1
@@ -47,8 +50,11 @@ def test_lio_modes_do_not_select_legacy_localization_or_planner(mode):
     ('network_nav', {'use_auto_origin': 'true'}),
     ('network_nav', {'localization_source': 'mavros'}),
     ('lidar_mapping', {'inspection_search_mode': 'true'}),
-    ('lidar_mapping', {'enable_lio_velocity_aiding': 'true'}),
-    ('network_nav', {'enable_lio_velocity_aiding': 'true'}),
+    ('lidar_mapping', {'use_gps_lio_cloud': 'true'}),
+    ('network_nav', {'use_gps_lio_cloud': 'true'}),
+    ('gps_navigation', {'use_gps_lio_cloud': 'true', 'use_sim_time': 'true'}),
+    ('gps_navigation', {'use_gps_lio_cloud': 'typo'}),
+    ('gps_navigation', {'enable_lio_velocity_aiding': 'false'}),
 ])
 def test_invalid_combinations_are_rejected(mode, options):
     with pytest.raises(ValueError):

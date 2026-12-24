@@ -9,6 +9,8 @@ describe=false
 full_stack=false
 launch_args=()
 hardware_args=()
+hardware_lio_override=false
+gps_cloud_override=false
 
 for argument in "$@"; do
     case "$argument" in
@@ -22,12 +24,16 @@ Usage: bash launch_real.sh [robot_namespace:=robot_1]
        bash launch_real.sh --describe-mode [nav_mode:=...]
 
 Default startup runs Go2-W, MID360, MAVROS, the auxiliary FAST-LIO and optional RTSP camera.
-Use enable_lio_velocity_aiding:=false to disable the hardware auxiliary; params_file:=... supplies shared mounts. Start navigation
+Use enable_lio_velocity_aiding:=false only in hardware startup to disable the auxiliary.
+params_file:=... supplies shared mounts. Start navigation
 from map_editor after selecting a mode and submitting a task. MAVROS remains
 running across navigation mode changes. Override its FCU URL with fcu_url:=...
 or MAVROS_FCU_URL; use_mavros:=false disables it.
 --full-stack restores direct mode startup for command-line operation; GPS mode
 uses an existing MAVROS by default (legacy embedded MAVROS is opt-in).
+use_gps_lio_cloud:=auto|true|false selects the external auxiliary cloud in GPS
+navigation only. Auto uses it for a real GPS stack with use_mid360:=false;
+legacy embedded MID360 and simulated runs default to the existing deskew path.
 GPS navigation aligns FCU odometry to its navigation YAML reference without FCU writes
 unless use_auto_origin:=false (for prealigned simulation odometry).
 
@@ -60,11 +66,23 @@ HELP
         robot_namespace:=*) namespace="${argument#robot_namespace:=}"; launch_args+=("$argument") ;;
         use_go2w_driver:=*|use_mid360:=*|use_mavros:=*|fcu_url:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
         use_rtsp_camera:=*|use_camera_preview:=*|camera_params_file:=*) hardware_args+=("$argument") ;;
-        enable_lio_velocity_aiding:=*|params_file:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
+        enable_lio_velocity_aiding:=*) hardware_lio_override=true; hardware_args+=("$argument") ;;
+        use_gps_lio_cloud:=*) gps_cloud_override=true; launch_args+=("$argument") ;;
+        params_file:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
         describe_mode:=true) describe=true; launch_args+=("$argument") ;;
         *) launch_args+=("$argument") ;;
     esac
 done
+
+# Reject misplaced switches rather than silently dropping them.
+if [[ "$hardware_lio_override" == true && ( "$full_stack" == true || "$describe" == true ) ]]; then
+    echo 'enable_lio_velocity_aiding is hardware-only; use use_gps_lio_cloud for navigation.' >&2
+    exit 2
+fi
+if [[ "$gps_cloud_override" == true && "$full_stack" == false && "$describe" == false ]]; then
+    echo 'use_gps_lio_cloud is navigation-only; use --full-stack or configure Operator.' >&2
+    exit 2
+fi
 
 # Append the effective namespace so inspection and actual launch agree.
 launch_args+=("robot_namespace:=$namespace")

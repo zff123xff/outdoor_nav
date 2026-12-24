@@ -51,8 +51,8 @@ MODES = {
             Component('map_to_odom_tf', 'GPS navigation frame alignment from existing bridge'),
             Component('mavros + mavros_global_rate', 'FCU transport and GPS stream request', switch='use_mavros'),
             Component('nav2_input_bridge', 'sole reliable odom and odom -> base_link TF; GPS goal conversion'),
-            Component('hardware fast_lio_gps', 'external hardware-owned LIO cloud; no navigation-owned instance', switch='enable_lio_velocity_aiding'),
-            Component('lidar_deskew', 'FCU odometry motion compensation only when hardware LIO cloud is not selected; configurable in YAML'),
+            Component('GPS auxiliary cloud (fast_lio_gps)', 'consume the hardware-owned cloud; does not control the auxiliary process', switch='use_gps_lio_cloud'),
+            Component('lidar_deskew', 'FCU odometry motion compensation when hardware LIO cloud is not selected; real mode only, configurable in YAML', switch='!use_gps_lio_cloud'),
             Component('gps_origin_alignment', 'read FCU EKF origin; align to navigation reference without FCU writes', switch='use_auto_origin'),
             Component('straight_planner', 'NavigateToPose -> FollowPath'),
             Component('pipeline_dispatcher', 'legacy task admission and dispatch'),
@@ -105,7 +105,7 @@ MODES = {
 # an exclusive coordinator lease once their primitive executors are integrated.
 SWITCH_DEFAULTS = {
     'use_go2w_driver': True, 'use_mid360': True, 'use_foxglove': True,
-    'mqtt': False, 'inspection_search_mode': False, 'enable_lio_velocity_aiding': False,
+    'mqtt': False, 'inspection_search_mode': False, 'use_sim_time': False,
 }
 
 
@@ -119,6 +119,9 @@ def get_mode(name):
 def resolve_options(name, options):
     """Resolve mode-dependent auto defaults without ROS or hardware access."""
     mode = get_mode(name)
+    if 'enable_lio_velocity_aiding' in options:
+        raise ValueError('enable_lio_velocity_aiding belongs to hardware.launch.py; '
+                         'use use_gps_lio_cloud for GPS navigation')
     resolved = dict(options)
     ns = str(options.get('robot_namespace', 'robot_1')).strip('/')
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*', ns):
@@ -132,12 +135,25 @@ def resolve_options(name, options):
         if value not in ('true', 'false'):
             raise ValueError(f'{key} must be true or false (or auto for mode defaults)')
         resolved[key] = value
+    # Operator owns navigation only, so its MID360 is external. Legacy
+    # full-stack (embedded MID360) and simulated runs have no hardware LIO
+    # to consume by default. Never select it for mapping/network modes.
+    cloud = str(options.get('use_gps_lio_cloud', 'auto')).lower()
+    if cloud == 'auto':
+        cloud = str(name == 'gps_navigation'
+                    and resolved['use_mid360'] == 'false'
+                    and resolved['use_sim_time'] == 'false').lower()
+    if cloud not in ('true', 'false'):
+        raise ValueError('use_gps_lio_cloud must be true, false or auto')
+    if cloud == 'true' and resolved['use_sim_time'] == 'true':
+        raise ValueError('use_gps_lio_cloud=true requires real sensor time')
+    resolved['use_gps_lio_cloud'] = cloud
     source = options.get('localization_source', 'auto')
     if source not in ('auto', mode.localization):
         raise ValueError(f'{name} requires localization_source={mode.localization}')
     resolved['localization_source'] = mode.localization
     if name != 'gps_navigation':
-        for key in ('use_mavros', 'use_auto_origin', 'inspection_search_mode', 'enable_lio_velocity_aiding'):
+        for key in ('use_mavros', 'use_auto_origin', 'inspection_search_mode', 'use_gps_lio_cloud'):
             if resolved[key] == 'true':
                 raise ValueError(f'{key}=true is not supported in {name}; localization/legacy tasks must not overlap')
     return resolved
@@ -160,7 +176,10 @@ def describe(name, options):
              'status=' + ('framework_only (NO NODES STARTED)' if mode.blockers else 'wired (hardware readiness not verified)'),
              'Components (existing=reused implementation; pending/adaptation=not integrated):']
     for component in mode.components:
-        selected = not component.switch or resolved[component.switch] == 'true'
+        if component.switch.startswith('!'):
+            selected = resolved[component.switch[1:]] == 'false'
+        else:
+            selected = not component.switch or resolved[component.switch] == 'true'
         lines.append(f'  [{"selected" if selected else "disabled"}] [{component.state}] '
                      f'{component.name}: {component.role}')
     lines += ['Lifecycle: ' + ', '.join(mode.lifecycle_nodes), 'Actions:']
