@@ -40,7 +40,6 @@ active across mode changes until explicitly disabled or invalidated by its watch
 Do not run both Operator-owned and manual navigation stacks.
 
 ```sh
-ros2 topic echo /robot_1/mavros/gpsstatus/gps1/raw --once
 ros2 topic echo /robot_1/lio_velocity/status
 ros2 topic hz /robot_1/gps_lio/odometry
 ros2 topic hz /robot_1/gps_lio/imu_propagation_seed
@@ -49,17 +48,14 @@ ros2 topic hz /robot_1/lio_velocity/preview
 ros2 topic echo /robot_1/lio_velocity/preview --once
 ```
 
-Select `gps_receiver: 2` in the navigation YAML if the dual-antenna heading is
-published as GPS2_RAW instead. Must be valid vehicle yaw in centidegrees (not COG);
-0 and 65535 are unavailable, 36000 is north. Configure `base_reference_xyz` (metres,
-base FLU) to the FCU velocity reference point; default is the base origin, not a
-measured Pixhawk mounting location. Check antenna offsets/heading calibration.
-Keep stationary until five distinct consistent heading observations spanning >=0.5s
-are acquired, and confirm the preview agrees with known east/north displacements and
-rotation-in-place, including lever arm. A fresh GPS heading is required continuously
-in this trial; request a suitable raw GPS stream rate (5–10Hz is a starting point)
-if preview is intermittent. Never substitute course-over-ground or fused FCU velocity.
-Sample thresholds are trial values, not hardware-certified.
+The bridge does not subscribe to GNSS raw heading and does not perform world-yaw
+alignment. It computes the velocity at `base_reference_xyz` directly in
+`base_link` FLU using the calibrated IMU-to-base transform and the LIO
+linear/angular twist. The preview is a base-FLU velocity. Configure
+`base_reference_xyz` (metres, base FLU) to the FCU velocity reference point;
+default is the base origin, not a measured Pixhawk mounting location. Verify
+the reference point and lever-arm compensation before enabling. GPS remains
+independently available to PX4 for its normal GNSS fusion.
 
 FAST-LIO publishes the unchanged scan-rate Odometry only after a successful
 LiDAR update; the MID360's nominal scan rate is 10 Hz, not a guaranteed estimate
@@ -76,9 +72,9 @@ is nominally 40 Hz; actual sustained sample and wall-clock rate must reach 30 Hz
 for >=0.8 s. No resending old samples, synthetic timestamps, or fake zero speed.
 If the scan estimator falls behind, the bridge may disarm rather than fill gaps.
 
-The preview is ENU velocity. PX4 output is `nav_msgs/Odometry` on
+The preview is base_link FLU velocity. PX4 output is `nav_msgs/Odometry` on
 `mavros/odometry/out` with body FLU velocity at the configured reference point,
-finite attitude and unavailable (NaN) position. MAVROS's standard odometry plugin
+an identity placeholder attitude with very large pose covariance, and unavailable (NaN) position. MAVROS's standard odometry plugin
 converts body FLU to BODY_FRD and sends MAVLink ODOMETRY; only the velocity
 measurement is intended for fusion. MAVROS publishes namespace-scoped static
 axis-convention leaves (map_ned, odom_ned, base_link_frd), no dynamic TF changes.
