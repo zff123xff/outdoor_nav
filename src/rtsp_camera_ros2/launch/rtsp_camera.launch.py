@@ -9,7 +9,7 @@ from launch_ros.actions import Node
 
 
 def compose(context):
-    params = LaunchConfiguration("params_file").perform(context).strip()
+    params = LaunchConfiguration("camera_params_file").perform(context).strip()
     if not params:
         params = os.path.join(
             get_package_share_directory("rtsp_camera_ros2"), "config", "camera.yaml"
@@ -38,7 +38,9 @@ def compose(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("namespace", default_value=""),
-        DeclareLaunchArgument("params_file", default_value=""),
+        # Deliberately not named params_file: the parent hardware launch owns
+        # params_file for go2w_nav2.yaml and auxiliary LIO mount extraction.
+        DeclareLaunchArgument("camera_params_file", default_value=""),
         DeclareLaunchArgument("use_preview", default_value="true", choices=["true", "false"]),
         OpaqueFunction(function=compose),
     ])
