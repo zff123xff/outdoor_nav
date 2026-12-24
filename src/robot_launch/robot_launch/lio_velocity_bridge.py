@@ -209,7 +209,7 @@ class LioVelocityBridge(Node):
             if ns-self.last_output_ns < 25_000_000 or mono-self.last_output_mono < 0.020:
                 return
             self.last_output_ns, self.last_output_mono = ns, mono
-            q, v, omega, C = p.observation()
+            _, v, omega, C = p.observation()
             self.publish_base_monitor(
                 self.propagated_base, Time(sec=ns//1_000_000_000, nanosec=ns%1_000_000_000),
                 v, omega)
