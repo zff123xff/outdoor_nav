@@ -5,7 +5,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
-from robot_launch.bringup.tf_extrinsics import read_mounts
+from robot_launch.bringup.tf_extrinsics import read_mounts, read_lio_velocity_parameters
 
 
 def compose(context):
@@ -49,8 +49,14 @@ def compose(context):
                  (topic, 'gps_lio/' + topic) for topic in (
                      'imu_propagation_seed', 'cloud_registered', 'cloud_registered_body', 'cloud_effected',
                      'Laser_map', 'path', 'lio_frame_diagnostics', 'map_save')]),
+        # Do not pass the complete navigation YAML to rclpy. It contains
+        # YAML anchors/aliases for shared Nav2 controller settings, which
+        # PyYAML accepts but the ROS parameter-file parser rejects. Extract
+        # the bridge's own settings and supply a plain parameter dictionary.
         Node(package='robot_launch', executable='lio_velocity_bridge', name='lio_velocity_bridge',
-             namespace=ns, output='screen', parameters=[yaml, {
-                 'base_imu_R': mounts['base_imu_R'], 'base_imu_T': mounts['base_imu_T'],
+             namespace=ns, output='screen', parameters=[{
+                 **read_lio_velocity_parameters(yaml, ns),
+                 'base_imu_R': mounts['base_imu_R'],
+                 'base_imu_T': mounts['base_imu_T'],
              }]),
     ]
