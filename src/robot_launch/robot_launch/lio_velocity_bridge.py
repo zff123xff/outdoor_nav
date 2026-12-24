@@ -213,12 +213,12 @@ class LioVelocityBridge(Node):
             self.publish_base_monitor(
                 self.propagated_base, Time(sec=ns//1_000_000_000, nanosec=ns%1_000_000_000),
                 v, omega)
-            self.publish_observation(ns, mono, q, v, omega, C)
+            self.publish_observation(ns, mono, v, omega, C)
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.propagation = None
             self.invalid(str(exc))
 
-    def publish_observation(self, ns, mono, q, v, omega, C):
+    def publish_observation(self, ns, mono, v, omega, C):
         observation_stamp = Time(sec=ns//1_000_000_000, nanosec=ns%1_000_000_000)
         if not self.connected or mono - self.last_state > 3.0:
             self.invalid('waiting for FCU heartbeat')
