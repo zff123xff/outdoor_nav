@@ -268,8 +268,9 @@ class LioVelocityBridge(Node):
         self.ready = min(span, wall_span) >= 0.8 and hz >= 30.0
         self.reason = (f'valid base_link LIO speed, {hz:.1f} Hz'
                        if self.ready else 'waiting for stable >=30 Hz speed')
-        if self.enabled and not self.ready:
-            self.invalid('valid speed rate below minimum')
+        # The stable-window ready flag is diagnostic only; it is not an
+        # output gate. Individual samples still pass freshness, frame, speed
+        # and covariance validation before they can be published.
         if self.enabled:
             if self.output.get_subscription_count() != 1:
                 self.invalid('MAVROS subscriber absent or duplicated')
