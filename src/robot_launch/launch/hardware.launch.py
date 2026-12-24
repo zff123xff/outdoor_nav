@@ -24,8 +24,11 @@ def generate_launch_description():
         DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
         DeclareLaunchArgument('use_rtsp_camera', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('use_camera_preview', default_value='true', choices=['true', 'false']),
-        DeclareLaunchArgument('camera_params_file', default_value='',
-                              description='Optional RTSP camera YAML; empty uses package defaults'),
+        # Never propagate an empty path to the nested camera launch. Resolve its
+        # installed default here, at the top-level hardware entry.
+        DeclareLaunchArgument('camera_params_file', default_value=PathJoinSubstitution([
+            FindPackageShare('rtsp_camera_ros2'), 'config', 'camera.yaml']),
+            description='RTSP camera parameter YAML.'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([
                 FindPackageShare('rtsp_camera_ros2'), 'launch', 'rtsp_camera.launch.py'])),
