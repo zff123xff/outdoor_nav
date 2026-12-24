@@ -19,10 +19,26 @@ or GPS navigation. It does not add a TF publisher or change localization.
 The StartMode service has a new global_planner_mode string (empty = normal);
 rebuild outdoor_operator on the robot and update the extension together.
 
+## Packages
+
+- `nav2_navfn_planner`: existing NavFn plugin only.
+- `nav2_omni_astar_planner`: Omni A* search and the shared SE2Planner ROS
+  costmap/parameter/Path integration (exported core library, separate from
+  plugin registration).
+- `nav2_road_network_planner`: graph parsing, graph search, route synthesis and
+  the road plugin; depends on the Omni planner.
+- `nav2_util`: common rectangle sweep geometry used by both NavFn and Omni.
+
+The plugin IDs changed from the former nav2_navfn_planner namespace. The
+operator's planner selection and the GridBased parameter names are unchanged.
+Update custom parameter files to use the new IDs and rebuild the packages
+in the same overlay, removing stale installed copies of the retired plugins
+if using an incremental install.
+
 ## Planning
 
-- RoadNetworkPlanner uses the same options, costmap snapshot, padded rectangle,
-  and swept collision checks as OmniAStarPlanner.
+- The `nav2_road_network_planner/RoadNetworkPlanner` plugin uses the same options, costmap snapshot, padded rectangle,
+  and swept collision checks as `nav2_omni_astar_planner/OmniAStarPlanner`.
 - Read the saved graph on each planning request; changes apply to the next
   plan, not a FollowPath action already executing.
 - Project robot and target onto the closest nonzero-length edge, inserting
@@ -62,8 +78,11 @@ Current full route is visible through the existing global path topic.
 
 Standalone tests:
 ```bash
-g++ -std=c++17 -O2 -I src/navigation2/nav2_navfn_planner/include \
-  src/navigation2/nav2_navfn_planner/test/test_road_network.cpp \
+g++ -std=c++17 -O2 \
+  -I src/navigation2/nav2_util/include \
+  -I src/navigation2/nav2_omni_astar_planner/include \
+  -I src/navigation2/nav2_road_network_planner/include \
+  src/navigation2/nav2_road_network_planner/test/test_road_network.cpp \
   -o /tmp/test_road_network
 /tmp/test_road_network
 ```

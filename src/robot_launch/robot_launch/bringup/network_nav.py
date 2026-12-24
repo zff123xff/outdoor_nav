@@ -159,7 +159,7 @@ def _compose(context):
         overrides = {'use_sim_time': sim_time}
         if planner_mode == 'road':
             overrides.update({'planner_plugins': ['GridBased'],
-                              'GridBased.plugin': 'nav2_navfn_planner/RoadNetworkPlanner',
+                              'GridBased.plugin': 'nav2_road_network_planner/RoadNetworkPlanner',
                               'GridBased.graph_file': road_graph})
         actions.append(Node(package='nav2_planner', executable='planner_server',
                             name='planner_server', namespace=ns, output='screen',

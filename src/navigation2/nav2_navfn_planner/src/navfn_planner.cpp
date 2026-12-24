@@ -36,7 +36,7 @@
 
 #include "builtin_interfaces/msg/duration.hpp"
 #include "nav2_navfn_planner/navfn.hpp"
-#include "nav2_navfn_planner/rectangle_sweep.hpp"
+#include "nav2_util/rectangle_sweep.hpp"
 #include "nav2_navfn_planner/temporary_block.hpp"
 #include <stdexcept>
 #include "nav2_util/costmap.hpp"
@@ -51,6 +51,7 @@ using std::placeholders::_1;
 
 namespace nav2_navfn_planner
 {
+namespace sweep = nav2_util::sweep;
 
 namespace
 {

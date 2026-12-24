@@ -49,6 +49,8 @@
   <exec_depend>lio_backend</exec_depend>
   <exec_depend>nav2_planner</exec_depend>
   <exec_depend>nav2_navfn_planner</exec_depend>
+  <exec_depend>nav2_omni_astar_planner</exec_depend>
+  <exec_depend>nav2_road_network_planner</exec_depend>
   <exec_depend>nav2_net_system</exec_depend>
   <exec_depend>nav2_amcl</exec_depend>
   <exec_depend>nav2_map_server</exec_depend>

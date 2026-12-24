@@ -1,7 +1,7 @@
 # Omnidirectional SE(2) global planning
 
 The existing NavFn plugin and its retry/temporary-block policy remain available.
-Go2-W uses `nav2_navfn_planner/OmniAStarPlanner` under the existing GridBased
+Go2-W uses `nav2_omni_astar_planner/OmniAStarPlanner` under the existing GridBased
 planner ID. The planner uses one sparse SE(2) lattice with eight translation
 directions and two in-place rotation directions. In open space it uses
 0.20 m / 20 degree increments; near obstacles or the goal it also expands

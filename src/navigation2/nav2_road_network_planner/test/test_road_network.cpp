@@ -1,9 +1,9 @@
 // Copyright 2026 outdoor_nav contributors. Apache-2.0
-#include "nav2_navfn_planner/road_network.hpp"
+#include "nav2_road_network_planner/road_network.hpp"
 #include <iostream>
 
-namespace road = nav2_navfn_planner::road;
-namespace omni = nav2_navfn_planner::omni;
+namespace road = nav2_road_network_planner::road;
+namespace omni = nav2_omni_astar_planner::omni;
 
 void check(bool condition, const char * message)
 {

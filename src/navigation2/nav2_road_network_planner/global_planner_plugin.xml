@@ -1,0 +1,5 @@
+<library path="nav2_road_network_planner">
+  <class name="nav2_road_network_planner/RoadNetworkPlanner" type="nav2_road_network_planner::RoadNetworkPlanner" base_class_type="nav2_core::GlobalPlanner">
+    <description>Bidirectional road graph A* global planner with Omni A* connectors.</description>
+  </class>
+</library>

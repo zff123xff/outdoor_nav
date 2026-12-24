@@ -1,7 +1,7 @@
 // Copyright 2026 outdoor_nav contributors. Apache-2.0
 #include <gtest/gtest.h>
-#include "nav2_navfn_planner/omni_astar.hpp"
-namespace omni = nav2_navfn_planner::omni;
+#include "nav2_omni_astar_planner/omni_astar.hpp"
+namespace omni = nav2_omni_astar_planner::omni;
 
 TEST(OmniAStar, LateralPassage)
 {
@@ -96,7 +96,7 @@ TEST(OmniAStar, DistanceProofImpliesClearSweep)
 {
   std::vector<unsigned char> data(30*30,0);
   omni::Grid g{data.data(),30,30,0.,0.,.1,true};
-  nav2_navfn_planner::sweep::Hit hit;
+  nav2_util::sweep::Hit hit;
   int proved=0;
   for (int y=7;y<=23;y+=4) for (int x=7;x<=23;x+=4) {
     data[y*30+x]=254;
@@ -109,7 +109,7 @@ TEST(OmniAStar, DistanceProofImpliesClearSweep)
           p.yaw+m.dk*stride*omni::pi/36.};
         if (field.provesFree(p,q,std::hypot(.4,.265))) {
           ++proved;
-          EXPECT_TRUE(nav2_navfn_planner::sweep::segment(g,p,q,.4,.265,hit));
+          EXPECT_TRUE(nav2_util::sweep::segment(g,p,q,.4,.265,hit));
         }
       }
     }

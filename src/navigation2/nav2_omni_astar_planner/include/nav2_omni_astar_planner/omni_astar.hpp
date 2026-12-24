@@ -1,7 +1,7 @@
 // Copyright 2026 outdoor_nav contributors. Apache-2.0
 #pragma once
 
-#include "nav2_navfn_planner/rectangle_sweep.hpp"
+#include "nav2_util/rectangle_sweep.hpp"
 
 #include <array>
 #include <chrono>
@@ -11,8 +11,9 @@
 #include <unordered_map>
 #include <utility>
 
-namespace nav2_navfn_planner::omni
+namespace nav2_omni_astar_planner::omni
 {
+namespace sweep = nav2_util::sweep;
 using sweep::Grid;
 using sweep::Pose;
 using Clock = std::chrono::steady_clock;
@@ -390,4 +391,4 @@ inline Result plan(const Grid & g, Pose start, Pose goal, double a, double b, co
   result.cost=(direct ? 0. : seen.at(chosen).g)+edgeCost(p,result.path.back());
   return result;
 }
-}  // namespace nav2_navfn_planner::omni
+}  // namespace nav2_omni_astar_planner::omni

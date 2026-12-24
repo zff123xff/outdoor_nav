@@ -1,10 +1,10 @@
 // Copyright 2026 outdoor_nav contributors. Apache-2.0
 #include <gtest/gtest.h>
-#include "nav2_navfn_planner/rectangle_sweep.hpp"
+#include "nav2_util/rectangle_sweep.hpp"
 
 namespace
 {
-using namespace nav2_navfn_planner::sweep;
+using namespace nav2_util::sweep;
 struct Scene
 {
   std::vector<unsigned char> cells = std::vector<unsigned char>(60*60, 0);

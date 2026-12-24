@@ -177,7 +177,7 @@ planner_server:
     expected_planner_frequency: 1.0
     planner_plugins: [GridBased]
     GridBased:
-      plugin: "nav2_navfn_planner/OmniAStarPlanner"
+      plugin: "nav2_omni_astar_planner/OmniAStarPlanner"
       min_translation_resolution: 0.1  # m; finest SE(2) lattice (map remains 0.1 m)
       min_rotation_resolution: 0.08726646259971647  # rad; 5 degrees
       coarse_resolution_ratio: 4  # 0.20 m / 20 degrees in open space

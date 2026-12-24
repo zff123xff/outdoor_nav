@@ -1,7 +1,7 @@
 // Copyright 2026 outdoor_nav contributors. Apache-2.0
 #pragma once
 
-#include "nav2_navfn_planner/omni_astar.hpp"
+#include "nav2_omni_astar_planner/omni_astar.hpp"
 #include <fstream>
 #include <functional>
 #include <map>
@@ -10,8 +10,9 @@
 #include <stdexcept>
 #include <string>
 
-namespace nav2_navfn_planner::road
+namespace nav2_road_network_planner::road
 {
+namespace omni = nav2_omni_astar_planner::omni;
 using omni::Pose;
 struct Edge {std::size_t from, to;};
 struct Graph
@@ -263,4 +264,4 @@ inline omni::Result plan(
   }
   return result;
 }
-}  // namespace nav2_navfn_planner::road
+}  // namespace nav2_road_network_planner::road

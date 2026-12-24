@@ -1,0 +1,5 @@
+<library path="nav2_omni_astar_planner">
+  <class name="nav2_omni_astar_planner/OmniAStarPlanner" type="nav2_omni_astar_planner::OmniAStarPlanner" base_class_type="nav2_core::GlobalPlanner">
+    <description>Omnidirectional SE(2) lattice A* global planner with swept rectangle checks.</description>
+  </class>
+</library>

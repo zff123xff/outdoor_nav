@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace nav2_navfn_planner
+namespace nav2_util
 {
 namespace sweep
 {
@@ -127,4 +127,4 @@ inline bool check(const Grid & g, const std::vector<Pose> & path, double a, doub
   return checkOriented(g,tangentPath(path,g.res),a,b,hit);
 }
 }  // namespace sweep
-}  // namespace nav2_navfn_planner
+}  // namespace nav2_util
