@@ -7,7 +7,7 @@ import yaml
 
 def _section(data, namespace, name):
     key = f'/{namespace}/{name}' if namespace else name
-    value = data.get(key, data.get(name, {}))
+    value = data.get(key, data.get(f'/**/{name}', data.get(name, {})))
     if not isinstance(value, dict):
         raise RuntimeError(f'{name} must be a YAML mapping')
     parameters = value.get('ros__parameters', {})
@@ -58,6 +58,30 @@ def _rpy_from_rotation(rotation):
         yaw = math.atan2(-rotation[0][1], rotation[1][1])
     return [roll, pitch, yaw]
 
+
+
+def read_lio_velocity_parameters(path, namespace):
+    """Read only the auxiliary bridge's settings from the shared YAML.
+
+    The navigation YAML contains YAML anchors/aliases used to avoid
+    duplicating controller settings. PyYAML resolves those correctly, but
+    passing the entire file to rclpy as --params-file fails because the ROS
+    parameter parser does not support YAML aliasing. Extract the small bridge
+    section here and pass it as an in-memory parameter dictionary instead.
+    """
+    with open(path, encoding='utf-8') as stream:
+        data = yaml.safe_load(stream) or {}
+    parameters = _section(data, namespace, 'lio_velocity_bridge')
+    receiver = parameters.get('gps_receiver', 1)
+    if isinstance(receiver, bool) or receiver not in (1, 2):
+        raise RuntimeError('lio_velocity_bridge.gps_receiver must be 1 or 2')
+    reference = _vector(
+        parameters.get('base_reference_xyz', [0.0, 0.0, 0.0]),
+        'lio_velocity_bridge.base_reference_xyz', 3)
+    return {
+        'gps_receiver': int(receiver),
+        'base_reference_xyz': reference,
+    }
 
 def read_mounts(path, namespace):
     """Return TF mounts and FAST-LIO's inverse-convention LiDAR extrinsic.
