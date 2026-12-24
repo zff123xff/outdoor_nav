@@ -245,7 +245,8 @@ class Manager(Node):
         if self.source == 'pcd':
             return any(e.node_name == 'lio_backend' for e in endpoints) and self.backend_state in (
                 'waiting_initialpose', 'localization_committed', 'localization_failed',
-                'localization_rejected', 'localization_rejected_initialpose_range')
+                'localization_rejected', 'localization_rejected_initialpose_range',
+                'localization_cleared')
         return any(e.node_name == 'amcl' for e in endpoints)
 
     def initial_pose_ready(self):
