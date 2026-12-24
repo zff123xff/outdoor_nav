@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,14 +17,19 @@ from robot_launch.bringup.real_modes import describe, resolve_options
 
 class GpsLioLaunchSwitchTest(unittest.TestCase):
     def test_mode_defaults_and_legacy(self):
-        self.assertEqual(resolve_options('gps_navigation', {})['use_gps_lio_cloud'], 'false')
-        external = {'use_mid360': 'false'}
+        self.assertEqual(resolve_options('gps_navigation', {})['use_gps_lio_cloud'], 'true')
+        external = {'use_mid360': 'false'}  # old harmless flag migrates
         self.assertEqual(resolve_options('gps_navigation', external)['use_gps_lio_cloud'], 'true')
         self.assertEqual(resolve_options('gps_navigation', {**external, 'use_sim_time': 'true'})['use_gps_lio_cloud'], 'false')
         for mode in ('network_nav', 'lidar_mapping'):
             self.assertEqual(resolve_options(mode, external)['use_gps_lio_cloud'], 'false')
             with self.assertRaises(ValueError):
                 resolve_options(mode, {'use_gps_lio_cloud': 'true'})
+        for name in ('use_go2w_driver', 'use_mid360', 'use_mavros', 'use_foxglove'):
+            for mode in ('gps_navigation', 'lidar_mapping', 'network_nav'):
+                with self.subTest(mode=mode, switch=name), self.assertRaises(ValueError):
+                    resolve_options(mode, {name: 'true'})
+                self.assertNotIn(name, resolve_options(mode, {name: 'false'}))
         with self.assertRaisesRegex(ValueError, 'hardware.launch.py'):
             resolve_options('gps_navigation', {'enable_lio_velocity_aiding': 'false'})
         with self.assertRaises(ValueError):
@@ -41,8 +47,8 @@ class GpsLioLaunchSwitchTest(unittest.TestCase):
 
     def test_shell_rejects_misplaced_switches_before_hardware_access(self):
         for args, expected in (
-            (['--full-stack', 'enable_lio_velocity_aiding:=false'], 'hardware-only'),
-            (['use_gps_lio_cloud:=false'], 'navigation-only'),
+            (['--full-stack'], 'removed'),
+            (['use_gps_lio_cloud:=false'], 'Navigation-only'),
         ):
             result = subprocess.run(['bash', str(ROOT/'launch_real.sh'), *args],
                                     capture_output=True, text=True, check=False)
@@ -60,7 +66,8 @@ class GpsLioLaunchSwitchTest(unittest.TestCase):
                     if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                     and n.targets[0].id == 'configured')
         start.body = start.body[:stop] + [ast.Return(ast.Name(id='cmd', ctx=ast.Load()))]
-        scope = dict(MODES={'gps_navigation', 'network_nav', 'lidar_mapping'}, matches=lambda *_: False)
+        scope = dict(MODES={'gps_navigation', 'network_nav', 'lidar_mapping'}, matches=lambda *_: False,
+                     require_navigation_only_entry=lambda: None)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[start], type_ignores=[])),
                      str(path), 'exec'), scope)
 
@@ -86,7 +93,42 @@ class GpsLioLaunchSwitchTest(unittest.TestCase):
         for mode in ('network_nav', 'lidar_mapping'):
             args = command(mode, True, False)
             self.assertFalse(any('use_gps_lio_cloud' in x or 'enable_lio_velocity_aiding' in x for x in args))
-        self.assertNotIn('enable_lio_velocity_aiding:=true', command('gps_navigation', True))
+        args = command('gps_navigation', True)
+        self.assertIn('navigation_only:=true', args)
+        self.assertFalse(any(x.split(':=')[0] in
+                             ('use_go2w_driver','use_mid360','use_mavros','use_foxglove',
+                              'enable_lio_velocity_aiding') for x in args))
+
+    def test_mixed_install_is_rejected(self):
+        path = ROOT/'src/outdoor_operator/scripts/robot_manager.py'
+        tree = ast.parse(path.read_text())
+        guard = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                     and n.name == 'require_navigation_only_entry')
+        with tempfile.TemporaryDirectory() as tmp:
+            scope = dict(ast=ast, Path=Path, get_package_share_directory=lambda _: tmp)
+            exec(compile(ast.Module(body=[guard], type_ignores=[]), str(path), 'exec'), scope)
+            entry = Path(tmp)/'launch'/'real.launch.py'
+            entry.parent.mkdir()
+            entry.write_text("DeclareLaunchArgument('use_mid360', default_value='true')")
+            with self.assertRaisesRegex(ValueError, 'rebuild robot_launch and outdoor_operator'):
+                scope['require_navigation_only_entry']()
+            entry.write_text((ROOT/'src/robot_launch/launch/real.launch.py').read_text())
+            scope['require_navigation_only_entry']()
+
+    def test_real_modes_cannot_start_hardware_or_foxglove(self):
+        source = ROOT / 'src/robot_launch/robot_launch/bringup'
+        for name in ('point_goal.py', 'lidar_mapping.py', 'network_nav.py'):
+            code = (source/name).read_text()
+            self.assertNotIn('go2w_driver()', code)
+            self.assertNotIn('use_mid360', code)
+            self.assertNotIn('mavros.generate_launch_description', code)
+            tree = ast.parse(code)
+            foxglove_values = [v for n in ast.walk(tree) if isinstance(n, ast.Dict)
+                              for k, v in zip(n.keys, n.values)
+                              if isinstance(k, ast.Constant) and k.value == 'use_foxglove']
+            self.assertEqual(len(foxglove_values), 1)
+            self.assertEqual(ast.literal_eval(foxglove_values[0]), 'false')
+        self.assertNotIn('livox_ros_driver2_node', (source/'nav2.py').read_text())
 
 
 if __name__ == '__main__':

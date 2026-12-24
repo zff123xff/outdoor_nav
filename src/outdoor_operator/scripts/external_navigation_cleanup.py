@@ -63,9 +63,12 @@ def identify(argv, workspace, namespace, cwd):
             and exe.parts[-2] == 'bin' and cwd == workspace):
         values = [a for a in args[4:] if ':=' in a]
         opts = dict(a.split(':=', 1) for a in values)
-        if (len(opts) == len(values) and opts.get('robot_namespace') == namespace and
-                all(opts.get('use_' + k) == 'false'
-                    for k in ('go2w_driver', 'mid360', 'mavros', 'foxglove'))):
+        flags = ('use_go2w_driver', 'use_mid360', 'use_mavros', 'use_foxglove')
+        legacy_navigation_only = all(opts.get(k) == 'false' for k in flags)
+        current_navigation_only = (opts.get('navigation_only') == 'true'
+                                   and all(opts.get(k, 'false') == 'false' for k in flags))
+        if (len(opts) == len(values) and opts.get('robot_namespace') == namespace
+                and (legacy_navigation_only or current_navigation_only)):
             return 'navigation-only launch'
         return None
     if not exe.is_absolute() or '..' in exe.parts or len(exe.parts) < 4 or exe.parts[-3] != 'lib':

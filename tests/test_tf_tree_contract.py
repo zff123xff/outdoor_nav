@@ -10,7 +10,6 @@ def test_ground_tilt_correction_frame_is_removed():
     assert not (ROOT / 'src/robot_launch/robot_launch/ground_tilt_filter.py').exists()
     for relative in (
         'src/robot_launch/robot_launch/bringup/nav2.py',
-        'src/slam/slam_debug_recorder/launch/slam_debug.launch.py',
         'src/robot_launch/config/go2w_nav2.yaml',
     ):
         source = (ROOT / relative).read_text(encoding='utf-8')
@@ -86,7 +85,6 @@ def test_active_fastlio_launch_profiles_share_mount_configuration():
         'src/slam/lio_backend/launch/slam.launch.py',
         'src/slam/FAST_LIO/launch/mapping.launch.py',
         'src/robot_launch/robot_launch/bringup/network_nav.py',
-        'src/slam/slam_debug_recorder/launch/slam_debug.launch.py',
     )
     for relative in paths:
         source = (ROOT / relative).read_text(encoding='utf-8')

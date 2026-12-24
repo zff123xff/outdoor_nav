@@ -4,9 +4,7 @@
 
 本阶段保留 `lio_backend::build_static_map` 的生产判据，不改 FAST-LIO 核心、地图参数或实时局部代价地图输入。新增的逐帧栅格诊断默认关闭，只记录原有计算实际使用的 TF、点数与栅格更新计数。
 
-真机采集使用 `scripts/mapping_diagnostics.sh`：它只接入已经运行的完整映射图，不启动驱动、SLAM、Nav2 或运动控制器；记录前检查必需话题并等待传感器、Odometry、去畸变点云和实时栅格的实际消息。脚本保留调用环境中的 ROS domain 和 DDS 配置，自动发现 Livox namespace，快照节点参数、QoS 与仓库状态，临时打开 FAST-LIO、OccupancyGrid、backend 诊断并在停止时恢复。它也提供运动阶段标记，便于把叠影时刻和慢/快直行、旋转、停稳阶段对齐。
 
-现有 `scripts/debug_record.sh` 的 `slam_debug.launch.py` 启动 Livox 与 FAST-LIO 诊断链；本次采集需要完整映射图提供 `lio_backend`、`slam_occupancy_grid` 和 map TF，因此先由既定系统启动方式运行完整映射，再执行此录包脚本。
 
 ## 射线原点、端点和运动近似
 
@@ -50,22 +48,7 @@
 
 ## 真实机器人采集流程
 
-先确保当前建图链路已经由操作人员按既定流程启动。诊断脚本只验证图和收消息，再开始 rosbag：
-
-```bash
-./scripts/mapping_diagnostics.sh start --output ~/slam_debug_data
-# 按采集流程在每个阶段手动标记，不会发布运动目标：
-./scripts/mapping_diagnostics.sh mark stationary
-./scripts/mapping_diagnostics.sh mark slow_straight
-# 采集结束后安全刷新 rosbag 并恢复诊断参数：
-./scripts/mapping_diagnostics.sh stop
-```
-
-脚本默认从当前 Livox 话题发现 namespace；只有 namespace 已确认时才传 `--namespace <实际名称>`。
-
-录包话题包括原始 Livox 点云与 IMU、`cloud_registered_body`、FAST-LIO Odometry、实时 `slam/occupancy_grid`、`slam/map_pose`、TF/TF static、FAST-LIO/OccupancyGrid/backend 诊断、后端状态，以及存在时的局部 costmap。保存地图时，backend 诊断还会在新 map session 目录输出 `static_voxel_evidence.csv`，记录每个候选体素的 hit/free keyframe ID、邻域保护与保留/清除决策。
-
-建议在一次可复现的行走建图过程中保持正常采集，不为诊断额外启用运动控制器。重点对齐出现叠影时刻前后的：云消息 stamp、`map <- cloud` 和 `map <- lidar` TF、雷达原点移动量、端点包围范围、自由/占用更新量、TF 队列超时/丢弃计数，以及实时栅格变化。不要仅凭 RViz 的最终静态截图判断原因。
+独立采集与离线分析脚本已退役。本文件保留既有几何、话题和数据格式的设计分析；正常导航的诊断参数和消息仍保留。
 
 ## 关键帧持久化格式（设计）
 
@@ -156,48 +139,3 @@ lio_map_rebuild --archive ARCHIVE_DIR --output NEW_MAP_DIR [--verify-only]
 ## 当前真实数据状态
 
 本次检查时，用项目 ROS helper 和继承的 DDS UDP profile 运行 `ros2 topic list --no-daemon --spin-time 5` 只发现 `/parameter_events`、`/rosout`；进程表没有 FAST-LIO、`lio_backend` 或 Livox。没有实际云、TF 或 OccupancyGrid 消息可读，因此尚未采集到真实机器人数据。运行时应使用实际机器人所在环境的 namespace/domain；本机当前设置不应被当作机器人所在 domain。
-
-## 真机采集与本地离线分析操作
-
-采集脚本要在能发现运行中 ROS 2 映射图的机器上执行，通常是机器人 NX。先将本次诊断代码部署并构建到该机器，重启映射节点后再采集。脚本不会启动驱动或控制机器人。若本地电脑能稳定访问相同 ROS domain，也可以在本地采集，但高流量点云会经过网络写入本地磁盘。推荐在机器人本机录包，停止后再把整个测试目录复制回本地分析。
-
-NX 目前使用 `install/local_setup.bash` 的旧工作区时，采集脚本会从 `/opt/ros/humble/setup.bash` 加载 ROS，再加载工作区 overlay；有 `install_nx` 和有效 NX 配置时则使用 `deploy/nx/env.sh`。两种路径都保留当前 shell 已设置的 ROS domain 和 DDS 变量。若采集脚本是在本地静态检查后又更新过，应先从开发机同步最新版脚本到 NX 的 `scripts/` 目录；离线分析脚本留在本地运行。
-
-映射和 map_editor 按日常流程启动后，在 NX 工作区运行以下命令：
-
-    ./scripts/mapping_diagnostics.sh start --output ~/slam_debug_data
-    ./scripts/mapping_diagnostics.sh mark stationary
-
-每当实际进入一个阶段时，单独运行对应的 mark 命令，不要一次性连续执行所有阶段标签：
-
-    ./scripts/mapping_diagnostics.sh mark slow_straight
-    ./scripts/mapping_diagnostics.sh mark fast_straight
-    ./scripts/mapping_diagnostics.sh mark slow_rotate
-    ./scripts/mapping_diagnostics.sh mark fast_rotate
-    ./scripts/mapping_diagnostics.sh mark normal_gait
-    ./scripts/mapping_diagnostics.sh mark stopped
-    ./scripts/mapping_diagnostics.sh mark loop_closure
-    ./scripts/mapping_diagnostics.sh mark save_map
-    ros2 service call /robot_1/optimize_and_save_map std_srvs/srv/Trigger '{}'
-    ./scripts/mapping_diagnostics.sh stop
-
-只在对应阶段开始时执行一次 mark；阶段命令只发标签，不发运动目标。可用 ./scripts/mapping_diagnostics.sh status 查看采集进程。开始时脚本会自动推断 namespace、检查必需话题确实收到消息、保存节点参数、QoS 信息和 Git 状态，并在采集期间打开诊断参数；停止时会中断并刷新 rosbag、恢复原参数、复制最新保存地图并记录 bag/csv 磁盘大小。每次测试目录位于 ~/slam_debug_data/map_diagnostics_YYYYmmdd_HHMMSS/。如果 start 使用了自定义 --output，后续 mark/status/stop 要加 --session 并传入脚本打印的目录。
-
-示例中的 robot_1 要替换成实际 namespace。loop_closure 标签表示操作人员正在回到已建区域；当前后端没有在线回环，实际候选回环检测与 Ceres 只在 optimize_and_save_map 服务调用期间运行。save_map 标签应紧接着服务调用前记录；服务返回后再 stop，脚本才能复制本次最终 PCD/PGM/YAML 和体素证据。
-
-停止后将整个 map_diagnostics_YYYYmmdd_HHMMSS 目录复制到本地。在本地工作区运行基础分析：
-
-    python3 scripts/analyze_mapping_diagnostics.py /path/to/map_diagnostics_YYYYmmdd_HHMMSS
-
-如果本地有 ROS 2 Python 环境和 rosbag2_py，脚本还会读取 bag 中关键帧云，关联 after-Ceres 位姿并比较 cloud_registered_body 与经图优化校正的 cloud_registered。对已知静态墙面，可指定 map 坐标系中的 XY 区域；可选指定 Z 高度范围，按测试阶段拟合平面并比较残差：
-
-    python3 scripts/analyze_mapping_diagnostics.py /path/to/map_diagnostics_YYYYmmdd_HHMMSS \
-      --wall-box X_MIN Y_MIN X_MAX Y_MAX --wall-z-range Z_MIN Z_MAX
-
-分析结果写入 session/analysis/。report.md 和 metric_summary.json 汇总 P50/P95/P99/最大值及最大值时间戳；frame_correlations.csv 和 anomalies.csv 列出关联帧及逐帧异常；scan_imu_coverage.png、motion_map_correction.png、wall_thickness_by_stage.png 展示时间覆盖及运动阶段对照；pcd_grid_comparison.* 和 pcd_grid_overlay.png 比较 PCD 与当前保存 PGM 的 XY 投影；keyframe_sampling.csv、static_voxel_summary.json、static_voxel_excluded_candidates.csv 审计 1 m/0.25 rad 选帧与原有 3-hit 体素筛选；loop_ndt_candidates.csv 汇总保存服务触发的 NDT 候选。
-
-普通 Python 环境可汇总 JSONL/CSV。PCD/PGM 图形对照需要 NumPy 和 Matplotlib；bag 点云几何比较及平面拟合需要与录制 ROS 2 发行版相同的 Python ROS 环境；安装 SciPy 时还会计算 body/registered 点云最近邻距离。缺少可选依赖时，基础日志统计仍会输出，并在报告中说明跳过项。
-
-磁盘开销主要来自 MID360 原始点云/IMU 和两路逐扫描注册点云；不会录制累积型 FAST-LIO Laser_map。实际吞吐取决于点数、DDS 实现和机器人运动时的点云大小；本次用量记录在 meta/storage_size.txt。先查看 meta/environment.txt 的空闲空间，并用短采集测量每分钟实际字节数，再规划完整测试容量。当前 SQLite bag 未启用压缩，不要假设固定压缩率。诊断 JSONL 通过有界队列在独立线程落盘，写入或队列丢弃统计在 csv/writer_status.json。
-
-FAST-LIO、occupancy、backend 和 map_editor 的 diagnostics_enabled 默认均为 false；关闭时不发布逐帧诊断事件，也不执行额外 TF 查询。采集脚本需要手动启动，所以默认映射启动不会写 rosbag 或诊断文件。关闭路径仍保留少量参数分支检查，不宣称指令级零开销。

@@ -48,15 +48,15 @@ flowchart LR
 - **栅格导出**：建图模式调用 `/<ns>/optimize_and_save_map` 后，在新地图目录内同步保存 `map.pgm` 与 `map.yaml`；要求实时栅格已有有效观测。编辑器“保存建图成果”按钮调用该服务。导出的是当前实时栅格，不会在后端最终位姿图优化后重投影全部历史扫描；发生回环校正时，应检查它与优化 PCD 的对齐情况。
 - **地图编辑器**：工作区内的 `map_editor` 订阅上述两个话题，显示实时 2D 栅格、机器人位置/朝向和栅格原点。橙色十字与状态栏中的原点是 `OccupancyGrid.info.origin`，不是 GPS 地理原点。编辑器独立启动，当前未做真机 GUI 数据验证。
 
-Livox ROS 2 驱动、FAST-LIO、后端、Nav2 栅格规划器及导航器已在当前工作区构建。`lio_backend/slam.launch.py` 在已有 MID360 输入下组合建图/定位后端与 2D 栅格转换节点。`launch_real.sh --full-stack nav_mode:=...` 保留命令行直接启动完整链路；地图模式通过 `NavigateToPose`/`goal_pose` 接收目标。尚未进行真机定位、规划和运动验证。
+Livox ROS 2 驱动、FAST-LIO、后端、Nav2 栅格规划器及导航器已在当前工作区构建。`lio_backend/slam.launch.py` 在已有 MID360 输入下组合建图/定位后端与 2D 栅格转换节点。`real.launch.py nav_mode:=...` 仅启动导航，硬件必须已启动；地图模式通过 `NavigateToPose`/`goal_pose` 接收目标。尚未进行真机定位、规划和运动验证。
 
 ```bash
 bash launch_real.sh robot_namespace:=robot_1
 ros2 launch map_editor map_editor.launch.py robot_namespace:=robot_1
 
-# 命令行完整启动的备选方式（不要与上面的硬件进程同时启动）
-bash launch_real.sh --full-stack nav_mode:=lidar_mapping map_output_dir:=/maps/sessions
-bash launch_real.sh --full-stack nav_mode:=network_nav map_directory:=/maps/site_a map_source:=pcd
+# 硬件启动后，可绕过前端直接启动导航（勿与 Operator 管理的导航并行）
+ros2 launch robot_launch real.launch.py navigation_only:=true nav_mode:=lidar_mapping map_output_dir:=/maps/sessions
+ros2 launch robot_launch real.launch.py navigation_only:=true nav_mode:=network_nav map_directory:=/maps/site_a map_source:=pcd
 ```
 
 在新地图坐标系中执行给定矩形搜索（`coordinate_mode=1` 即 ENU）：

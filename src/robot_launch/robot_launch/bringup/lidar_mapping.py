@@ -90,8 +90,7 @@ def generate_launch_description():
         ComponentSource(nav2.generate_launch_description),
         launch_arguments={
             'robot_namespace': ns, 'params_file': params,
-            'use_mid360': LaunchConfiguration('use_mid360'),
-            'use_foxglove': LaunchConfiguration('use_foxglove'),
+            'use_foxglove': 'false',
             'nav_cmd_vel_topic': 'cmd_vel_nav_raw', 'odom_topic': 'odom',
             'use_static_map_odom': 'false', 'use_nav2_input_bridge': 'true',
             'input_odom_topic': 'Odometry', 'input_odom_fallback_topic': '',
@@ -112,13 +111,9 @@ def generate_launch_description():
         DeclareLaunchArgument('map_output_dir', default_value=''),
         DeclareLaunchArgument('pcd_only', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('enable_area_search', default_value='true', choices=['true', 'false']),
-        DeclareLaunchArgument('use_mid360', default_value='true'),
-        DeclareLaunchArgument('use_go2w_driver', default_value='true'),
-        DeclareLaunchArgument('use_foxglove', default_value='true'),
         DeclareLaunchArgument('area_search_config', default_value=os.path.join(
             get_package_share_directory('co_search_nav'), 'config', 'area_search.yaml')),
         OpaqueFunction(function=_validate_inputs),
-        real_common.go2w_driver(),
         nav2_launch,
         lio_launch,
         OpaqueFunction(function=_map_to_odom_adapter),

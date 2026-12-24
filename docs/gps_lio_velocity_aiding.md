@@ -26,8 +26,8 @@ navigation to select its obstacle cloud, not to start/stop a LIO. Neither
 switch enables FCU velocity streaming.
 
 For manual `real.launch.py`, `use_gps_lio_cloud:=auto` defaults to true in
-physical GPS navigation with an external MID360 (`use_mid360:=false`) and
-false for legacy embedded-MID360/simulated runs and LiDAR modes. Explicit
+physical GPS navigation (hardware is always external) and
+false for simulated runs and LiDAR modes. Explicit
 `use_gps_lio_cloud:=true` selects the running hardware auxiliary; no fallback
 if it is missing. To keep the auxiliary active but use legacy GPS deskew,
 set only Operator's `use_gps_lio_cloud:=false`. To disable the auxiliary as

@@ -200,7 +200,7 @@ root: ros2 topic echo /robot_1/robot_task_status --once   → 立即收到 task_
 
 原因：root 创建的 FastDDS 共享内存段 `nhy` 打不开，而 UDP 发现照常，所以“看得见节点、收不到数据”。
 **推论**：所有排障命令、以及发任务的脚本，都要用与导航栈**相同用户**（root）执行；否则会把
-“收不到反馈”误判成“任务没执行”。`scripts/dev/check_task_ingress.sh` 在 nhy 下同样会误报。
+“收不到反馈”误判成“任务没执行”。独立入口巡检脚本已移除；该历史现象仍适用于 ROS CLI 检查。
 
 ### 3.2 其它
 

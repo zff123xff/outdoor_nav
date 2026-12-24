@@ -47,6 +47,11 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(identify(args,self.workspace,self.ns,self.workspace),'navigation-only launch')
         self.assertIsNone(identify(args[:-1],self.workspace,self.ns,self.workspace))
         self.assertIsNone(identify(args+['use_mavros:=true'],self.workspace,self.ns,self.workspace))
+        current = args[:6] + ['navigation_only:=true']
+        self.assertEqual(identify(current,self.workspace,self.ns,self.workspace),'navigation-only launch')
+        self.assertIsNone(identify(current[:-1],self.workspace,self.ns,self.workspace))
+        self.assertIsNone(identify(current+['use_mid360:=true'],self.workspace,self.ns,self.workspace))
+        self.assertIsNone(identify(current,self.workspace,'robot_2',self.workspace))
 
     def test_other_workspace_and_name(self):
         a = self.node('nav2_controller','controller_server','controller_server')

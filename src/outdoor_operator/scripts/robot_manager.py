@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Operator RPC server. Own only its child launch group; never accept arbitrary shell."""
+import ast
 import fcntl
 import json
 import math
@@ -14,6 +15,7 @@ import xml.etree.ElementTree as ET
 
 import rclpy
 from action_msgs.msg import GoalStatus
+from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid
 from nav2_msgs.action import NavigateToPose, FollowPath, ComputePathToPose
@@ -45,6 +47,18 @@ NAV_NODES = {'controller_server', 'planner_server', 'net_navigator',
              'navigation_velocity_gate', 'twist_mux', 'area_search_co_search',
              'auto_set_gp_origin', 'mavros_odom_relay', 'localization_readiness'} | set(NAV_EXECUTABLES)
 BUSY = {'checking', 'sending', 'active', 'canceling'}
+
+
+def require_navigation_only_entry():
+    # Avoid a mixed-install startup: an older real.launch.py defaults to
+    # spawning hardware if the new Manager omits the four legacy flags.
+    entry = Path(get_package_share_directory('robot_launch')) / 'launch' / 'real.launch.py'
+    tree = ast.parse(entry.read_text(encoding='utf-8'), filename=str(entry))
+    if not any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+               and node.func.id == 'DeclareLaunchArgument' and node.args
+               and isinstance(node.args[0], ast.Constant)
+               and node.args[0].value == 'navigation_only' for node in ast.walk(tree)):
+        raise ValueError('Installed robot_launch is not navigation-only; rebuild robot_launch and outdoor_operator together')
 
 
 def number(args, key, default=None):
@@ -267,10 +281,10 @@ class Manager(Node):
         mode = args.get('mode')
         if mode not in MODES:
             raise ValueError('Unsupported navigation mode')
+        require_navigation_only_entry()
         cmd = ['ros2', 'launch', 'robot_launch', 'real.launch.py',
                'nav_mode:=' + mode, 'robot_namespace:=' + self.ns,
-               'use_go2w_driver:=false', 'use_mid360:=false',
-               'use_foxglove:=false', 'use_sim_time:=false', 'mqtt:=false', 'use_mavros:=false']
+               'navigation_only:=true', 'use_sim_time:=false', 'mqtt:=false']
         if mode == 'gps_navigation':
             if self.count_publishers('/' + self.ns + '/mavros/odom') != 1:
                 raise ValueError('GPS mode requires exactly one external MAVROS odometry publisher')

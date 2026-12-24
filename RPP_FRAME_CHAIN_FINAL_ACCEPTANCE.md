@@ -44,7 +44,7 @@ python3 tests/rpp_action_stop.py
 
 ## 真机验收清单（未执行）
 
-在已授权设备上设置 NS 为实际机器人名称，无前导斜线。使用上面的环境，先检查当前 domain、时钟、实际 frame 和发布者。记录脚本 Ctrl+C 正常结束。
+在已授权设备上设置 NS 为实际机器人名称，无前导斜线。使用上面的环境，先检查当前 domain、时钟、实际 frame 和发布者。历史录包脚本已退役，以下保留直接 ROS 检查命令。
 
 ```bash
 ros2 topic list --no-daemon --spin-time 5
@@ -53,7 +53,6 @@ ros2 topic info -v "/$NS/cmd_vel"
 timeout 6 ros2 topic echo --once "/$NS/odom" nav_msgs/msg/Odometry --qos-reliability best_effort
 timeout 6 ros2 run tf2_ros tf2_echo "$NS/map" "$NS/odom"
 timeout 6 ros2 run tf2_ros tf2_echo "$NS/odom" "$NS/base_link"
-bash scripts/record_rpp_acceptance.sh "$NS"
 ```
 
 1. 静止检查定位、有效 TF、Controller active、无遥控抢占和唯一复用输出。按实际 PID 核对 /proc/PID/exe、maps 中 controller_server、RPP、nav2_util、costmap 来源。

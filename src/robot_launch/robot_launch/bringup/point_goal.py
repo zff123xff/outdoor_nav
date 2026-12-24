@@ -3,7 +3,7 @@
 Selected lazily by real.launch.py; indoor and road modes never include it.
 """
 from robot_launch.bringup.source import ComponentSource
-from robot_launch.bringup import mavros, nav2, pipeline, real_common
+from robot_launch.bringup import nav2, pipeline, real_common
 
 
 import os
@@ -12,7 +12,6 @@ from yolo_detector.targets import DEFAULT_TARGETS_FILE
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction
-from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
 
 
@@ -32,35 +31,6 @@ def generate_launch_description():
         default_value="true",
         description="Read-only FCU-to-navigation origin alignment (false only for already aligned simulation odometry).",
     )
-    declare_fcu_url = DeclareLaunchArgument(
-        "fcu_url",
-        default_value="/dev/ttyACM0:230400",
-        description="MAVROS FCU URL.",
-    )
-    declare_use_mid360 = DeclareLaunchArgument(
-        "use_mid360",
-        default_value="true",
-        description="Launch Livox MID360 driver.",
-    )
-    declare_use_foxglove = DeclareLaunchArgument(
-        "use_foxglove",
-        default_value="true",
-        description="Start foxglove_bridge for Foxglove Studio.",
-    )
-    declare_use_go2w_driver = DeclareLaunchArgument(
-        "use_go2w_driver",
-        default_value="true",
-        description="Launch go2w_driver (connects to the real dog). Set false "
-                    "for HIL simulation — the simulator consumes /{ns}/cmd_vel "
-                    "directly.",
-    )
-    declare_use_mavros = DeclareLaunchArgument(
-        "use_mavros",
-        default_value="false",
-        description="Launch mavros (connects to the real FCU). Set false for "
-                    "HIL simulation — the simulator publishes "
-                    "/{ns}/mavros/odom itself.",
-    )
     declare_mqtt = DeclareLaunchArgument(
         "mqtt", default_value="false",
         description="Enable MQTT task input together with the task pipeline.",
@@ -70,39 +40,17 @@ def generate_launch_description():
     declare_mqtt_passwd = DeclareLaunchArgument("mqtt_passwd", default_value="")
 
     ns = LaunchConfiguration("robot_namespace")
-    fcu_url = LaunchConfiguration("fcu_url")
     use_auto_origin = LaunchConfiguration("use_auto_origin")
-    use_mid360 = LaunchConfiguration("use_mid360")
-    use_foxglove = LaunchConfiguration("use_foxglove")
-    use_go2w_driver = LaunchConfiguration("use_go2w_driver")
-    use_mavros = LaunchConfiguration("use_mavros")
     mqtt = LaunchConfiguration("mqtt")
-
-    go2w_driver_launch = real_common.go2w_driver()
-
-    mavros_pluginlists_yaml = os.path.join(robot_launch_share, "config", "mavros_pluginlists.yaml")
-
-    mavros_launch = IncludeLaunchDescription(
-        ComponentSource(mavros.generate_launch_description),
-        launch_arguments={
-            "robot_namespace": ns,
-            "fcu_url": fcu_url,
-            "pluginlists_yaml": mavros_pluginlists_yaml,
-        }.items(),
-        # Skipped in HIL simulation: the simulator publishes /{ns}/mavros/odom
-        # (and optionally the mavros global topics) itself.
-        condition=IfCondition(use_mavros),
-    )
 
     nav2_launch = GroupAction(actions=[IncludeLaunchDescription(
         ComponentSource(nav2.generate_launch_description),
         launch_arguments={
             "robot_namespace": ns,
             "params_file": nav2_params_file,
-            "use_mid360": use_mid360,
             "use_gps_deskew": "true",
             "use_gps_lio_cloud": LaunchConfiguration("use_gps_lio_cloud"),
-            "use_foxglove": use_foxglove,
+            "use_foxglove": "false",
             "nav_cmd_vel_topic": "cmd_vel_nav_raw",
             # Sole reliable odom and TF output from the same aligned pose.
             "input_odom_topic": "mavros/odom",
@@ -144,11 +92,6 @@ def generate_launch_description():
             DeclareLaunchArgument("use_sim_time", default_value="false"),
             declare_params_file,
             declare_use_auto_origin,
-            declare_fcu_url,
-            declare_use_mid360,
-            declare_use_foxglove,
-            declare_use_go2w_driver,
-            declare_use_mavros,
             DeclareLaunchArgument("use_gps_lio_cloud", default_value="false"),
             declare_mqtt,
             declare_address,
@@ -157,8 +100,6 @@ def generate_launch_description():
             DeclareLaunchArgument("yolo_targets_file", default_value=DEFAULT_TARGETS_FILE),
             DeclareLaunchArgument("inspection_search_mode", default_value="false",
                                   description="143 simulation observation: search, pause, visit and resume"),
-            go2w_driver_launch,
-            mavros_launch,
             nav2_launch,
             coordination_launch,
             task_pipeline_launch,

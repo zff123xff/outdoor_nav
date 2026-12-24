@@ -1,4 +1,4 @@
-"""Select one physical navigation composition before creating hardware actions."""
+"""Select one navigation composition; hardware and Operator are separate."""
 import importlib
 import os
 
@@ -6,13 +6,12 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
-from robot_launch.bringup.real_modes import MODES, describe, get_mode, require_ready, resolve_options
+from robot_launch.bringup.real_modes import MODES, describe, get_mode, require_ready, resolve_options, EXTERNAL_SWITCHES
 from robot_launch.bringup.source import ComponentSource
 
 
 MODE_ARGUMENTS = (
-    'robot_namespace', 'localization_source', 'use_go2w_driver', 'use_mid360',
-    'use_foxglove', 'use_mavros', 'use_auto_origin', 'mqtt', 'inspection_search_mode',
+    'robot_namespace', 'localization_source', 'use_auto_origin', 'mqtt', 'inspection_search_mode',
     'enable_area_search', 'pcd_only', 'use_sim_time', 'use_gps_lio_cloud',
 )
 
@@ -24,6 +23,10 @@ def bringup(context):
     name = LaunchConfiguration('nav_mode').perform(context)
     mode = get_mode(name)
     options = {key: LaunchConfiguration(key).perform(context) for key in MODE_ARGUMENTS}
+    # Reject old hardware-enabling arguments. A false value remains harmless
+    # for old navigation-only commands during deployment migration.
+    options.update({k: context.launch_configurations[k] for k in EXTERNAL_SWITCHES
+                    if k in context.launch_configurations})
     resolved = resolve_options(name, options)
     summary = describe(name, resolved)
     if LaunchConfiguration('describe_mode').perform(context).lower() == 'true':
@@ -44,21 +47,18 @@ def generate_launch_description():
         DeclareLaunchArgument('describe_mode', default_value='false', choices=['true', 'false'],
                               description='Print selected components and return without creating nodes.'),
         DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
+        DeclareLaunchArgument('navigation_only', default_value='true', choices=['true'],
+                              description='Process ownership marker; this entry never launches hardware.'),
         DeclareLaunchArgument('use_sim_time', default_value='false', choices=['true', 'false'],
                               description='Use /clock for simulation; keep false on the real robot.'),
         DeclareLaunchArgument('localization_source', default_value='auto'),
         DeclareLaunchArgument('params_file', default_value=os.path.join(share, 'config', 'go2w_nav2.yaml'),
                               description='Existing GPS navigation YAML; LiDAR profiles are not integrated yet.'),
-        DeclareLaunchArgument('use_mavros', default_value='auto'),
         DeclareLaunchArgument('use_gps_lio_cloud', default_value='auto', choices=['auto', 'true', 'false'],
                               description='GPS only: select the existing hardware auxiliary cloud. '
                                           'Auto selects it for physical navigation with external MID360.'),
         DeclareLaunchArgument('use_auto_origin', default_value='auto',
                               description='Read-only GPS origin alignment; false only for prealigned simulation odometry.'),
-        DeclareLaunchArgument('use_mid360', default_value='true'),
-        DeclareLaunchArgument('use_go2w_driver', default_value='true'),
-        DeclareLaunchArgument('use_foxglove', default_value='true'),
-        DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
         DeclareLaunchArgument('mqtt', default_value='false'),
         DeclareLaunchArgument('address', default_value='tcp://127.0.0.1:1883'),
         DeclareLaunchArgument('mqtt_username', default_value=''),

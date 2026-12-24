@@ -122,8 +122,9 @@ reuses a `map.yaml` in the selected map directory; if it is absent, startup
 generates a planning grid from the optimized PCD. Live LiDAR clouds
 supply local avoidance.
 
-For command-line full-stack operation use `bash launch_real.sh --full-stack
-nav_mode:=...` instead of the hardware-only process.
+For command-line navigation, start hardware separately, then use
+`ros2 launch robot_launch real.launch.py nav_mode:=... navigation_only:=true`.
+Do not run it alongside editor-owned navigation.
 
 For the `outdoor_nav_sim` HIL environment, start only its sensor/actuator
 simulator (do not start a second navigation stack), then launch the editor

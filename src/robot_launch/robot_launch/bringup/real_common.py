@@ -1,21 +1,10 @@
 """Reusable physical motion components; constructing these does not launch LIO."""
 from launch.actions import IncludeLaunchDescription
-from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
-
-
-def go2w_driver():
-    # Lazy package resolution allows external-driver/HIL configurations.
-    return IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(PathJoinSubstitution([
-            FindPackageShare('go2w_driver'), 'launch', 'go2w_driver.launch.py'])),
-        launch_arguments={'robot_namespace': LaunchConfiguration('robot_namespace')}.items(),
-        condition=IfCondition(LaunchConfiguration('use_go2w_driver')),
-    )
 
 
 def twist_mux():

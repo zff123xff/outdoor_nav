@@ -28,15 +28,12 @@ class Mode:
 
 
 COMMON = (
-    Component('go2w_driver', 'cmd_vel -> /api/sport/request', switch='use_go2w_driver'),
-    Component('mid360_driver', 'single physical lidar driver', switch='use_mid360'),
     Component('base_link_to_lidar_tf', 'unique lidar mount TF'),
     Component('base_link_to_camera_tf', 'optional camera mount from navigation YAML'),
     Component('controller_server + local_costmap', 'single FollowPath server and obstacle map'),
     Component('lifecycle_manager_navigation', 'activate only this mode lifecycle nodes'),
     Component('twist_mux', 'cmd_vel_nav / cmd_vel_remote -> cmd_vel'),
     Component('remote_override', 'control/body_cmd -> cmd_vel_remote'),
-    Component('foxglove_bridge', 'read-only visualization', switch='use_foxglove'),
 )
 NEW_COORDINATION = (
     Component('localization_readiness', 'odom / TF / cloud freshness', 'implemented'),
@@ -49,7 +46,6 @@ MODES = {
         'gps_navigation', 'robot_launch.bringup.point_goal', 'mavros',
         COMMON + NEW_COORDINATION[:2] + (
             Component('map_to_odom_tf', 'GPS navigation frame alignment from existing bridge'),
-            Component('mavros + mavros_global_rate', 'FCU transport and GPS stream request', switch='use_mavros'),
             Component('nav2_input_bridge', 'sole reliable odom and odom -> base_link TF; GPS goal conversion'),
             Component('GPS auxiliary cloud (fast_lio_gps)', 'consume the hardware-owned cloud; does not control the auxiliary process', switch='use_gps_lio_cloud'),
             Component('lidar_deskew', 'FCU odometry motion compensation when hardware LIO cloud is not selected; real mode only, configurable in YAML', switch='!use_gps_lio_cloud'),
@@ -103,8 +99,8 @@ MODES = {
 
 # GPS mode uses the gate with legacy task admission; new modes also require
 # an exclusive coordinator lease once their primitive executors are integrated.
+EXTERNAL_SWITCHES = ('use_go2w_driver', 'use_mid360', 'use_mavros', 'use_foxglove')
 SWITCH_DEFAULTS = {
-    'use_go2w_driver': True, 'use_mid360': True, 'use_foxglove': True,
     'mqtt': False, 'inspection_search_mode': False, 'use_sim_time': False,
 }
 
@@ -122,26 +118,26 @@ def resolve_options(name, options):
     if 'enable_lio_velocity_aiding' in options:
         raise ValueError('enable_lio_velocity_aiding belongs to hardware.launch.py; '
                          'use use_gps_lio_cloud for GPS navigation')
-    resolved = dict(options)
+    for key in EXTERNAL_SWITCHES:
+        if str(options.get(key, 'false')).lower() != 'false':
+            raise ValueError(f'{key} is no longer a navigation switch; start hardware/Operator separately')
+    resolved = {k: v for k, v in options.items() if k not in EXTERNAL_SWITCHES}
     ns = str(options.get('robot_namespace', 'robot_1')).strip('/')
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*', ns):
         raise ValueError('robot_namespace must be a nonempty valid ROS namespace')
     resolved['robot_namespace'] = ns
-    for key, default in {**SWITCH_DEFAULTS, 'use_mavros': False,
-                         'use_auto_origin': name == 'gps_navigation'}.items():
+    for key, default in {**SWITCH_DEFAULTS, 'use_auto_origin': name == 'gps_navigation'}.items():
         value = str(options.get(key, 'auto')).lower()
         if value == 'auto':
             value = str(default).lower()
         if value not in ('true', 'false'):
             raise ValueError(f'{key} must be true or false (or auto for mode defaults)')
         resolved[key] = value
-    # Operator owns navigation only, so its MID360 is external. Legacy
-    # full-stack (embedded MID360) and simulated runs have no hardware LIO
-    # to consume by default. Never select it for mapping/network modes.
+    # Every real navigation composition has external hardware; simulated
+    # and mapping/network modes do not select the GPS auxiliary cloud.
     cloud = str(options.get('use_gps_lio_cloud', 'auto')).lower()
     if cloud == 'auto':
         cloud = str(name == 'gps_navigation'
-                    and resolved['use_mid360'] == 'false'
                     and resolved['use_sim_time'] == 'false').lower()
     if cloud not in ('true', 'false'):
         raise ValueError('use_gps_lio_cloud must be true, false or auto')
@@ -153,7 +149,7 @@ def resolve_options(name, options):
         raise ValueError(f'{name} requires localization_source={mode.localization}')
     resolved['localization_source'] = mode.localization
     if name != 'gps_navigation':
-        for key in ('use_mavros', 'use_auto_origin', 'inspection_search_mode', 'use_gps_lio_cloud'):
+        for key in ('use_auto_origin', 'inspection_search_mode', 'use_gps_lio_cloud'):
             if resolved[key] == 'true':
                 raise ValueError(f'{key}=true is not supported in {name}; localization/legacy tasks must not overlap')
     return resolved

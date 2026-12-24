@@ -7,7 +7,7 @@ The node subscribes to:
 - `/{ns}/lio_degeneracy` → `degeneracy.csv`
 - `/{ns}/lio_debug_info` → `gating.csv`, `zupt.csv`, and the query columns of
   `time_sync.csv` (published by FAST-LIO when `publish_debug_info=true`; the
-  debug launch enables it)
+  debug publisher is explicitly enabled)
 - `/{ns}/Odometry` → `odom.csv`
 - `/lf/sportmodestate` → `time_sync.csv` (raw timing + timeout rows)
 
@@ -22,8 +22,7 @@ ros2 run slam_debug_recorder slam_debug_recorder --ros-args \
   -p sport_topic:=/lf/sportmodestate
 ```
 
-Or use the full recorder (`scripts/debug_record.sh`), which also handles the
-minimal SLAM launch, rosbag, metadata and graceful shutdown.
+The independent diagnostic launch/recording scripts have been retired. This package remains a passive CSV subscriber; it never starts hardware or navigation.
 
 ## Parameters
 
@@ -44,9 +43,7 @@ minimal SLAM launch, rosbag, metadata and graceful shutdown.
 
 The package ships `rviz/pose_debug.rviz`, a debug-specific RViz config that
 shows the namespaced TF (`odom -> base_link`), `/Odometry`, the `/path`
-trajectory and `/cloud_registered`. `scripts/debug_record.sh start --rviz`
-starts it as a separate process; `scripts/debug_record.sh view` attaches it to
-a running session without touching the recording.
+trajectory and `/cloud_registered`. This configuration is retained for existing recordings.
 
 CSV schemas and the directory layout are documented in
 [`docs/debug_record.md`](../../../docs/debug_record.md).

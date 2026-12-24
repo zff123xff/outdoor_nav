@@ -65,25 +65,25 @@ ros2 launch map_editor map_editor.launch.py robot_namespace:=robot_1
 
 ### 命令行直接启动
 
-需要绕过前端时，`--full-stack` 会同时启动所选导航组件和真机驱动，不要与独立硬件启动重复运行。
+先通过硬件服务或 `bash launch_real.sh` 启动硬件。需要绕过前端时，停止 Operator 管理的导航任务后，可直接启动纯导航入口；不会启动任何硬件或 Foxglove。
 
 ```bash
 # GPS 导航
-bash launch_real.sh --full-stack nav_mode:=gps_navigation robot_namespace:=robot_1
+ros2 launch robot_launch real.launch.py navigation_only:=true nav_mode:=gps_navigation robot_namespace:=robot_1
 
 # 新建 LiDAR 地图，并设置输出目录
-bash launch_real.sh --full-stack nav_mode:=lidar_mapping robot_namespace:=robot_1 \
+ros2 launch robot_launch real.launch.py navigation_only:=true nav_mode:=lidar_mapping robot_namespace:=robot_1 \
   map_output_dir:=/data/maps/sessions
 
 # 基于旧图增量更新，输出仍写入新的地图版本目录
-bash launch_real.sh --full-stack nav_mode:=lidar_mapping robot_namespace:=robot_1 \
+ros2 launch robot_launch real.launch.py navigation_only:=true nav_mode:=lidar_mapping robot_namespace:=robot_1 \
   map_path:=/data/maps/site_a/optimized_map.pcd map_output_dir:=/data/maps/sessions
 
 # 室内地图导航；map_source 可用 auto、pcd 或 grid
-bash launch_real.sh --full-stack nav_mode:=network_nav robot_namespace:=robot_1 \
+ros2 launch robot_launch real.launch.py navigation_only:=true nav_mode:=network_nav robot_namespace:=robot_1 \
   map_directory:=/data/maps/site_a map_source:=pcd
 # 已有 PCT 层析地图时，直接在多层栅格上全局规划
-bash launch_real.sh --full-stack nav_mode:=network_nav robot_namespace:=robot_1 \
+ros2 launch robot_launch real.launch.py navigation_only:=true nav_mode:=network_nav robot_namespace:=robot_1 \
   map_directory:=/data/maps/site_a map_source:=pcd tomogram_path:=site_a_go2.pickle
 ```
 

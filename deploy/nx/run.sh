@@ -49,6 +49,6 @@ case "$mode" in
   ;;
  nav)
   exec ros2 launch robot_launch real.launch.py \
-    robot_namespace:="$ROBOT_NAMESPACE" fcu_url:="$FCU_URL" use_foxglove:=false "$@"
+    robot_namespace:="$ROBOT_NAMESPACE" navigation_only:=true "$@"
   ;;
 esac

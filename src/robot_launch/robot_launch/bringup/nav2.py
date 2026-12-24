@@ -1,4 +1,4 @@
-"""Go2W Nav2 stack: nav2_input_bridge + controller_server + straight_planner + Livox MID360."""
+"""Go2W Nav2 stack: nav2_input_bridge + controller_server + straight_planner; inputs are external."""
 
 import os
 import math
@@ -10,10 +10,9 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, SetLaunchConfiguration
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, TextSubstitution, PathJoinSubstitution, PythonExpression
+from launch.substitutions import LaunchConfiguration, TextSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
-from launch_ros.substitutions import FindPackageShare
 from robot_launch.bringup.tf_extrinsics import read_mounts
 
 
@@ -35,7 +34,7 @@ def _rewrite_param_value(param_name, value, prefix):
       prefix WITHOUT a leading slash (tf2 rejects "/robot_a/map" in lookups;
       only "robot_a/map" works). Absolute values are left alone.
     - Root-level topic values starting with /livox/: the Livox driver is
-      launched inside /{ns}/ (see mid360_driver below), so its topics move
+      launched inside /{ns}/ by hardware.launch.py, so its topics move
       from /livox/lidar to /{ns}/livox/lidar and every consumer must follow.
       Topics keep their leading slash — absolute topic names are correct.
     - Everything else (relative topic names etc.) is left untouched: relative
@@ -328,11 +327,6 @@ def generate_launch_description():
     pkg_share = get_package_share_directory("robot_launch")
     default_params = os.path.join(pkg_share, "config", "go2w_nav2.yaml")
 
-    # Resolve only when the real driver is enabled (HIL needs no Livox package).
-    mid360_config = PathJoinSubstitution([
-        FindPackageShare("livox_ros_driver2"), "config", "MID360_config.json"
-    ])
-
     declare_robot_namespace = DeclareLaunchArgument(
         "robot_namespace",
         default_value="robot",
@@ -348,11 +342,6 @@ def generate_launch_description():
         "params_file",
         default_value=default_params,
         description="Nav2 + nav2_input_bridge multi-node YAML (go2w_nav2.yaml).",
-    )
-    declare_use_mid360 = DeclareLaunchArgument(
-        "use_mid360",
-        default_value="true",
-        description="Launch Livox MID360 driver (namespaced under /{robot_namespace}/).",
     )
     declare_nav_cmd_vel_topic = DeclareLaunchArgument(
         "nav_cmd_vel_topic", default_value="cmd_vel_nav",
@@ -372,47 +361,16 @@ def generate_launch_description():
         description='Publish selected input odometry relayed in base_link coordinates.')
     declare_use_foxglove = DeclareLaunchArgument(
         "use_foxglove",
-        default_value="true",
-        description="Start foxglove_bridge for Foxglove Studio.",
+        default_value="false",
+        description="Optional simulation-only standalone Foxglove bridge.",
     )
 
     ns = LaunchConfiguration("robot_namespace")
     params_file = LaunchConfiguration("params_file")
     use_sim_time = ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)
-    use_mid360 = LaunchConfiguration("use_mid360")
     use_foxglove = LaunchConfiguration("use_foxglove")
 
     sim_time_param = {"use_sim_time": use_sim_time}
-
-    # Livox MID360 driver. Launched DIRECTLY (not via the vendored
-    # msg_MID360_launch.py) so it runs inside the per-robot namespace: the
-    # pointcloud moves from /livox/lidar to /{ns}/livox/lidar and its frame_id
-    # becomes robot_a/livox_frame (slash-less) — matching the static
-    # base_link->livox_frame TF below. Without this, the obstacle layer's
-    # pointcloud transform fails ("livox_frame" not in the TF tree) and the
-    # costmap never sees obstacles.
-    mid360_driver = Node(
-        package="livox_ros_driver2",
-        executable="livox_ros_driver2_node",
-        name="livox_lidar_publisher",
-        namespace=ns,
-        output="screen",
-        parameters=[
-            {
-                "xfer_format": 0,          # 0-PointCloud2(PointXYZRTL)
-                "multi_topic": 0,          # 0-All LiDARs share the same topic
-                "data_src": 0,             # 0-lidar
-                "publish_freq": 10.0,
-                "output_data_type": 0,
-                "frame_id": [ns, TextSubstitution(text='/livox_frame')],
-                "imu_frame_id": [ns, TextSubstitution(text='/imu_link')],
-                "lvx_file_path": "/home/livox/livox_test.lvx",
-                "user_config_path": mid360_config,
-                "cmdline_input_bd_code": "livox0000000001",
-            },
-        ],
-        condition=IfCondition(use_mid360),
-    )
 
     static_tf_base_lidar = OpaqueFunction(function=_lidar_transform)
     static_tf_base_camera = OpaqueFunction(function=_camera_transform)
@@ -608,7 +566,6 @@ def generate_launch_description():
             declare_robot_namespace,
             declare_use_sim_time,
             declare_params_file,
-            declare_use_mid360,
             declare_use_foxglove,
             declare_nav_cmd_vel_topic,
             declare_static_map_odom,
@@ -630,7 +587,6 @@ def generate_launch_description():
             # (`lifecycle_manager_navigation`, `nav2_input_bridge`) don't
             # match the namespaced keys launch uses.
             OpaqueFunction(function=_make_namespaced_params),
-            mid360_driver,
             static_tf_base_lidar,
             static_tf_base_camera,
             static_tf_map_odom,

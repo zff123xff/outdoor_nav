@@ -12,30 +12,33 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_gps_defaults_to_external_mavros_and_aligns_origin():
     defaults = resolve_options('gps_navigation', {})
-    assert defaults['use_gps_lio_cloud'] == 'false'  # legacy embedded MID360
+    assert defaults['use_gps_lio_cloud'] == 'true'  # hardware is external
     external = resolve_options('gps_navigation', {'use_mid360': 'false'})
     assert external['use_gps_lio_cloud'] == 'true'
     assert resolve_options('gps_navigation', {'use_mid360': 'false', 'use_gps_lio_cloud': 'false'})['use_gps_lio_cloud'] == 'false'
     assert resolve_options('gps_navigation', {'use_mid360': 'false', 'use_sim_time': 'true'})['use_gps_lio_cloud'] == 'false'
-    assert defaults['use_mavros'] == 'false'
+    assert 'use_mavros' not in defaults
     assert defaults['use_auto_origin'] == 'true'
     assert defaults['robot_namespace'] == 'robot_1'
     require_ready('gps_navigation')
     text = describe('gps_navigation', {})
-    assert '[disabled] [existing] mavros + mavros_global_rate' in text
+    assert 'mavros + mavros_global_rate' not in text
     assert 'mavros_odom_relay' not in text
     assert '[selected] [existing] gps_origin_alignment' in text
     assert 'auto_set_gp_origin' not in text
-    simulation = resolve_options('gps_navigation', {'use_mavros': 'false', 'use_auto_origin': 'false'})
-    assert simulation['use_mavros'] == simulation['use_auto_origin'] == 'false'
-    explicit = resolve_options('gps_navigation', {'use_mavros': 'true', 'use_auto_origin': 'true'})
-    assert explicit['use_mavros'] == explicit['use_auto_origin'] == 'true'
+    simulation = resolve_options('gps_navigation', {'use_sim_time': 'true', 'use_auto_origin': 'false'})
+    assert simulation['use_gps_lio_cloud'] == simulation['use_auto_origin'] == 'false'
+    for key in ('use_go2w_driver', 'use_mid360', 'use_mavros', 'use_foxglove'):
+        with pytest.raises(ValueError):
+            resolve_options('gps_navigation', {key: 'true'})
+        assert key not in resolve_options('gps_navigation', {key: 'false'})
 
 
 @pytest.mark.parametrize('mode', ['lidar_mapping', 'network_nav'])
 def test_lio_modes_do_not_select_legacy_localization_or_planner(mode):
     values = resolve_options(mode, {})
-    assert values['use_mavros'] == values['use_auto_origin'] == values['use_gps_lio_cloud'] == 'false'
+    assert 'use_mavros' not in values
+    assert values['use_auto_origin'] == values['use_gps_lio_cloud'] == 'false'
     names = {c.name for c in MODES[mode].components}
     assert not names & {'straight_planner', 'nav2_input_bridge', 'mavros_odom_relay', 'auto_set_gp_origin'}
     assert MODES[mode].lifecycle_nodes.count('controller_server') == 1

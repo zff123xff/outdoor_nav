@@ -54,4 +54,4 @@ def origin_service_error(node, target):
             f'RMW_IMPLEMENTATION={os.environ.get("RMW_IMPLEMENTATION", "<default>")}; '
             f'当前发现的 nav2_input_bridge: {visible}. '
             '节点可能已启动，但此终端与导航进程的 namespace / ROS domain / DDS 配置不一致。'
-            '请运行 bash scripts/dev/check_task_ingress.sh 检查；任务尚未发布。')
+            '请检查上述 ROS 环境与节点参数服务；任务尚未发布。')

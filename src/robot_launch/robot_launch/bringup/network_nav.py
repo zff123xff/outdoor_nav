@@ -82,12 +82,11 @@ def _compose(context):
     sim_time = ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)
     planner_params = nav2._rewrite_params_with_namespace(
         context, LaunchConfiguration('params_file'), LaunchConfiguration('robot_namespace'))
-    actions = [real_common.go2w_driver(),
+    actions = [
         IncludeLaunchDescription(ComponentSource(nav2.generate_launch_description),
             launch_arguments={
                 'robot_namespace': ns, 'params_file': LaunchConfiguration('params_file'),
-                'use_mid360': LaunchConfiguration('use_mid360'),
-                'use_foxglove': LaunchConfiguration('use_foxglove'),
+                'use_foxglove': 'false',
                 'nav_cmd_vel_topic': 'cmd_vel_nav_raw', 'odom_topic': 'odom',
                 'use_static_map_odom': 'false', 'use_nav2_input_bridge': 'true',
                 'use_independent_localization_correction': 'true' if source == 'pcd' else 'false',

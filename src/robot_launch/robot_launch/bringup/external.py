@@ -57,7 +57,6 @@ def generate_launch_description():
                 "use_sim_time": LaunchConfiguration("use_sim_time"),
                 "params_file": LaunchConfiguration("params_file"),
                 "use_foxglove": LaunchConfiguration("use_foxglove"),
-                "use_mid360": "false",
             }.items(),
         ),
         OpaqueFunction(function=_odom_relay),
