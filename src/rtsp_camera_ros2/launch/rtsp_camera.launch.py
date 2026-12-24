@@ -1,17 +1,22 @@
+import os
+
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.substitutions import FindPackageShare
 
 
 def compose(context):
-    params = LaunchConfiguration("params_file").perform(context)
+    params = LaunchConfiguration("params_file").perform(context).strip()
     if not params:
-        params = PathJoinSubstitution([
-            FindPackageShare("rtsp_camera_ros2"), "config", "camera.yaml"
-        ]).perform(context)
+        params = os.path.join(
+            get_package_share_directory("rtsp_camera_ros2"), "config", "camera.yaml"
+        )
+    if not os.path.isfile(params):
+        raise RuntimeError(f"RTSP camera parameter YAML does not exist: {params!r}")
+
     ns = LaunchConfiguration("namespace")
     return [
         Node(
