@@ -157,6 +157,8 @@ class Manager(Node):
         self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.follow = ActionClient(self, FollowPath, 'follow_path')
         self.save_client = self.create_client(Trigger, 'optimize_and_save_map')
+        self.clear_localization_client = self.create_client(Trigger, 'lio_backend/clear_localization')
+        self.localization_clear_future = None
         self.map_param = self.create_client(GetParameters, 'lio_backend/get_parameters')
         self.grid_param = self.create_client(GetParameters, 'map_server/get_parameters')
         self.gps_param = self.create_client(GetParameters, 'nav2_input_bridge/get_parameters')
@@ -600,7 +602,7 @@ class Manager(Node):
                 if self.mode == 'lidar_mapping':
                     self.save(True)
                 else:
-                    self.begin_stop()
+                    self.request_stop_stack()
             except Exception as exc:
                 self.task_message = 'Stop incomplete: ' + str(exc)
 
@@ -657,13 +659,53 @@ class Manager(Node):
             self.proc.send(signal.SIGINT)
             self.task_message = 'Stopping manager-owned launch group'
 
+    def request_stop_stack(self):
+        # Revoke the committed PCD localization correction before stopping.
+        # If revocation fails, keep the stack alive so the operator can retry.
+        if self.mode == 'network_nav' and self.source == 'pcd':
+            if self.localization_clear_future is not None:
+                return
+            if not self.clear_localization_client.service_is_ready():
+                self.stop_requested = False
+                self.task_message = 'Stop blocked: LIO clear_localization service is unavailable'
+                return
+            self.stop_requested = True
+            try:
+                future = self.clear_localization_client.call_async(Trigger.Request())
+                self.localization_clear_future = future
+            except Exception as exc:
+                self.stop_requested = False
+                self.task_message = 'Stop blocked: failed to request localization clear: ' + str(exc)
+                return
+
+            def cleared(result_future):
+                self.localization_clear_future = None
+                try:
+                    result = result_future.result()
+                    if not result.success:
+                        self.stop_requested = False
+                        self.task_message = 'Stop blocked: localization clear failed: ' + result.message
+                        return
+                    self.backend_state = 'localization_cleared'
+                    self.task_message = result.message
+                    self.stop_requested = False
+                    self.begin_stop()
+                except Exception as exc:
+                    self.stop_requested = False
+                    self.task_message = 'Stop blocked: localization clear response failed: ' + str(exc)
+            future.add_done_callback(cleared)
+            return
+        self.begin_stop()
+
     def stop(self, discard=False):
         self.require_control()
         self.require_running()
         if discard:
-            self.stop_requested = False
+            self.stop_requested = True
             self.cancel()
-            self.begin_stop()
+            if self.task_state not in BUSY:
+                self.stop_requested = False
+                self.request_stop_stack()
         elif self.saving:
             raise ValueError('Wait for map save or explicitly stop without saving')
         elif self.task_state in BUSY:
@@ -672,7 +714,7 @@ class Manager(Node):
         elif self.mode == 'lidar_mapping':
             self.save(True)
         else:
-            self.begin_stop()
+            self.request_stop_stack()
 
     def tick(self):
         if self.proc is not None:
