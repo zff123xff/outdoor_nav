@@ -95,11 +95,21 @@ class LioVelocityBridge(Node):
         if not req.data:
             self.enabled = False
             res.success, res.message = True, 'monitor-only'
-        elif self.ready and time.monotonic() - self.last_good <= 0.10 and self.output.get_subscription_count() == 1 and self.frames_ready():
+        elif (self.connected and time.monotonic() - self.last_state <= 3.0
+              and self.output.get_subscription_count() == 1 and self.frames_ready()):
+            # Enabling only arms the output gate. Each outgoing sample still
+            # has to pass the LIO timestamp, frame, speed and covariance checks.
             self.enabled = True
-            res.success, res.message = True, 'external velocity streaming; verify EKF acceptance'
+            res.success, res.message = True, 'output armed; waiting for valid LIO samples; verify EKF acceptance'
         else:
-            res.success, res.message = False, self.reason + '; require one MAVROS subscriber'
+            missing = []
+            if not self.connected or time.monotonic() - self.last_state > 3.0:
+                missing.append('fresh FCU heartbeat')
+            if self.output.get_subscription_count() != 1:
+                missing.append('exactly one MAVROS subscriber')
+            if not self.frames_ready():
+                missing.append('MAVROS convention TF')
+            res.success, res.message = False, 'waiting for ' + ', '.join(missing)
         return res
 
     def watchdog(self):
