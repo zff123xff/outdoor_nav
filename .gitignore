@@ -30,3 +30,6 @@ __pycache__/
 
 # Per-robot operator runtime lock (not project source)
 /.operator-*.lock
+
+/map/
+/GPS/

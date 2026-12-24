@@ -12,7 +12,7 @@
 /**/rtsp_camera_preview:
   ros__parameters:
     image_topic: "front_camera/image_raw"
-    preview_hz: 5.0
+    preview_hz: 15.0
     max_width: 960
     max_height: 540
     jpeg_quality: 70

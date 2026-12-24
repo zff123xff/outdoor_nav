@@ -273,7 +273,7 @@ label to fill the same GPS target fields; the default `selected_id` also
 works when the topic is enabled in an existing layout. Select in the
 dropdown if native object picking is ambiguous. Clicking a point only edits the point; navigation is initiated in the separate
 Task execution panel. Choose Single point or Patrol, open any JSON and
-select a point from the dropdown and click Add waypoint. Repeat in the desired order.
+check individual points in the desired order, then Add selected points.
 Switch folders/files to add more, or add a manual LLA point. The task list
 contains coordinate snapshots; reorder/delete before confirming and sending.
 Patrol completes at the last waypoint, stops on failure, and never skips
