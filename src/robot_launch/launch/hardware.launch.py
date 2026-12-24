@@ -1,6 +1,6 @@
 """Start Go2-W, MID360, MAVROS, auxiliary LIO and optional RTSP camera independently of navigation modes."""
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, TextSubstitution
@@ -30,12 +30,15 @@ def generate_launch_description():
         # Keep the camera include in its own launch-configuration scope. In
         # particular, its parameter-file argument must never shadow the
         # hardware-level params_file used by gps_lio_aiding.compose().
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(PathJoinSubstitution([
-                FindPackageShare('rtsp_camera_ros2'), 'launch', 'rtsp_camera.launch.py'])),
-            launch_arguments={'namespace': ns,
-                              'camera_params_file': LaunchConfiguration('camera_params_file'),
-                              'use_preview': LaunchConfiguration('use_camera_preview')}.items(),
+        GroupAction(
+            scoped=True,
+            actions=[IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(PathJoinSubstitution([
+                    FindPackageShare('rtsp_camera_ros2'), 'launch', 'rtsp_camera.launch.py'])),
+                launch_arguments={'namespace': ns,
+                                  'camera_params_file': LaunchConfiguration('camera_params_file'),
+                                  'use_preview': LaunchConfiguration('use_camera_preview')}.items(),
+            )],
             condition=IfCondition(LaunchConfiguration('use_rtsp_camera'))),
         IncludeLaunchDescription(
             ComponentSource(mavros.generate_launch_description),
