@@ -173,7 +173,12 @@
             "second": {
               "direction": "row",
               "first": "Plot!liovelocityz",
-              "second": "RawMessages!liovelocitystatus",
+              "second": {
+                "direction": "column",
+                "first": "RawMessages!liovelocitystatus",
+                "second": "RawMessages!mavrosodom",
+                "splitPercentage": 50
+              },
               "splitPercentage": 50
             },
             "splitPercentage": 55
@@ -363,6 +368,10 @@
     "RawMessages!liovelocitystatus": {
       "topicPath": "/robot_1/lio_velocity/status",
       "foxglovePanelTitle": "激光速度桥接状态（非 EKF 融合确认）"
+    },
+    "RawMessages!mavrosodom": {
+      "topicPath": "/robot_1/mavros/odom",
+      "foxglovePanelTitle": "飞控原始里程计（MAVROS Odom）"
     }
   },
   "layout": {
