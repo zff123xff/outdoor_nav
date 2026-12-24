@@ -123,7 +123,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [gpsFolderName,setGpsFolderName]=useState("");
   const [gpsFileName,setGpsFileName]=useState("");
   const [gpsTaskType,setGpsTaskType]=useState("single");
-  const [gpsChecked,setGpsChecked]=useState<string[]>([]);
+  const [gpsTaskPointId,setGpsTaskPointId]=useState("");
+  const gpsTaskPoint=gpsPoints?.points.find(p=>p.id===gpsTaskPointId);
   const [taskPoints,setTaskPoints]=useState<TaskPoint[]>([]);
   const [manualTaskPoint,setManualTaskPoint]=useState({latitude:"",longitude:"",altitude:"0",note:""});
   const [area,setArea]=useState({x:"0",y:"0",length:"10",width:"10",yaw:"0"});
@@ -205,7 +206,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   useEffect(()=>{
     if(gpsSelected&&!gpsPoints?.points.some(p=>p.id===gpsSelected))resetGpsPoint();
   },[gpsPoints,gpsSelected]);
-  useEffect(()=>{setGpsChecked([]);},[gpsPoints?.directory,gpsPoints?.filename]);
+  useEffect(()=>{setGpsTaskPointId("");},[gpsPoints?.directory,gpsPoints?.filename]);
   useLayoutEffect(()=>{roadView.current={tab,directory:mapDirectory};},[tab,mapDirectory]);
 
   useLayoutEffect(()=>{
@@ -423,7 +424,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       if(point)selectGpsPoint(point);
     }else{
       resetGpsPoint();
-      setGpsChecked([]);
+      setGpsTaskPointId("");
       if(operation==="create_folder")setGpsFolderName("");
       if(operation==="create_json")setGpsFileName("");
     }
@@ -438,7 +439,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const addTaskPoints=(points:TaskPoint[])=>{
     if(!points.length)return;
     setTaskPoints(old=>gpsTaskType==="single"?[{...points[0]!}]:[...old,...points.map(p=>({...p}))]);
-    setGpsChecked([]);setConfirmed(false);
+    setGpsTaskPointId("");setConfirmed(false);
   };
   const addManualTaskPoint=()=>{
     const {latitude,longitude,altitude,note}=manualTaskPoint;
@@ -883,16 +884,16 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       {mode==="gps_navigation"&&<div style={styles.panel}>
         <strong>任务执行</strong>
         <label style={styles.field}>任务类型<select style={styles.input} value={gpsTaskType} disabled={taskBusy||busy} onChange={e=>{
-          setGpsTaskType(e.target.value);setGpsChecked([]);setTaskPoints(old=>e.target.value==="single"?old.slice(0,1):old);setConfirmed(false);
+          setGpsTaskType(e.target.value);setGpsTaskPointId("");setTaskPoints(old=>e.target.value==="single"?old.slice(0,1):old);setConfirmed(false);
         }}><option value="single">单点导航</option><option value="patrol">巡线任务</option></select></label>
-        <div style={styles.muted}>从上方打开的 JSON 逐个勾选航点，可切换不同文件继续添加。</div>
-        <div style={{maxHeight:180,overflow:"auto"}}>
-          {gpsPoints?.points.map(p=><label key={p.id} style={{display:"block",padding:4}}>
-            <input type="checkbox" checked={gpsChecked.includes(p.id)} disabled={taskBusy||busy} onChange={e=>setGpsChecked(old=>e.target.checked?(gpsTaskType==="single"?[p.id]:[...old,p.id]):old.filter(id=>id!==p.id))}/>
-            {p.note||"未命名"} · {p.latitude.toFixed(7)}, {p.longitude.toFixed(7)}, {p.altitude} m
-          </label>)}
+        <div style={styles.row}>
+          <label style={styles.field}>选择 GPS 航点<select style={styles.input} value={gpsTaskPoint?.id||""} disabled={taskBusy||busy||!gpsPoints?.points.length} onChange={e=>setGpsTaskPointId(e.target.value)}>
+            <option value="">{gpsPoints?.points.length?"请选择航点":"请先打开包含 GPS 点的 JSON"}</option>
+            {gpsPoints?.points.map(p=><option key={p.id} value={p.id}>{p.note||"未命名"} · {p.latitude.toFixed(7)}, {p.longitude.toFixed(7)}, {p.altitude.toFixed(2)} m</option>)}
+          </select></label>
+          <button style={styles.button} disabled={taskBusy||busy||!gpsTaskPoint} onClick={()=>{if(gpsTaskPoint)addTaskPoints([gpsTaskPoint]);}}>添加航点</button>
         </div>
-        <button style={styles.button} disabled={taskBusy||busy||!gpsChecked.length} onClick={()=>addTaskPoints(gpsChecked.map(id=>gpsPoints?.points.find(p=>p.id===id)).filter((p):p is GpsPoint=>p!==undefined))}>添加选中点</button>
+        <div style={styles.muted}>按任务顺序逐个选择并添加航点，可切换不同 JSON 继续添加。</div>
         <div style={styles.row}>
           {([["latitude","纬度"],["longitude","经度"],["altitude","高度 (m)"],["note","备注"]] as const).map(([key,label])=><label key={key} style={styles.field}>{label}
             <input style={styles.input} disabled={taskBusy||busy} value={manualTaskPoint[key]} onChange={e=>setManualTaskPoint(old=>({...old,[key]:e.target.value}))}/></label>)}
