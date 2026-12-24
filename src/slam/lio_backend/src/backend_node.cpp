@@ -620,6 +620,10 @@ class Backend : public rclcpp::Node {
         }, rmw_qos_profile_services_default, save_group_);
     reload_srv_ = create_service<std_srvs::srv::Trigger>("reload_map",
         [this](std::shared_ptr<std_srvs::srv::Trigger::Request>, std::shared_ptr<std_srvs::srv::Trigger::Response> response) { reload_map(*response); });
+    clear_localization_srv_ = create_service<std_srvs::srv::Trigger>("clear_localization",
+        [this](std::shared_ptr<std_srvs::srv::Trigger::Request>, std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
+          clear_localization(*response);
+        });
     relocation_watch_ = create_wall_timer(std::chrono::milliseconds(50),
         [this] { watch_relocalization(); });
     cloud_watchdog_ = create_wall_timer(std::chrono::seconds(2), [this] { watch_cloud_health(); });
@@ -3099,6 +3103,28 @@ class Backend : public rclcpp::Node {
     publish_status("waiting_initialpose");
     return true;
   }
+  void clear_localization(std_srvs::srv::Trigger::Response &r) {
+    if (mode_ != "localization") {
+      r.message = "clear_localization requires localization mode";
+      return;
+    }
+    cancel_active_request("navigation_stop");
+    {
+      std::lock_guard<std::mutex> request_lock(request_mutex_);
+      std::lock_guard<std::mutex> state_lock(state_mutex_);
+      relocation_generation_.fetch_add(1);
+      ++correction_generation_;
+      relocation_blocked_ = true;
+      map_to_odom_.reset();
+      candidate_map_to_odom_.reset();
+      initialpose_clicked_base_.reset();
+      revoke_localization_correction();
+      publish_status("localization_cleared");
+    }
+    r.success = true;
+    r.message = "localization correction revoked; a new initial pose is required";
+  }
+
   void reload_map(std_srvs::srv::Trigger::Response &r) {
     if (mode_ != "localization") { r.message = "reload_map requires localization mode"; return; }
     cancel_active_request("map_reload");
@@ -4051,7 +4077,7 @@ class Backend : public rclcpp::Node {
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr diagnostics_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr static_map_diagnostics_pub_;
-  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr optimize_srv_,reload_srv_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr optimize_srv_,reload_srv_,clear_localization_srv_;
   // Last member: worker destructor runs before TF buffer / publishers owned by Backend.
   std::unique_ptr<lio_logging::DebugStream> debug_stream_;
   std::unique_ptr<OnlineDynamicDetector> online_dynamic_;
