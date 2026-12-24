@@ -1,4 +1,7 @@
 """Hardware-owned auxiliary LIO; no TF or navigation pose ownership."""
+import os
+
+from ament_index_python.packages import get_package_share_directory
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -9,7 +12,12 @@ def compose(context):
     if LaunchConfiguration('enable_lio_velocity_aiding').perform(context).lower() != 'true':
         return []
     ns = LaunchConfiguration('robot_namespace').perform(context).strip('/')
-    yaml = LaunchConfiguration('params_file').perform(context)
+    yaml = LaunchConfiguration('params_file').perform(context).strip()
+    if not yaml:
+        yaml = os.path.join(
+            get_package_share_directory('robot_launch'), 'config', 'go2w_nav2.yaml')
+    if not os.path.isfile(yaml):
+        raise RuntimeError(f'Hardware mount YAML does not exist: {yaml!r}')
     mounts = read_mounts(yaml, ns)
     # This private algorithm coordinate label is not broadcast in the TF tree.
     # No consumer of the navigation Odometry topic can see this estimate.
