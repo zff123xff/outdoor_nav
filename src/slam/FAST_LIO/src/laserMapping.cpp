@@ -2233,6 +2233,7 @@ public:
         this->declare_parameter<bool>("publish.scan_publish_en", true);
         this->declare_parameter<bool>("publish.dense_publish_en", true);
         this->declare_parameter<bool>("publish.scan_bodyframe_pub_en", true);
+        body_without_world_ = this->declare_parameter<bool>("publish.body_without_world", false);
         this->declare_parameter<int>("max_iteration", 4);
         this->declare_parameter<string>("map_file_path", "");
         this->declare_parameter<string>("common.lid_topic", "/livox/lidar");
@@ -2510,18 +2511,21 @@ public:
         kf.init_dyn_share(get_f, df_dx, df_dw, h_share_model, NUM_MAX_ITERATIONS, epsi);
 
         /*** debug record ***/
-        // FILE *fp;
-        string pos_log_dir = root_dir + "/Log/pos_log.txt";
-        fp = fopen(pos_log_dir.c_str(),"w");
-
-        // ofstream fout_pre, fout_out, fout_dbg;
-        fout_pre.open(DEBUG_FILE_DIR("mat_pre.txt"),ios::out);
-        fout_out.open(DEBUG_FILE_DIR("mat_out.txt"),ios::out);
-        fout_dbg.open(DEBUG_FILE_DIR("dbg.txt"),ios::out);
-        if (fout_pre && fout_out)
-            cout << "~~~~"<<ROOT_DIR<<" file opened" << endl;
-        else
-            cout << "~~~~"<<ROOT_DIR<<" doesn't exist" << endl;
+        // The hardware auxiliary disables runtime logging. Never truncate
+        // the navigation instance's fixed legacy files just by starting it.
+        if (runtime_pos_log) {
+            string pos_log_dir = root_dir + "/Log/pos_log.txt";
+            fp = fopen(pos_log_dir.c_str(), "w");
+            fout_pre.open(DEBUG_FILE_DIR("mat_pre.txt"), ios::out);
+            fout_out.open(DEBUG_FILE_DIR("mat_out.txt"), ios::out);
+            fout_dbg.open(DEBUG_FILE_DIR("dbg.txt"), ios::out);
+            if (!fp || !fout_pre || !fout_out || !fout_dbg) {
+                if (fp) { fclose(fp); fp = nullptr; }
+                fout_pre.close(); fout_out.close(); fout_dbg.close();
+                runtime_pos_log = false;
+                RCLCPP_WARN(this->get_logger(), "Cannot open runtime logs; disabling legacy file logging");
+            }
+        }
 
         debug_stream_ = std::make_unique<lio_logging::DebugStream>(*this);
         dynamic_clear_ = std::make_unique<fast_lio_dynamic_clear::Consumer>(*this, odom_frame_id, debug_stream_.get());
@@ -2598,7 +2602,7 @@ public:
         body_worker_.stop();
         fout_out.close();
         fout_pre.close();
-        fclose(fp);
+        if (fp) fclose(fp);
     }
 
 private:
@@ -3586,7 +3590,7 @@ private:
             // may be coalesced; downstream exact pairing/freshness gates remain.
             if (!async_preview_publish_ && scan_pub_en) publish_frame_world(pubLaserCloudFull_);
             probe.mark("world_publish");
-            if (scan_pub_en && scan_body_pub_en) {
+            if ((scan_pub_en || body_without_world_) && scan_body_pub_en) {
                 if (async_body_publish_) enqueue_body();
                 else publish_frame_body(pubLaserCloudFull_body_);
             }
@@ -3699,6 +3703,7 @@ private:
     std::atomic<uint64_t> body_generation_{0};
     std::atomic<std::size_t> body_replaced_{0}, body_stale_{0};
     bool async_body_publish_ = false;
+    bool body_without_world_ = false;
     double body_max_age_s_ = 0.30;
     nav_async::LatestWorker<BodyJob> body_worker_;
     bool async_preview_publish_ = false, scheduler_fault_reported_ = false;
@@ -3738,7 +3743,7 @@ private:
     double max_degraded_duration_s_ = 1.0;
     int max_degraded_frames_ = 10;
 
-    FILE *fp;
+    FILE *fp = nullptr;
     ofstream fout_pre, fout_out, fout_dbg;
 };
 
@@ -3776,6 +3781,7 @@ int main(int argc, char** argv)
         FILE *fp2;
         string log_dir = root_dir + "/Log/fast_lio_time_log.csv";
         fp2 = fopen(log_dir.c_str(),"w");
+        if (!fp2) return 0;
         fprintf(fp2,"time_stamp, total time, scan point size, incremental time, search time, delete size, delete time, tree size st, tree size end, add point size, preprocess time\n");
         for (int i = 0;i<time_log_counter; i++){
             fprintf(fp2,"%0.8f,%0.8f,%d,%0.8f,%0.8f,%d,%0.8f,%d,%d,%d,%0.8f\n",T1[i],s_plot[i],int(s_plot2[i]),s_plot3[i],s_plot4[i],int(s_plot5[i]),s_plot6[i],int(s_plot7[i]),int(s_plot8[i]), int(s_plot10[i]), s_plot11[i]);

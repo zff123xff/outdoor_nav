@@ -15,6 +15,7 @@ def generate_launch_description():
         DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('nav_mode', default_value='lidar_mapping'),
+        DeclareLaunchArgument('cloud_topic', default_value='livox/lidar'),
         DeclareLaunchArgument('use_task_coordinator', default_value='true'),
         DeclareLaunchArgument('require_task_lease', default_value='true'),
         DeclareLaunchArgument('require_localization_state', default_value='true'),
@@ -25,6 +26,7 @@ def generate_launch_description():
              namespace=ns, output='screen',
              parameters=[PathJoinSubstitution([FindPackageShare('nav_coordination'), 'config', 'gps_health.yaml']), {'require_localization_state': ParameterValue(
                  LaunchConfiguration('require_localization_state'), value_type=bool),
+                 'cloud_topic': LaunchConfiguration('cloud_topic'),
                  'require_gps_health': ParameterValue(LaunchConfiguration('require_gps_health'), value_type=bool),
                  'require_origin_ready': ParameterValue(LaunchConfiguration('require_origin_ready'), value_type=bool),
                  'use_sim_time': sim_time}]),

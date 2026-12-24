@@ -65,6 +65,13 @@ def test_gps_mode_selects_mavros_odom_and_optional_lio_is_isolated():
     assert "'publish.imu_propagation_seed': True" in aiding
     assert "'common.odom_frame': ns + '/gps_lio_internal'" in aiding
     assert "'publish.scan_publish_en': False" in aiding
+    assert "'publish.body_without_world': True" in aiding
+    assert "name='fast_lio_gps'" in aiding
+    assert 'gps_lio_aiding' not in point_goal
+    hardware = (ROOT / 'src/robot_launch/launch/hardware.launch.py').read_text()
+    assert 'OpaqueFunction(function=gps_lio_aiding.compose)' in hardware
+    assert "'enable_lio_velocity_aiding', default_value='true'" in hardware
+    assert 'gps_lio/cloud_registered_body' in point_goal
     assert 'lio_backend' not in aiding
     assert '"tf.send": False' in mavros
     assert 'source_frame == tf_imu_frame_id_' in bridge

@@ -1,12 +1,12 @@
-"""Start Go2-W, MID360, MAVROS and optional RTSP camera independently of navigation modes."""
+"""Start Go2-W, MID360, MAVROS, auxiliary LIO and optional RTSP camera independently of navigation modes."""
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, TextSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
-from robot_launch.bringup import mavros
+from robot_launch.bringup import mavros, gps_lio_aiding
 from robot_launch.bringup.source import ComponentSource
 
 
@@ -17,6 +17,10 @@ def generate_launch_description():
         DeclareLaunchArgument('use_go2w_driver', default_value='true'),
         DeclareLaunchArgument('use_mid360', default_value='true'),
         DeclareLaunchArgument('use_mavros', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('enable_lio_velocity_aiding', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('params_file', default_value=PathJoinSubstitution([
+            FindPackageShare('robot_launch'), 'config', 'go2w_nav2.yaml']),
+            description='Shared physical mount/navigation YAML; use the same mounts in Operator.'),
         DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
         DeclareLaunchArgument('use_rtsp_camera', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('use_camera_preview', default_value='true', choices=['true', 'false']),
@@ -44,9 +48,11 @@ def generate_launch_description():
                  'xfer_format': 0, 'multi_topic': 0, 'data_src': 0,
                  'publish_freq': 10.0, 'output_data_type': 0,
                  'frame_id': [ns, TextSubstitution(text='/livox_frame')],
+                 'imu_frame_id': [ns, TextSubstitution(text='/imu_link')],
                  'lvx_file_path': '/home/livox/livox_test.lvx',
                  'user_config_path': PathJoinSubstitution([
                      FindPackageShare('livox_ros_driver2'), 'config', 'MID360_config.json']),
                  'cmdline_input_bd_code': 'livox0000000001',
              }], condition=IfCondition(LaunchConfiguration('use_mid360'))),
+        OpaqueFunction(function=gps_lio_aiding.compose),
     ])

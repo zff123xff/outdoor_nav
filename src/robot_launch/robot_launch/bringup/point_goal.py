@@ -3,7 +3,7 @@
 Selected lazily by real.launch.py; indoor and road modes never include it.
 """
 from robot_launch.bringup.source import ComponentSource
-from robot_launch.bringup import mavros, nav2, pipeline, real_common, gps_lio_aiding
+from robot_launch.bringup import mavros, nav2, pipeline, real_common
 
 
 import os
@@ -11,9 +11,9 @@ import os
 from yolo_detector.targets import DEFAULT_TARGETS_FILE
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, GroupAction
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 
 
 def generate_launch_description():
@@ -101,6 +101,7 @@ def generate_launch_description():
             "params_file": nav2_params_file,
             "use_mid360": use_mid360,
             "use_gps_deskew": "true",
+            "use_gps_lio_cloud": LaunchConfiguration("enable_lio_velocity_aiding"),
             "use_foxglove": use_foxglove,
             "nav_cmd_vel_topic": "cmd_vel_nav_raw",
             # Sole reliable odom and TF output from the same aligned pose.
@@ -130,7 +131,10 @@ def generate_launch_description():
 
     coordination_launch = real_common.coordination(
         require_task_lease=False, require_localization_state=False,
-        require_origin_ready=use_auto_origin)
+        require_origin_ready=use_auto_origin,
+        cloud_topic=PythonExpression(["'gps_lio/cloud_registered_body' if '",
+                                      LaunchConfiguration("enable_lio_velocity_aiding"),
+                                      "' == 'true' else 'livox/lidar'"]))
     twist_mux_node = real_common.twist_mux()
     remote_override_launch = real_common.remote_override()
 
@@ -155,7 +159,6 @@ def generate_launch_description():
                                   description="143 simulation observation: search, pause, visit and resume"),
             go2w_driver_launch,
             mavros_launch,
-            OpaqueFunction(function=gps_lio_aiding.compose),
             nav2_launch,
             coordination_launch,
             task_pipeline_launch,

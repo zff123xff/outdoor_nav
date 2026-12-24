@@ -1,7 +1,7 @@
 # 远端硬件开机自启
 
 此配置针对 `nhy@192.168.81.193:/home/nhy/ww/outdoor_nav_1111`。
-`outdoor-real.service` 以 nhy 身份执行 `launch_real.sh`，仅启动 Go2-W 和 MID360。
+`outdoor-real.service` 以 nhy 身份执行 `launch_real.sh`，启动 Go2-W、MID360、MAVROS、GPS 辅助 FAST-LIO、速度桥接和可选相机。辅助 FAST-LIO 默认常驻，不随导航模式切换；飞控速度输入默认 monitor-only。
 导航仍由 map_editor 启动。驱动启动时现有逻辑会发送 BalanceStand。
 
 安装（远端）：

@@ -149,6 +149,54 @@ def _flatten_node_selectors(node_path, value, output):
         _flatten_node_selectors(child_path, child, output)
 
 
+def _require_hardware_lio_mounts(ns, mounts):
+    """Check the running auxiliary's actual mount, not just a YAML filename.
+
+    Only called once before GPS navigation nodes start. This short-lived ROS
+    client never owns TF or runs in the real-time navigation callbacks.
+    """
+    import math
+    import rclpy
+    from rclpy.context import Context
+    from rclpy.executors import SingleThreadedExecutor
+    from rcl_interfaces.srv import GetParameters
+    from rcl_interfaces.msg import ParameterType
+
+    fields = {
+        'mapping.extrinsic_T': 'fastlio_extrinsic_T',
+        'mapping.extrinsic_R': 'fastlio_extrinsic_R',
+        'initialization.base_imu_T': 'base_imu_T',
+        'initialization.base_imu_R': 'base_imu_R',
+    }
+    ros_context = Context()
+    rclpy.init(args=[], context=ros_context)
+    node = rclpy.create_node('gps_aux_mount_check', namespace=ns, context=ros_context)
+    executor = SingleThreadedExecutor(context=ros_context)
+    executor.add_node(node)
+    try:
+        client = node.create_client(GetParameters, 'fast_lio_gps/get_parameters')
+        if not client.wait_for_service(timeout_sec=3.0):
+            raise RuntimeError('Hardware fast_lio_gps unavailable; start hardware service first')
+        future = client.call_async(GetParameters.Request(names=list(fields)))
+        executor.spin_until_future_complete(future, timeout_sec=3.0)
+        result = future.result() if future.done() else None
+        if result is None or len(result.values) != len(fields):
+            raise RuntimeError('Hardware fast_lio_gps mount parameter query failed')
+        for value, (name, key) in zip(result.values, fields.items()):
+            expected = mounts[key]
+            if (value.type != ParameterType.PARAMETER_DOUBLE_ARRAY
+                    or len(value.double_array_value) != len(expected)
+                    or not all(math.isclose(a, b, abs_tol=1e-8, rel_tol=0.0)
+                               for a, b in zip(value.double_array_value, expected))):
+                raise RuntimeError(f'Hardware/navigation mount mismatch: {name}; '
+                                   'restart hardware with the same physical mounts')
+    finally:
+        executor.remove_node(node)
+        executor.shutdown()
+        node.destroy_node()
+        rclpy.shutdown(context=ros_context)
+
+
 def _make_namespaced_params(context, *args, **kwargs):
     """OpaqueFunction entry point: produce a namespaced params-file path and
     inject it back into launch_configurations as ``params_file``.
@@ -167,6 +215,20 @@ def _make_namespaced_params(context, *args, **kwargs):
     prefix = '/' + ns if ns else ''
     with open(rewritten) as stream:
         config = yaml.safe_load(stream)
+    if context.launch_configurations.get('use_gps_lio_cloud', 'false') == 'true':
+        if LaunchConfiguration('use_sim_time').perform(context).lower() == 'true':
+            raise RuntimeError('Hardware auxiliary LIO cloud requires real sensor time')
+        _require_hardware_lio_mounts(ns, read_mounts(rewritten, ns))
+        obstacle = config[prefix + '/local_costmap/local_costmap']['ros__parameters']['obstacle_layer']
+        source = obstacle['pointcloud']
+        source['topic'] = prefix + '/gps_lio/cloud_registered_body'
+        # Cloud coordinates are in imu_link; sensor_frame means the physical
+        # ray origin, not the point coordinate frame. Keep the scan-end LiDAR
+        # origin approximation; ObservationBuffer transforms both at the stamp.
+        source['sensor_frame'] = (ns + '/' if ns else '') + 'livox_frame'
+        with open(rewritten, 'w') as stream:
+            yaml.safe_dump(config, stream)
+        return actions
     deskew = config.get(prefix + '/lidar_deskew', {}).get('ros__parameters', {})
     if not deskew.get('enabled', False):
         return actions
@@ -552,6 +614,7 @@ def generate_launch_description():
             declare_static_map_odom,
             declare_independent_correction,
             DeclareLaunchArgument('use_gps_deskew', default_value='false', choices=['true', 'false']),
+            DeclareLaunchArgument('use_gps_lio_cloud', default_value='false', choices=['true', 'false']),
             declare_input_bridge,
             declare_straight_planner,
             declare_odom_topic,

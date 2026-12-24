@@ -306,9 +306,10 @@ All plots are configured for ROS header timestamps, not WebSocket receive
 time. Missing traces are not zero velocity. The status panel indicates bridge
 readiness/streaming, not proof that EKF2 accepted external velocity.
 
-Rebuild `robot_launch` and `outdoor_operator` (and `fast_lio` if the prior
-ImuPropagationSeed interface was not built), restart the operator bridge and
-GPS navigation with `enable_lio_velocity_aiding:=true`, and reimport the
-updated `layouts/robot_1.json`. No extension rebuild is needed for this
-native Plot layout change; keep the already installed operator extension.
+Rebuild `fast_lio`, `robot_launch`, `outdoor_operator` and `nav_coordination`,
+restart the hardware service and Operator. The auxiliary LIO is hardware-owned
+and runs across GPS, radar and idle modes. The plotted topics are unchanged;
+the existing layout remains functional. Reimport `layouts/robot_1.json` only
+to update the legend labels. The plots show the auxiliary LIO, not the independent
+navigation LIO. No extension rebuild or new WebSocket channels are needed.
 The new channels are read-only via WebSocket.

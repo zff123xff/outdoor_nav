@@ -1,4 +1,4 @@
-"""GPS-only experimental auxiliary LIO; no TF or navigation pose ownership."""
+"""Hardware-owned auxiliary LIO; no TF or navigation pose ownership."""
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -8,15 +8,13 @@ from robot_launch.bringup.tf_extrinsics import read_mounts
 def compose(context):
     if LaunchConfiguration('enable_lio_velocity_aiding').perform(context).lower() != 'true':
         return []
-    if LaunchConfiguration('use_sim_time').perform(context).lower() == 'true':
-        raise RuntimeError('GPS LIO aiding requires real sensor time')
     ns = LaunchConfiguration('robot_namespace').perform(context).strip('/')
     yaml = LaunchConfiguration('params_file').perform(context)
     mounts = read_mounts(yaml, ns)
     # This private algorithm coordinate label is not broadcast in the TF tree.
     # No consumer of the navigation Odometry topic can see this estimate.
     return [
-        Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio',
+        Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio_gps',
              namespace=ns, output='screen',
              parameters=[PathJoinSubstitution([FindPackageShare('fast_lio'), 'config', 'mid360.yaml']), {
                  'common.odom_frame': ns + '/gps_lio_internal',
@@ -32,11 +30,13 @@ def compose(context):
                  'publish.path_en': False,
                  'publish.imu_propagation_seed': True,
                  'publish.scan_publish_en': False,
-                 'publish.scan_bodyframe_pub_en': False,
+                 'publish.scan_bodyframe_pub_en': True,
+                 'publish.body_without_world': True,
                  'publish.effect_map_en': False,
                  'publish.map_en': False,
                  'scheduler.async_preview_publish': False,
-                 'scheduler.async_body_publish': False,
+                 'scheduler.async_body_publish': True,
+                 'runtime_pos_log_enable': False,
              }], remappings=[('Odometry', 'gps_lio/odometry')] + [
                  (topic, 'gps_lio/' + topic) for topic in (
                      'imu_propagation_seed', 'cloud_registered', 'cloud_registered_body', 'cloud_effected',

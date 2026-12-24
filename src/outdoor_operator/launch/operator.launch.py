@@ -65,7 +65,7 @@ def generate_launch_description():
         DeclareLaunchArgument('map_root',default_value='',description='Optional narrower browsing root; empty uses workspace'),
         DeclareLaunchArgument('params_file',default_value=''),
         DeclareLaunchArgument('allow_control',default_value='false'),
-        DeclareLaunchArgument('enable_lio_velocity_aiding',default_value='false'),
+        DeclareLaunchArgument('enable_lio_velocity_aiding',default_value='true'),
         DeclareLaunchArgument('allow_motion',default_value='false'),
         DeclareLaunchArgument('allow_map_write',default_value='false'),
         DeclareLaunchArgument('cleanup_external_navigation',default_value='true',

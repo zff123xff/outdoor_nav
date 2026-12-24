@@ -193,7 +193,7 @@
       "paths": [
         {
           "value": "/robot_1/lio_velocity/raw_base.twist.linear.x",
-          "label": "FAST-LIO 后验",
+          "label": "GPS辅助 LIO 后验",
           "enabled": true,
           "color": "#16a34a",
           "timestampMethod": "headerStamp",
@@ -201,7 +201,7 @@
         },
         {
           "value": "/robot_1/lio_velocity/propagated_base.twist.linear.x",
-          "label": "IMU 高频传播",
+          "label": "GPS辅助 LIO 高频传播",
           "enabled": true,
           "color": "#3b82f6",
           "timestampMethod": "headerStamp",
@@ -225,7 +225,7 @@
       "paths": [
         {
           "value": "/robot_1/lio_velocity/raw_base.twist.linear.y",
-          "label": "FAST-LIO 后验",
+          "label": "GPS辅助 LIO 后验",
           "enabled": true,
           "color": "#16a34a",
           "timestampMethod": "headerStamp",
@@ -233,7 +233,7 @@
         },
         {
           "value": "/robot_1/lio_velocity/propagated_base.twist.linear.y",
-          "label": "IMU 高频传播",
+          "label": "GPS辅助 LIO 高频传播",
           "enabled": true,
           "color": "#3b82f6",
           "timestampMethod": "headerStamp",
@@ -257,7 +257,7 @@
       "paths": [
         {
           "value": "/robot_1/lio_velocity/raw_base.twist.linear.z",
-          "label": "FAST-LIO 后验",
+          "label": "GPS辅助 LIO 后验",
           "enabled": true,
           "color": "#16a34a",
           "timestampMethod": "headerStamp",
@@ -265,7 +265,7 @@
         },
         {
           "value": "/robot_1/lio_velocity/propagated_base.twist.linear.z",
-          "label": "IMU 高频传播",
+          "label": "GPS辅助 LIO 高频传播",
           "enabled": true,
           "color": "#3b82f6",
           "timestampMethod": "headerStamp",

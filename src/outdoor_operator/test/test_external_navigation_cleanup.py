@@ -24,7 +24,8 @@ class CleanupTest(unittest.TestCase):
         for pkg, exe, name in [('nav2_controller','controller_server','controller_server'),
             ('co_search_nav','co_search_executor','area_search_co_search'),
             ('nav2_input_bridge','input_bridge_node','nav2_input_bridge'),
-            ('robot_launch','lidar_deskew','lidar_deskew')]:
+            ('robot_launch','lidar_deskew','lidar_deskew'),
+            ('fast_lio','fastlio_mapping','fast_lio')]:
             args = self.node(pkg, exe, name)
             self.assertEqual(identify(args,self.workspace,self.ns,self.workspace),name)
             self.assertIsNone(identify(args,self.workspace,'robot_2',self.workspace))
@@ -34,6 +35,8 @@ class CleanupTest(unittest.TestCase):
         for pkg, exe, name in [('mavros','mavros_node','mavros'),
                               ('livox_ros_driver2','livox_ros_driver2_node','livox_lidar_publisher'),
                               ('go2w_driver','go2w_driver','go2w_driver'),
+                              ('fast_lio','fastlio_mapping','fast_lio_gps'),
+                              ('robot_launch','lio_velocity_bridge','lio_velocity_bridge'),
                               ('tf2_ros','static_transform_publisher','base_link_to_lidar_tf')]:
             self.assertIsNone(identify(self.node(pkg,exe,name),self.workspace,self.ns,self.workspace))
 

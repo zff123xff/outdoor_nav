@@ -541,7 +541,6 @@ class ImuProcess
     propagation_context_.raw_imu_history.clear();
   }
 
-  ofstream fout_imu;
   double first_lidar_time = 0.;
   double diagnostic_imu_start_time = 0.0;
   double diagnostic_imu_end_time = 0.0;
@@ -1019,7 +1018,6 @@ ImuProcessOutput ImuProcess::Process(const MeasureGroup &meas,
           "[ODOM_ORIGIN] datum=initial_base_link imu_position=(%.6f,%.6f,%.6f) z=gravity_up x=base_forward_horizontal",
           initialized.pos(0), initialized.pos(1), initialized.pos(2));
       std::cout << "IMU Initial Done" << std::endl;
-      fout_imu.open(DEBUG_FILE_DIR("imu.txt"), ios::out);
     }
     return out;
   }

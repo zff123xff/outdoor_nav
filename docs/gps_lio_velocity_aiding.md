@@ -1,25 +1,32 @@
-# GPS-mode LIO velocity aiding (phase 1, PX4 1.16 experimental)
+# Hardware-owned LIO velocity aiding (phase 1, PX4 1.16 experimental)
 
-GPS navigation still consumes MAVROS odometry and its existing GPS deskew output;
-mapping and PCD modes still start their own FAST-LIO and backend with the existing
-TF contract. No new dynamic TF, no GPS position replacement and no automatic FCU
-parameter writes. Optional GPS-only FAST-LIO owns its private estimator observation
-topic `gps_lio/odometry` (its local coordinate label is not a TF), disables cloud/path
-publication and PCD accumulation, and stops with the navigation launch. Disabled by default.
+The hardware launch starts `fast_lio_gps` and `lio_velocity_bridge` by default.
+The auxiliary estimator publishes private `gps_lio/odometry`, its propagation
+seed and IMU-body deskewed cloud. It does not publish navigation Odometry or TF,
+save PCDs or open legacy runtime logs. Mapping/PCD navigation starts an
+independent `fast_lio` with its existing topic and TF contract. Both consume the
+same MID360 inputs, with shared physical mount calibration. GPS navigation
+uses MAVROS odometry and the auxiliary cloud for the local costmap/readiness;
+it does not own either auxiliary process. No FCU parameter writes are automatic.
 
 ## Bringup (Humble/source-unified workspace)
 
-Build affected Python packages in the existing workspace:
+Build the affected packages:
 ```sh
-colcon build --symlink-install --packages-select fast_lio robot_launch outdoor_operator --cmake-args -DCMAKE_BUILD_TYPE=Release
+colcon build --symlink-install --packages-select fast_lio robot_launch outdoor_operator nav_coordination --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.bash
 ```
 
-Restart the existing hardware/MAVROS service to load the added `gps_status` and
-`odometry` plugins. Leave motor control disabled during initial tests.
-Start Operator with the normal arguments plus `enable_lio_velocity_aiding:=true`;
-the manager passes this only to GPS navigation. Alternatively, append the same
-argument to a navigation-only real.launch.py command (existing hardware running).
+Stop navigation and disable any active external velocity stream before restarting
+hardware. Restart the existing hardware service, then Operator. Hardware and
+Operator both default to `enable_lio_velocity_aiding:=true`. Operator passes it
+only to GPS navigation to select the private cloud, not to start another LIO.
+Manual navigation-only GPS launch must explicitly pass true to select this cloud.
+For legacy GPS deskew, set false on both hardware and Operator. If overriding
+`params_file`, use the same physical mounts on hardware and Operator; GPS startup
+checks the running auxiliary's mounts. Keep motor control disabled in initial tests.
+The bridge is monitor-only at boot; a manually enabled valid stream remains
+active across mode changes until explicitly disabled or invalidated by its watchdog.
 Do not run both Operator-owned and manual navigation stacks.
 
 ```sh
