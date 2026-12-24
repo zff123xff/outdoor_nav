@@ -3118,6 +3118,7 @@ class Backend : public rclcpp::Node {
       map_to_odom_.reset();
       candidate_map_to_odom_.reset();
       initialpose_clicked_base_.reset();
+      correction_timing_.invalidate();
       revoke_localization_correction();
       publish_status("localization_cleared");
     }
