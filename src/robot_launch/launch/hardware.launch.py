@@ -24,16 +24,17 @@ def generate_launch_description():
         DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
         DeclareLaunchArgument('use_rtsp_camera', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('use_camera_preview', default_value='true', choices=['true', 'false']),
-        # Never propagate an empty path to the nested camera launch. Resolve its
-        # installed default here, at the top-level hardware entry.
         DeclareLaunchArgument('camera_params_file', default_value=PathJoinSubstitution([
             FindPackageShare('rtsp_camera_ros2'), 'config', 'camera.yaml']),
             description='RTSP camera parameter YAML.'),
+        # Keep the camera include in its own launch-configuration scope. In
+        # particular, its parameter-file argument must never shadow the
+        # hardware-level params_file used by gps_lio_aiding.compose().
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([
                 FindPackageShare('rtsp_camera_ros2'), 'launch', 'rtsp_camera.launch.py'])),
             launch_arguments={'namespace': ns,
-                              'params_file': LaunchConfiguration('camera_params_file'),
+                              'camera_params_file': LaunchConfiguration('camera_params_file'),
                               'use_preview': LaunchConfiguration('use_camera_preview')}.items(),
             condition=IfCondition(LaunchConfiguration('use_rtsp_camera'))),
         IncludeLaunchDescription(
