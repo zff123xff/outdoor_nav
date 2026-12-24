@@ -295,7 +295,18 @@ class Manager(Node):
             if pcd and pcd.suffix.lower() != '.pcd':
                 raise ValueError('Invalid PCD selection')
             source = ('pcd' if pcd else 'grid') if source == 'auto' else source
-            cmd += ['map_directory:=' + str(directory), 'map_source:=' + source]
+            planner_mode = args.get('global_planner_mode', 'omni')
+            if planner_mode not in ('omni', 'road'):
+                raise ValueError('Invalid global planner mode')
+            if planner_mode == 'road':
+                if args.get('tomogram'):
+                    raise ValueError('Road planning is not compatible with Tomogram')
+                from road_network_io import parse_net
+                graph = parse_net(_regular(directory, directory / 'net.yaml', 4_000_000).read_text())
+                if not graph.edges:
+                    raise ValueError('net.yaml contains no roads')
+            cmd += ['map_directory:=' + str(directory), 'map_source:=' + source,
+                    'global_planner_mode:=' + planner_mode]
             if source == 'pcd':
                 if not pcd:
                     raise ValueError('PCD not found')

@@ -18,3 +18,7 @@ target_include_directories(test_temporary_block PRIVATE ../include)
 
 ament_add_gtest(test_omni_astar test_omni_astar.cpp)
 target_include_directories(test_omni_astar PRIVATE ../include)
+
+add_executable(test_road_network test_road_network.cpp)
+target_include_directories(test_road_network PRIVATE ../include)
+add_test(NAME test_road_network COMMAND test_road_network)

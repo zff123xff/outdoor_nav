@@ -55,6 +55,13 @@ def _compose(context):
         tomogram = os.path.join(directory, tomogram)
     if tomogram and (source != 'pcd' or not os.path.isfile(tomogram)):
         raise RuntimeError('tomogram_path requires PCD localization and an existing .pickle file')
+    planner_mode = LaunchConfiguration('global_planner_mode', default='omni').perform(context)
+    road_graph = os.path.abspath(os.path.join(directory, 'net.yaml'))
+    if planner_mode == 'road':
+        if tomogram:
+            raise RuntimeError('Road planning requires grid planning, not Tomogram')
+        if not os.path.isfile(road_graph):
+            raise RuntimeError('Road planning requires net.yaml in map_directory')
     if tomogram:
         grid_yaml = ''
     elif source == 'pcd':
@@ -149,9 +156,14 @@ def _compose(context):
                             parameters=[{'tomogram_path': tomogram, 'global_frame': ns_map,
                                          'robot_base_frame': ns_base, 'use_sim_time': sim_time}]))
     else:
+        overrides = {'use_sim_time': sim_time}
+        if planner_mode == 'road':
+            overrides.update({'planner_plugins': ['GridBased'],
+                              'GridBased.plugin': 'nav2_navfn_planner/RoadNetworkPlanner',
+                              'GridBased.graph_file': road_graph})
         actions.append(Node(package='nav2_planner', executable='planner_server',
                             name='planner_server', namespace=ns, output='screen',
-                            parameters=[planner_params, {'use_sim_time': sim_time}]))
+                            parameters=[planner_params, overrides]))
     actions.extend([
         Node(package='nav2_net_system', executable='net_navigator_node',
              name='net_navigator', namespace=ns, output='screen',

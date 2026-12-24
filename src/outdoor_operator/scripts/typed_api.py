@@ -125,7 +125,8 @@ class TypedAPI:
                     pcd_only=req.pcd_only)
         if req.mode == 'network_nav':
             d = self.directory(req.map_directory)
-            args.update(directory=self.rel(d), pcd=self.selected_file(d, req.pcd_path),
+            args.update(directory=self.rel(d), global_planner_mode=req.global_planner_mode or 'omni',
+                        pcd=self.selected_file(d, req.pcd_path),
                         tomogram=self.selected_file(d, req.tomogram_path))
         elif req.mode == 'lidar_mapping':
             args['output'] = self.rel(self.path(req.map_output_dir, False))

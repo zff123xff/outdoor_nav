@@ -1,5 +1,6 @@
 // Copyright 2026 outdoor_nav contributors. Apache-2.0
 #include "nav2_navfn_planner/omni_astar.hpp"
+#include "nav2_navfn_planner/road_network.hpp"
 #include <mutex>
 #include <stdexcept>
 #include "nav2_core/global_planner.hpp"
@@ -12,6 +13,7 @@ namespace nav2_navfn_planner
 class OmniAStarPlanner : public nav2_core::GlobalPlanner
 {
 public:
+  explicit OmniAStarPlanner(bool road_mode = false) : road_mode_(road_mode) {}
   void configure(
     const rclcpp_lifecycle::LifecycleNode::WeakPtr & parent, std::string name,
     std::shared_ptr<tf2_ros::Buffer>,
@@ -41,6 +43,10 @@ public:
     param("require_goal_heading", options_.require_goal_heading);
     param("allow_unknown", allow_unknown_);
     if (!options_.valid()) {throw std::invalid_argument("Invalid OmniAStar parameters");}
+    if (road_mode_) {
+      param("graph_file", graph_file_);
+      road::load(graph_file_);
+    }
   }
   void activate() override {}
   void deactivate() override {}
@@ -88,13 +94,25 @@ public:
     sweep::Grid grid{snapshot.data(),static_cast<int>(width),static_cast<int>(height),
       map->getOriginX(),map->getOriginY(),map->getResolution(),allow_unknown_};
     lock.unlock();
-    auto result=omni::plan(grid,toPose(start.pose),toPose(goal.pose),dims.first,dims.second,options_);
+    omni::Result result;
+    try {
+      if (road_mode_) {
+        result=road::plan(road::load(graph_file_),grid,toPose(start.pose),toPose(goal.pose),
+          dims.first,dims.second,options_);
+      } else {
+        result=omni::plan(grid,toPose(start.pose),toPose(goal.pose),dims.first,dims.second,options_);
+      }
+    } catch (const std::exception & e) {
+      if (!road_mode_) {throw;}
+      RCLCPP_ERROR(node->get_logger(),"[ROAD_NETWORK] %s",e.what());
+      return path;
+    }
     lock.lock();
     if (width!=map->getSizeInCellsX() || height!=map->getSizeInCellsY() ||
       grid.ox!=map->getOriginX() || grid.oy!=map->getOriginY() ||
       grid.res!=map->getResolution() || dims!=dimensions())
     {
-      RCLCPP_WARN(node->get_logger(),"[OMNI_ASTAR] geometry changed during search");
+      RCLCPP_WARN(node->get_logger(),"[%s] geometry changed during search",road_mode_ ? "ROAD_NETWORK" : "OMNI_ASTAR");
       return path;
     }
     grid.data=map->getCharMap();
@@ -110,8 +128,8 @@ public:
       path.poses.push_back(pose);
     }
     RCLCPP_INFO(node->get_logger(),
-      "[OMNI_ASTAR] result=%s expanded=%d coarse=%d fine=%d poses=%zu cost=%.3f elapsed_ms=%.2f",
-      result.reason,result.expanded,result.coarse_expanded,result.fine_expanded,path.poses.size(),result.cost,
+      "[%s] result=%s expanded=%d coarse=%d fine=%d poses=%zu cost=%.3f elapsed_ms=%.2f",
+      road_mode_ ? "ROAD_NETWORK" : "OMNI_ASTAR",result.reason,result.expanded,result.coarse_expanded,result.fine_expanded,path.poses.size(),result.cost,
       std::chrono::duration<double,std::milli>(omni::Clock::now()-began).count());
     return path;
   }
@@ -121,6 +139,15 @@ private:
   std::shared_ptr<nav2_costmap_2d::Costmap2DROS> map_;
   omni::Options options_;
   bool allow_unknown_{true};
+  bool road_mode_{false};
+  std::string graph_file_;
+};
+
+class RoadNetworkPlanner : public OmniAStarPlanner
+{
+public:
+  RoadNetworkPlanner() : OmniAStarPlanner(true) {}
 };
 }  // namespace nav2_navfn_planner
 PLUGINLIB_EXPORT_CLASS(nav2_navfn_planner::OmniAStarPlanner, nav2_core::GlobalPlanner)
+PLUGINLIB_EXPORT_CLASS(nav2_navfn_planner::RoadNetworkPlanner, nav2_core::GlobalPlanner)

@@ -5,5 +5,8 @@
   <class name="nav2_navfn_planner/OmniAStarPlanner" type="nav2_navfn_planner::OmniAStarPlanner" base_class_type="nav2_core::GlobalPlanner">
     <description>Omnidirectional SE(2) lattice A* with swept rectangle checks.</description>
   </class>
+  <class name="nav2_navfn_planner/RoadNetworkPlanner" type="nav2_navfn_planner::RoadNetworkPlanner" base_class_type="nav2_core::GlobalPlanner">
+    <description>Bidirectional road graph A* with SE(2) Omni A* connectors.</description>
+  </class>
 </library>
 

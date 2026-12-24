@@ -1,6 +1,7 @@
 string mode
 string map_directory
 string map_source
+string global_planner_mode
 string pcd_path
 string tomogram_path
 string map_output_dir

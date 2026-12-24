@@ -97,6 +97,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [message,setMessage]=useState("Connect to the robot Foxglove WebSocket bridge.");
   const [mode,setMode]=useState("network_nav");
   const [mapSource,setMapSource]=useState("pcd");
+  const [globalPlannerMode,setGlobalPlannerMode]=useState("omni");
   const [browseDir,setBrowseDir]=useState(".");
   const [mapDirectory,setMapDirectory]=useState(".");
   const browserInitialized=useRef(false);
@@ -381,7 +382,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
 
   const startMode=()=>runBusy("Starting robot mode",async()=>{
     const response=await callService("start_mode",{mode,map_directory:mapDirectory,map_source:mapSource,
-      pcd_path:pcdPath,tomogram_path:tomogramPath,map_output_dir:mapOutputDir,old_map_path:oldPcdPath,
+      global_planner_mode:globalPlannerMode,pcd_path:pcdPath,tomogram_path:tomogramPath,map_output_dir:mapOutputDir,old_map_path:oldPcdPath,
       enable_area_search:enableAreaSearch,pcd_only:pcdOnly});
     if(!response.success)throw new Error(response.message);
     setMessage("Started "+response.active_mode+"; launch PID "+response.launch_pid+". Wait for localization and action readiness.");
@@ -766,6 +767,9 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           </select></label>
           {mode==="network_nav"&&<label style={styles.field}>地图来源<select style={styles.input} value={mapSource} disabled={busy} onChange={e=>setMapSource(e.target.value)}>
             <option value="pcd">PCD</option><option value="grid">栅格地图</option><option value="auto">自动</option>
+          </select></label>}
+          {mode==="network_nav"&&<label style={styles.field}>全局规划方式<select style={styles.input} value={globalPlannerMode} disabled={busy||running} onChange={e=>setGlobalPlannerMode(e.target.value)}>
+            <option value="omni">现有全局规划器</option><option value="road">路网规划 + Omni A*</option>
           </select></label>}
         </div>
         {(mode==="network_nav"||mode==="lidar_mapping")&&fileBrowser}
