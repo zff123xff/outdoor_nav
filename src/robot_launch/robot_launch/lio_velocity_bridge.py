@@ -6,7 +6,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from geometry_msgs.msg import TwistWithCovarianceStamped
+from geometry_msgs.msg import TwistStamped, TwistWithCovarianceStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
 from builtin_interfaces.msg import Time
@@ -17,7 +17,7 @@ from robot_launch.lio_imu_propagation import ImuPropagation, matrix_quat, rotati
 from mavros_msgs.msg import GPSRAW, State
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
-from robot_launch.lio_velocity_math import HeadingAlignment, velocity_local, yaw_enu, rz
+from robot_launch.lio_velocity_math import HeadingAlignment, velocity_base, velocity_local, yaw_enu, rz
 
 
 def stamp_s(msg):
@@ -65,6 +65,12 @@ class LioVelocityBridge(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.base_frame = ns + '/base_link'
+        # Read-only diagnostic velocities at the actual base_link origin.
+        # Unlike the FCU input these do not depend on GNSS heading alignment
+        # or the configurable FCU measurement reference offset.
+        self.monitor_origin = np.zeros(3)
+        self.raw_base = self.create_publisher(TwistStamped, 'lio_velocity/raw_base', qos_profile_sensor_data)
+        self.propagated_base = self.create_publisher(TwistStamped, 'lio_velocity/propagated_base', qos_profile_sensor_data)
         self.imu_samples = deque(maxlen=256)
         self.propagation = None
         self.imu_offset_ns = 0
@@ -136,6 +142,24 @@ class LioVelocityBridge(Node):
         return (self.tf_buffer.can_transform(self.enu_frame+'_ned', self.enu_frame, RosTime())
                 and self.tf_buffer.can_transform(self.base_frame+'_frd', self.base_frame, RosTime()))
 
+    def publish_base_monitor(self, publisher, stamp, v, omega):
+        # Avoid extra work unless a monitor subscribes. This diagnostic never
+        # participates in the FCU send/enable gate, and never refreshes stamps.
+        if publisher.get_subscription_count() == 0:
+            return
+        try:
+            body = velocity_base(v, omega, self.R, self.t, self.monitor_origin)
+            angular = self.R @ omega
+            msg = TwistStamped()
+            msg.header.stamp = stamp
+            msg.header.frame_id = self.base_frame
+            msg.twist.linear.x, msg.twist.linear.y, msg.twist.linear.z = map(float, body)
+            msg.twist.angular.x, msg.twist.angular.y, msg.twist.angular.z = map(float, angular)
+            publisher.publish(msg)
+        except (ValueError, np.linalg.LinAlgError):
+            # Bad diagnostic data is absent, not a synthetic zero observation.
+            return
+
     def on_seed(self, msg):
         mono = time.monotonic()
         odom = msg.odometry
@@ -162,6 +186,9 @@ class LioVelocityBridge(Node):
                                xyz(msg.boundary_acceleration), xyz(msg.boundary_angular_velocity),
                                msg.acceleration_scale, [msg.attitude_variance,
                                msg.accelerometer_bias_variance,msg.gyroscope_bias_variance,msg.gravity_variance])
+            self.publish_base_monitor(self.raw_base, odom.header.stamp,
+                                      xyz(odom.twist.twist.linear),
+                                      xyz(odom.twist.twist.angular))
             # Replay only the actual IMU samples newer than this posterior,
             # including samples that arrived during LiDAR scan matching.
             for raw_ns, acc, gyr in self.imu_samples:
@@ -205,6 +232,9 @@ class LioVelocityBridge(Node):
                 return
             self.last_output_ns, self.last_output_mono = ns, mono
             q, v, omega, C = p.observation()
+            self.publish_base_monitor(
+                self.propagated_base, Time(sec=ns//1_000_000_000, nanosec=ns%1_000_000_000),
+                v, omega)
             self.publish_observation(ns, mono, q, v, omega, C)
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.propagation = None

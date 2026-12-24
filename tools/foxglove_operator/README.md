@@ -285,3 +285,30 @@ multi_goal_to_gp_goal.coordinates.lla_to_enu projection. If no reference is
 available or a non-GPS navigation mode is running, the point list remains
 editable but no geographically misleading markers are drawn. No timestamps,
 odometry or TF freshness checks are added to file editing.
+
+## 激光与飞控速度（GPS 辅助融合）
+
+Both shipped layouts have a **激光与飞控速度** tab with three native Plot
+panels (forward X, left Y, up Z, all m/s), and a raw bridge-status panel.
+Each plot compares:
+- green: `lio_velocity/raw_base` (scan posterior, at the original base_link origin),
+- blue: `lio_velocity/propagated_base` (IMU propagation, pre-fusion gate),
+- amber: `mavros/odom` (Pixhawk EKF2 reported body-frame velocity).
+
+The two new TwistStamped streams apply the shared MID360 mount and lever arm,
+retain the original posterior/propagated IMU observation stamps, and require
+neither GPS heading alignment nor FCU streaming. They are diagnostics published
+only when subscribed (best-effort sensor QoS); they do not change navigation
+or FCU inputs. PX4's
+reported velocity reference point and physical mounting alignment must be
+verified before interpreting small differences (especially during rotation).
+All plots are configured for ROS header timestamps, not WebSocket receive
+time. Missing traces are not zero velocity. The status panel indicates bridge
+readiness/streaming, not proof that EKF2 accepted external velocity.
+
+Rebuild `robot_launch` and `outdoor_operator` (and `fast_lio` if the prior
+ImuPropagationSeed interface was not built), restart the operator bridge and
+GPS navigation with `enable_lio_velocity_aiding:=true`, and reimport the
+updated `layouts/robot_1.json`. No extension rebuild is needed for this
+native Plot layout change; keep the already installed operator extension.
+The new channels are read-only via WebSocket.

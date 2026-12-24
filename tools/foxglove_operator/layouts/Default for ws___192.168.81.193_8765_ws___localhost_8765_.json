@@ -159,6 +159,25 @@
         {
           "title": "前视视频",
           "layout": "Image!frontcamera"
+        },
+        {
+          "title": "激光与飞控速度",
+          "layout": {
+            "direction": "column",
+            "first": {
+              "direction": "row",
+              "first": "Plot!liovelocityx",
+              "second": "Plot!liovelocityy",
+              "splitPercentage": 50
+            },
+            "second": {
+              "direction": "row",
+              "first": "Plot!liovelocityz",
+              "second": "RawMessages!liovelocitystatus",
+              "splitPercentage": 50
+            },
+            "splitPercentage": 55
+          }
         }
       ]
     },
@@ -169,6 +188,106 @@
         "imageTopic": "/robot_1/front_camera/preview/compressed"
       },
       "foxglovePanelTitle": "前视相机"
+    },
+    "Plot!liovelocityx": {
+      "paths": [
+        {
+          "value": "/robot_1/lio_velocity/raw_base.twist.linear.x",
+          "label": "FAST-LIO 后验",
+          "enabled": true,
+          "color": "#16a34a",
+          "timestampMethod": "headerStamp",
+          "id": "6f968f29-8824-5a47-a956-9632af5e8818"
+        },
+        {
+          "value": "/robot_1/lio_velocity/propagated_base.twist.linear.x",
+          "label": "IMU 高频传播",
+          "enabled": true,
+          "color": "#3b82f6",
+          "timestampMethod": "headerStamp",
+          "id": "6cb946f5-db66-562d-9a91-833f82541869"
+        },
+        {
+          "value": "/robot_1/mavros/odom.twist.twist.linear.x",
+          "label": "Pixhawk EKF2",
+          "enabled": true,
+          "color": "#f59e0b",
+          "timestampMethod": "headerStamp",
+          "id": "3f98b99c-8339-5b09-9aec-8caf038b42d2"
+        }
+      ],
+      "showLegend": true,
+      "showPlotValuesInLegend": true,
+      "xAxisVal": "timestamp",
+      "foxglovePanelTitle": "前进速度 X（m/s）"
+    },
+    "Plot!liovelocityy": {
+      "paths": [
+        {
+          "value": "/robot_1/lio_velocity/raw_base.twist.linear.y",
+          "label": "FAST-LIO 后验",
+          "enabled": true,
+          "color": "#16a34a",
+          "timestampMethod": "headerStamp",
+          "id": "e82b2aed-1f82-5cb7-bc60-b75883460be8"
+        },
+        {
+          "value": "/robot_1/lio_velocity/propagated_base.twist.linear.y",
+          "label": "IMU 高频传播",
+          "enabled": true,
+          "color": "#3b82f6",
+          "timestampMethod": "headerStamp",
+          "id": "c2e2ee17-2228-587f-8300-851e0c370386"
+        },
+        {
+          "value": "/robot_1/mavros/odom.twist.twist.linear.y",
+          "label": "Pixhawk EKF2",
+          "enabled": true,
+          "color": "#f59e0b",
+          "timestampMethod": "headerStamp",
+          "id": "95f086ce-75e9-5b7f-9de1-4ec3af7939e4"
+        }
+      ],
+      "showLegend": true,
+      "showPlotValuesInLegend": true,
+      "xAxisVal": "timestamp",
+      "foxglovePanelTitle": "侧滑速度 Y（m/s）"
+    },
+    "Plot!liovelocityz": {
+      "paths": [
+        {
+          "value": "/robot_1/lio_velocity/raw_base.twist.linear.z",
+          "label": "FAST-LIO 后验",
+          "enabled": true,
+          "color": "#16a34a",
+          "timestampMethod": "headerStamp",
+          "id": "f85777b7-0d5e-5c5f-9800-b0754976429e"
+        },
+        {
+          "value": "/robot_1/lio_velocity/propagated_base.twist.linear.z",
+          "label": "IMU 高频传播",
+          "enabled": true,
+          "color": "#3b82f6",
+          "timestampMethod": "headerStamp",
+          "id": "fb95831c-aefa-54f0-abc5-89649f26c140"
+        },
+        {
+          "value": "/robot_1/mavros/odom.twist.twist.linear.z",
+          "label": "Pixhawk EKF2",
+          "enabled": true,
+          "color": "#f59e0b",
+          "timestampMethod": "headerStamp",
+          "id": "879ab57d-efb5-553b-95a4-2199eca44c87"
+        }
+      ],
+      "showLegend": true,
+      "showPlotValuesInLegend": true,
+      "xAxisVal": "timestamp",
+      "foxglovePanelTitle": "垂直速度 Z（m/s）"
+    },
+    "RawMessages!liovelocitystatus": {
+      "topicPath": "/robot_1/lio_velocity/status",
+      "foxglovePanelTitle": "激光速度桥接状态（非 EKF 融合确认）"
     }
   },
   "layout": {

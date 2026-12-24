@@ -25,6 +25,24 @@ def skew(v):
     return np.array([[0., -z, y], [z, 0., -x], [-y, x, 0.]])
 
 
+def reference_velocity_jacobian(R_base_imu, t_base_imu, t_base_reference):
+    """IMU-frame linear/angular twist -> IMU-frame reference-point velocity."""
+    lever = R_base_imu.T @ (t_base_reference - t_base_imu)
+    return np.hstack((np.eye(3), -skew(lever)))
+
+
+def velocity_base(v, omega, R_base_imu, t_base_imu, t_base_reference):
+    """Reference-point velocity in base FLU, independent of world heading."""
+    twist = np.r_[v, omega]
+    if not np.all(np.isfinite(twist)):
+        raise ValueError("nonfinite twist")
+    J = reference_velocity_jacobian(R_base_imu, t_base_imu, t_base_reference)
+    velocity = R_base_imu @ J @ twist
+    if not np.all(np.isfinite(velocity)):
+        raise ValueError("nonfinite base velocity")
+    return velocity
+
+
 def velocity_local(q, v, omega, covariance, R_base_imu, t_base_imu, t_base_reference):
     """Return LIO-world velocity at reference, covariance, and base heading.
 
@@ -34,8 +52,7 @@ def velocity_local(q, v, omega, covariance, R_base_imu, t_base_imu, t_base_refer
     q = normalize(np.asarray(q, dtype=float))
     R_local_imu = rotate(np.tile(q, (3, 1)), np.eye(3)).T
     R_local_base = R_local_imu @ R_base_imu.T
-    lever = R_base_imu.T @ (t_base_reference - t_base_imu)
-    J = R_local_imu @ np.hstack((np.eye(3), -skew(lever)))
+    J = R_local_imu @ reference_velocity_jacobian(R_base_imu, t_base_imu, t_base_reference)
     twist = np.r_[v, omega]
     C = np.asarray(covariance, dtype=float).reshape(6, 6)
     if not np.all(np.isfinite(twist)) or not np.all(np.isfinite(C)):
