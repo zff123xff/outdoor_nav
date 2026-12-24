@@ -72,14 +72,10 @@ def read_lio_velocity_parameters(path, namespace):
     with open(path, encoding='utf-8') as stream:
         data = yaml.safe_load(stream) or {}
     parameters = _section(data, namespace, 'lio_velocity_bridge')
-    receiver = parameters.get('gps_receiver', 1)
-    if isinstance(receiver, bool) or receiver not in (1, 2):
-        raise RuntimeError('lio_velocity_bridge.gps_receiver must be 1 or 2')
     reference = _vector(
         parameters.get('base_reference_xyz', [0.0, 0.0, 0.0]),
         'lio_velocity_bridge.base_reference_xyz', 3)
     return {
-        'gps_receiver': int(receiver),
         'base_reference_xyz': reference,
     }
 
