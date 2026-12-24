@@ -85,6 +85,22 @@ echo "[real hardware] ROS_SETUP=$ros_setup"
 echo "[real hardware] UNITREE_SETUP=$unitree_setup"
 echo "[real hardware] DDS interface=${GO2W_NET_IFACE:-unset}"
 
+# Keep the LIO velocity output armed in hardware mode. The bridge service
+# is retried while hardware runs; it only arms publication and does not bypass
+# per-sample LIO validation. A later watchdog disarm is therefore retried too.
+if [[ "${ENABLE_LIO_VELOCITY_AUTOSTART:-true}" == "true" ]]; then
+    (
+        while true; do
+            if ros2 service call "/${namespace}/lio_velocity/enable" std_srvs/srv/SetBool "{data: true}" 2>&1 | grep -q 'success=True'; then
+                sleep 2
+            else
+                sleep 2
+            fi
+        done
+    ) &
+    echo "[real hardware] LIO velocity output auto-arm retry enabled"
+fi
+
 if [[ -n "${CAMERA_PARAMS_FILE:-}" ]]; then
     camera_arg_present=false
     for argument in "${hardware_args[@]}"; do
