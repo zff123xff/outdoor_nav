@@ -787,14 +787,29 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       </details>
     </div>
     <div style={styles.row}>
-      {([["navigation","导航与建图"],["map","地图编辑"],["road","路网拓扑"],["logs","日志"]] as string[][]).map(([key,label])=>
+      {([["navigation","导航与建图"],["road","路网拓扑"],["logs","日志"]] as string[][]).map(([key,label])=>
         <button key={key} style={tab===key?styles.activeTab:styles.tab} onClick={()=>setTab(key!)}>{label}</button>)}
     </div>
 
-    {(tab==="navigation"||tab==="map")&&running&&<label style={styles.row}><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> 已核对坐标、地图及现场安全（每次发送重新确认）</label>}
+    {tab==="navigation"&&running&&<label style={styles.row}><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> 已核对坐标、地图及现场安全（每次发送重新确认）</label>}
     {tab==="navigation"&&<>
       <div style={styles.panel}>
         <strong>模式与地图</strong>
+        {mode==="network_nav"&&mapSource==="pcd"&&<div style={styles.row}>
+          <strong>重定位状态：</strong>
+          <span>{({
+            waiting_map:"等待点云地图",
+            waiting_initialpose:"等待初始位姿",
+            relocalization_in_progress:"正在进行 NDT 重定位",
+            localization_committed:"重定位成功 · map → odom 已建立",
+            localization_failed:"重定位失败",
+            localization_rejected:"匹配结果被拒绝",
+            localization_rejected_initialpose_range:"匹配结果超出初始位姿范围",
+            localization_cleared:"定位修正已清除",
+            unavailable:"定位修正不可用"
+          } as Record<string,string>)[backendStatus]??backendStatus}</span>
+          <span style={styles.muted}>· 后端状态：{backendStatus}</span>
+        </div>}
         <div style={styles.row}>
           <label style={styles.field}>运行模式<select style={styles.input} value={mode} disabled={busy||running} onChange={e=>setMode(e.target.value)}>
             <option value="network_nav">PCD / 栅格地图导航</option><option value="gps_navigation">GPS 导航</option><option value="lidar_mapping">LiDAR 建图</option>
@@ -918,8 +933,6 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         <button style={{...styles.button,...styles.primary}} disabled={busy||!running||!movement||!confirmed} onClick={()=>void startAreaSearch()}>开始区域搜索</button>
       </div></div>}
       {(mode==="network_nav"||mode==="lidar_mapping")&&<div style={styles.panel}><strong>{mode==="lidar_mapping"?"旧图重定位":"定位与导航目标"}</strong><div style={styles.row}>
-        <button style={styles.button} onClick={()=>{setTab("map");setTool("initialpose");}}>在地图上选初始位姿</button>
-        {mode==="network_nav"&&<button style={styles.button} onClick={()=>{setTab("map");setTool("goal");}}>二维地图选目标</button>}
         <button style={styles.button} disabled={busy||!initialPose||!control||!status.initial_pose_ready||!confirmed} onClick={()=>void sendInitialPose()}>发送初始位姿</button>
         {mode==="network_nav"&&<button style={{...styles.button,...styles.primary}} disabled={busy||!goalPose||!movement||!confirmed||activeMode!=="network_nav"} onClick={()=>void sendGoal()}>发送导航目标</button>}
       </div>
@@ -940,45 +953,6 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       <div style={styles.muted}>PCD 选点：3D 的 Fixed / Display frame 选 robot_1/map，Publish 类型选择 2D pose estimate（初始位姿）或 2D pose（目标），在地图上拖出朝向。只回填草稿，不会自动发送。Z 高度请手动核对；无栅格地图也可使用 3D 选点。</div>
       <details><summary style={styles.muted}>发送条件</summary><div style={styles.muted}>机器人端检查 TF、定位就绪、实际地图一致性和当前代价地图硬障碍；未知区域由规划器原有策略处理。</div></details></div>}
     </>}
-
-    {tab==="map"&&<div style={styles.panel}>
-      <strong>二维栅格地图编辑</strong>
-      {fileBrowser}
-      <div style={styles.row}>
-        <button style={styles.button} disabled={busy} onClick={()=>void loadEditableMap()}>加载当前地图</button>
-        <button style={styles.button} disabled={!history.length} onClick={undo}>撤销</button>
-        <button style={styles.button} disabled={!future.length} onClick={redo}>重做</button>
-        <label style={styles.field}>新地图目录名<input style={styles.input} value={outputName} onChange={e=>setOutputName(e.target.value)}/></label>
-        <button style={{...styles.button,...styles.primary}} disabled={busy||!grid||!writable||!mapRevision||loadedDirectory!==mapDirectory} onClick={()=>void saveEditedMap()}>另存为新地图</button>
-      </div>
-      <div style={styles.row}>
-        <label style={styles.field}>工具<select style={styles.input} value={tool} onChange={e=>setTool(e.target.value)}>
-          <option value="initialpose">初始位姿</option><option value="goal">导航目标</option><option value="paint">绘制障碍</option>
-          <option value="erase">擦除 / 自由空间</option><option value="unscan">设为未知</option><option value="keepout">禁区遮罩</option><option value="clear-keepout">擦除禁区</option>
-        </select></label>
-        <label style={styles.field}>图形<select style={styles.input} value={shape} onChange={e=>setShape(e.target.value)}>
-          <option value="point">笔刷</option><option value="line">直线</option><option value="rect">矩形</option><option value="polygon">多边形</option>
-        </select></label>
-        <label style={styles.field}>笔刷半径<input style={styles.input} type="number" min="1" max="60" value={brush} onChange={e=>setBrush(Math.max(1,Math.min(60,Number(e.target.value))))}/></label>
-        <label><input type="checkbox" checked={fill} onChange={e=>setFill(e.target.checked)}/> 区域填充</label>
-        {shape==="polygon"&&<button style={styles.button} onClick={finishPolygon}>完成多边形</button>}
-        <button style={styles.button} onClick={()=>setPolygonDraft([])}>清除草稿</button>
-      </div>
-      <canvas ref={canvasRef} width={900} height={560} style={styles.canvas}
-        onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={()=>{dragStart.current=undefined;dragCells.current=[];}} onDoubleClick={finishPolygon}/>
-      <div style={styles.muted}>{grid?grid.info.width+" × "+grid.info.height+", "+grid.info.resolution.toFixed(3)+" m/cell":"尚未加载 map.yaml/PGM"} · 红色为禁区遮罩；保存时禁区合并为占据栅格。路网编辑：先在路网页选中节点，再选择“路网节点选点”并在地图上点击以移动节点。</div>
-      <div style={styles.row}>
-        <label style={styles.field}>平移 X<input style={styles.input} value={translate.x} onChange={e=>setTranslate(old=>({...old,x:e.target.value}))}/></label>
-        <label style={styles.field}>平移 Y<input style={styles.input} value={translate.y} onChange={e=>setTranslate(old=>({...old,y:e.target.value}))}/></label>
-        <button style={styles.button} disabled={!grid} onClick={()=>transformMap(false)}>应用平移</button>
-        <label style={styles.field}>旋转角度 °<input style={styles.input} value={translate.yaw} onChange={e=>setTranslate(old=>({...old,yaw:e.target.value}))}/></label>
-        <button style={styles.button} disabled={!grid} onClick={()=>transformMap(true)}>绕中心旋转</button>
-      </div>
-      <div style={styles.row}>
-        <button style={styles.button} disabled={busy||!initialPose||!control||!status.initial_pose_ready||!confirmed} onClick={()=>void sendInitialPose()}>发送初始位姿</button>
-        <button style={{...styles.button,...styles.primary}} disabled={busy||!goalPose||!movement||!confirmed||activeMode!=="network_nav"} onClick={()=>void sendGoal()}>发送导航目标</button>
-      </div>
-    </div>}
 
     {tab==="road"&&<div style={styles.panel}>
       <strong>3D 路网编辑</strong>
