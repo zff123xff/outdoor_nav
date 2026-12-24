@@ -9,6 +9,7 @@ from action_msgs.msg import GoalStatus
 from multi_goal_to_gp_goal.navigation_client import NavigationClient
 from nav_msgs.msg import Odometry
 from patrol_node.action import PointGoal
+from rcl_interfaces.srv import GetParameters
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -34,7 +35,8 @@ class PointGoalNode(Node):
         self.declare_parameter('reference_altitude', 0.0)
         self.declare_parameter('feedback_period_s', 0.5)
 
-        self._navigation = NavigationClient(self)
+        self._navigation = NavigationClient(self, strict_ownership=True)
+        self._reference_client = self.create_client(GetParameters, 'nav2_input_bridge/get_parameters')
         qos = QoSProfile(depth=10, reliability=qos_profile_sensor_data.reliability)
         self._odom_sub = self.create_subscription(
             Odometry, self.get_parameter('odom_topic').value, self._on_odom, qos)
@@ -97,7 +99,7 @@ class PointGoalNode(Node):
                 not -180.0 <= p.longitude <= 180.0):
             self.get_logger().error('Rejecting invalid GPS target.')
             return GoalResponse.REJECT
-        if not self._origin_is_set():
+        if request.capability_id != 'operator_gps' and not self._origin_is_set():
             self.get_logger().error('reference_latitude/longitude must be configured.')
             return GoalResponse.REJECT
         self._active = True
@@ -106,7 +108,6 @@ class PointGoalNode(Node):
     def _on_cancel(self, _goal_handle):
         self._navigation.cancel()
         self._reason = 'canceled'
-        self._resolve()
         return CancelResponse.ACCEPT
 
     async def _execute(self, goal_handle):
@@ -114,22 +115,49 @@ class PointGoalNode(Node):
         p = request.target
         self._goal_handle = goal_handle
         self._primitive_id = request.primitive_id
-        lat0, lon0, alt0 = self._origin()
-        self._target_enu = lla_to_enu(p.latitude, p.longitude, p.altitude, lat0, lon0, alt0)
         self._target = (p.latitude, p.longitude, p.altitude)
+        self._target_enu = None
         self._progress_start_xy = None
         self._progress_total_m = None
-        self._enu_progress()  # Capture the fresh ENU start before dispatch.
         self._last_feedback_ns = 0
         self._reason = None
         self._done_future = Future()
         self._active = True
-
-        if goal_handle.is_cancel_requested:
-            self._reason = 'canceled'
+        try:
+            origin = self._origin()
+            if request.capability_id == 'operator_gps':
+                # Same live reference used by the operator and nav2_input_bridge.
+                if not self._reference_client.service_is_ready():
+                    raise ValueError('active GPS reference unavailable')
+                response = await self._reference_client.call_async(GetParameters.Request(
+                    names=['reference_latitude', 'reference_longitude', 'reference_altitude', 'goal_output_frame']))
+                vals = response.values
+                if (len(vals) != 4 or any(v.type != 3 for v in vals[:3]) or
+                        vals[3].type != 4 or vals[3].string_value != self._global_frame):
+                    raise ValueError('active GPS reference/frame mismatch')
+                origin = tuple(v.double_value for v in vals[:3])
+                if (not all(math.isfinite(v) for v in origin) or
+                        abs(origin[0]) > 90 or abs(origin[1]) > 180):
+                    raise ValueError('invalid active GPS reference')
+            self._target_enu = lla_to_enu(*self._target, *origin)
+            heading = 0.0
+            if request.capability_id == 'operator_gps':
+                xy = self._robot_xy()
+                if xy is None or not all(math.isfinite(v) for v in self._target_enu):
+                    raise ValueError('fresh navigation pose unavailable')
+                if math.hypot(*self._target_enu[:2]) > 5000:
+                    raise ValueError('GPS target outside local projection')
+                heading = math.atan2(self._target_enu[1]-xy[1], self._target_enu[0]-xy[0])
+            self._enu_progress()
+            if goal_handle.is_cancel_requested or self._reason == 'canceled':
+                self._reason = 'canceled'
+                self._resolve()
+            else:
+                self._navigation.send(self._target_enu, self._navigation_done, heading)
+        except Exception as exc:
+            if self._reason != 'canceled':
+                self._reason = str(exc)
             self._resolve()
-        else:
-            self._navigation.send(self._target_enu, self._navigation_done)
         self.get_logger().info(
             f'Accepted point goal {request.primitive_id}: '
             f'({p.latitude:.7f}, {p.longitude:.7f}, {p.altitude:.2f})')
@@ -199,6 +227,9 @@ class PointGoalNode(Node):
 
     def _tick(self):
         if self._active:
+            if self._reason == 'canceled' and self._navigation.drained():
+                self._resolve()
+                return
             self._publish_feedback(self._distance(), 'navigating', False)
 
     def _distance(self):

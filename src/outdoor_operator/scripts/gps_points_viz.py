@@ -8,13 +8,16 @@ from std_msgs.msg import String
 from visualization_msgs.msg import Marker, MarkerArray
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from gps_points_store import (REFERENCE_NAMES, configured_origin, origin_from_parameters,
-                              load_points, edit_points, create_folder)
+                              load_points, edit_points, create_folder, create_json, list_json, json_path)
 
 
 class GpsPoints:
     def __init__(self, manager):
         self.m = manager
         self.directory = None
+        self.filename = ''
+        self.files = []
+        self.directories = []
         self.points = []
         self.marker_ids = {}
         self.next_marker_id = 1_500_000_000
@@ -33,14 +36,21 @@ class GpsPoints:
 
     def state(self):
         return dict(directory=self.directory.relative_to(self.m.workspace).as_posix() if self.directory else '',
+                    filename=self.filename, files=self.files, directories=self.directories,
                     points=[dict(p, marker_id=self.marker_ids[p['id']]) for p in self.points],
                     reference=list(self.origin) if self.origin is not None else None,
                     reference_source=self.source, reference_message=self.message)
 
-    def set_points(self, directory, points):
-        if directory != self.directory:
+    def set_points(self, directory, points, filename):
+        if directory != self.directory or filename != self.filename:
             self.marker_ids.clear()
-        self.directory, self.points = directory, points
+        files = list_json(directory)
+        directories = sorted(p.name for p in directory.iterdir()
+                             if p.is_dir() and not p.is_symlink() and not p.name.startswith('.'))
+        if len(files) + len(directories) > 2000:
+            raise ValueError('Directory listing exceeds 2000 entries')
+        self.directory, self.points, self.filename = directory, points, filename
+        self.files, self.directories = files, directories
         wanted = {p['id'] for p in points}
         self.marker_ids = {k: v for k, v in self.marker_ids.items() if k in wanted}
         for p in points:
@@ -48,15 +58,23 @@ class GpsPoints:
                 self.marker_ids[p['id']] = self.next_marker_id
                 self.next_marker_id += 1
 
-    def operate(self, directory, operation, point_id='', latitude=0., longitude=0., altitude=0., note='', folder_name=''):
-        if operation == 'load':
-            points = load_points(directory)
-        elif operation == 'create_folder':
+    def operate(self, directory, operation, point_id='', latitude=0., longitude=0., altitude=0., note='', folder_name='', filename=''):
+        if operation == 'create_folder':
             directory = create_folder(directory, folder_name)
-            points = []
+            filename = ''
+        elif operation == 'create_json':
+            create_json(directory, filename)
+        elif operation != 'load':
+            if not json_path(directory, filename).is_file():
+                raise ValueError('请先新建或加载 JSON 文件')
+            points, point_id = edit_points(directory, operation, point_id, latitude, longitude, altitude, note, filename)
+        if filename:
+            if not json_path(directory, filename).is_file():
+                raise ValueError('GPS 点 JSON 不存在')
+            points = load_points(directory, filename)
         else:
-            points, point_id = edit_points(directory, operation, point_id, latitude, longitude, altitude, note)
-        self.set_points(directory, points)
+            points = []
+        self.set_points(directory, points, filename)
         self.refresh_origin(force=True)
         self.publish()
         return point_id

@@ -235,10 +235,10 @@ Only compressed preview is whitelisted; no raw image traffic over WebSocket.
 
 ## GPS favorite points
 
-In GPS Navigation mode, open the GPS point folder chooser, browse the robot
-project directory (same browsing root as map selection), and choose Load
-current folder. Create folder creates a new collection with an empty
-`gps_points.json`. Each collection uses a fixed JSON file:
+In GPS Navigation mode, the GPS point management browser is always visible.
+Browse project directories, create an empty folder, then explicitly create
+one or more individually named JSON files in it. Existing gps_points.json
+files are still selectable without migration. Each named file uses the same format:
 
 ```json
 {
@@ -260,7 +260,7 @@ point. Selecting an existing item fills the same fields; Save modification
 updates that point and Delete point removes it. Each CRUD operation writes
 the file immediately and atomically; the original navigation goal is not
 sent. The extension sends remarks through the GpsPoints service as ASCII
-JSON in note_json to avoid multibyte string truncation; the backend decodes
+JSON in note_json (and folder/file paths in path_json) to avoid multibyte string truncation; the backend decodes
 it before saving plain Unicode JSON and publishing marker text. Direct ROS
 service clients may still use note when note_json is empty. Loading and selecting need neither localization nor navigation nor
 motion/control permissions. Creating a folder and point edits require
@@ -271,9 +271,24 @@ spheres and note labels. Set this topic's Selection variable to
 `gps_selected_id` (included in the provided layout). Select a marker or
 label to fill the same GPS target fields; the default `selected_id` also
 works when the topic is enabled in an existing layout. Select in the
-dropdown if native object picking is ambiguous. The existing Confirm and
-Send GPS goal workflow remains unchanged; clicking a point never sends
-a goal directly.
+dropdown if native object picking is ambiguous. Clicking a point only edits the point; navigation is initiated in the separate
+Task execution panel. Choose Single point or Patrol, open any JSON and
+check individual points in the desired order, then Add selected points.
+Switch folders/files to add more, or add a manual LLA point. The task list
+contains coordinate snapshots; reorder/delete before confirming and sending.
+Patrol completes at the last waypoint, stops on failure, and never skips
+a failed waypoint or loops automatically. Cancel cancels the child Action.
+
+The manager's send_gps_task service forwards double-precision NavSatFix
+waypoints to the dispatcher-owned gps_task Action (MultiPoint interface).
+One point dispatches PointGoal; multiple points reuse MultiPointExecutor
+(legacy task 145), which waits for PointGoal success before the next point.
+The legacy task topic and task 141 (two-endpoint round trip) are unchanged.
+Both task admission paths share the same dispatcher ownership. The old
+send_gps_goal service also goes through this dispatcher. Rebuild
+outdoor_operator, task_pipeline, patrol_node and multi_goal_to_gp_goal, then
+reinstall the extension and restart the operator/navigation stack.
+No hardware restart is required solely for this change.
 
 File coordinates are LLA, not ENU. With no navigation running, visualization
 uses the nav2_input_bridge reference from the configured `params_file` or

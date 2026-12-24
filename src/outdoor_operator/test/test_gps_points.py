@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from gps_points_store import (FILENAME, configured_origin, coordinates,
-                              create_folder, decode_note, edit_points, load_points,
+                              create_folder, create_json, list_json, decode_note, edit_points, load_points,
                               origin_from_parameters)
 
 
@@ -37,6 +37,25 @@ class GpsPointStoreTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 edit_points(d, 'delete', first)
             self.assertEqual(len(load_points(d)), 1)
+
+    def test_empty_folder_and_independent_named_jsons(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = create_folder(Path(tmp), '校园巡检')
+            self.assertEqual(list(folder.iterdir()), [])
+            create_json(folder, '东区.json')
+            create_json(folder, '西区.json')
+            self.assertEqual(set(list_json(folder)), {'东区.json', '西区.json'})
+            points, point_id = edit_points(folder, 'create', latitude=30.8135576,
+                                           longitude=120.8344712, altitude=9.7,
+                                           note='东门旁边', filename='东区.json')
+            self.assertEqual(load_points(folder, '东区.json'), points)
+            self.assertEqual(load_points(folder, '西区.json'), [])
+            self.assertFalse((folder/FILENAME).exists())
+            with self.assertRaises(FileExistsError):
+                create_json(folder, '东区.json')
+            with self.assertRaises(ValueError):
+                create_json(folder, '../outside.json')
+            self.assertEqual(load_points(folder, '东区.json')[0]['id'], point_id)
 
     def test_unicode_note_wire_round_trip(self):
         text = '教学楼东侧停车点 ABC 123 🚗\n双引号 "测试" 反斜杠 \\'

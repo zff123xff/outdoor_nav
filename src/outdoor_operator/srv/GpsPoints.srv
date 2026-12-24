@@ -6,6 +6,10 @@ float64 longitude
 float64 altitude
 string note
 string folder_name
+# Named JSON file within relative_directory (empty means folder only).
+string filename
+# Optional ASCII JSON object for Unicode directory/file names.
+string path_json
 # Optional ASCII JSON string for lossless Unicode transport.
 string note_json
 ---

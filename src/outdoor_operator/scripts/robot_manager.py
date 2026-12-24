@@ -24,17 +24,17 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import PointCloud2
+from sensor_msgs.msg import PointCloud2, NavSatFix
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
-from task_interfaces.action import AreaSearch
+from task_interfaces.action import AreaSearch, MultiPoint
 from tf2_ros import Buffer, TransformListener
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from typed_api import TypedAPI
 from map_preview import MapPreview
 from road_network_viz import RoadNetwork
 from gps_points_viz import GpsPoints
-from gps_points_store import origin_from_parameters, REFERENCE_NAMES
+from gps_points_store import origin_from_parameters, REFERENCE_NAMES, coordinates
 from owned_launch import OwnedLaunch
 from external_navigation_cleanup import cleanup, matches, NAV_EXECUTABLES
 from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES, resolve_map_root
@@ -152,6 +152,7 @@ class Manager(Node):
         self.stopping_at = None
         self.param_future = None
         self.nav = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self.gps_task = ActionClient(self, MultiPoint, 'gps_task')
         self.area = ActionClient(self, AreaSearch, 'area_search')
         self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.follow = ActionClient(self, FollowPath, 'follow_path')
@@ -474,14 +475,20 @@ class Manager(Node):
         self.dispatch(self.nav, goal)
 
     def request_gps(self, args):
+        return self.request_gps_task('single', [number(args, k) for k in
+                                     ('latitude', 'longitude', 'altitude')])
+
+    def request_gps_task(self, kind, values):
         self.require_control(movement=True)
         self.require_running()
         self.require_idle()
         if self.mode != 'gps_navigation' or self.fresh_pose() is None or not self.gps_param.service_is_ready():
             raise ValueError('GPS mode/localization/reference not ready')
-        lat, lon, alt = (number(args, k) for k in ('latitude', 'longitude', 'altitude'))
-        if abs(lat) > 90 or abs(lon) > 180:
-            raise ValueError('GPS coordinate out of range')
+        if not self.gps_task.server_is_ready() or not self.nav.server_is_ready() or not self.follow.server_is_ready():
+            raise ValueError('GPS task pipeline not ready')
+        if kind not in ('single', 'patrol') or not values or len(values) % 3 or (kind == 'single' and len(values) != 3):
+            raise ValueError('Invalid GPS task type or waypoint count')
+        points = [coordinates(*values[i:i+3]) for i in range(0, len(values), 3)]
         self.task_id = uuid.uuid4().hex
         self.cancel_requested = False
         self.task_state, self.task_message = 'checking', 'Reading active GPS reference'
@@ -495,17 +502,16 @@ class Manager(Node):
                     self.finish('canceled', 'GPS request canceled')
                     return
                 origin = origin_from_parameters(future.result().values, self.frame)
-                x, y, z = lla_to_enu(lat, lon, alt, *origin)
-                if not all(math.isfinite(v) for v in (x, y, z)) or math.hypot(x, y) > 5000:
-                    raise ValueError('GPS request exceeds supported 5 km local projection')
-                tf = self.fresh_pose()
-                if tf is None:
-                    raise ValueError('Localization expired while checking GPS origin')
-                goal = NavigateToPose.Goal()
-                goal.pose.header.frame_id = self.frame
-                yaw = math.degrees(math.atan2(y-tf.transform.translation.y, x-tf.transform.translation.x))
-                self.make_pose(goal.pose.pose, dict(x=x, y=y, z=z, yaw_deg=yaw))
-                self.send_nav(goal)
+                for point in points:
+                    x, y, z = lla_to_enu(*point, *origin)
+                    if not all(math.isfinite(v) for v in (x, y, z)) or math.hypot(x, y) > 5000:
+                        raise ValueError('GPS request exceeds supported 5 km local projection')
+                if (self.fresh_pose() is None or not self.gps_task.server_is_ready() or
+                        not self.nav.server_is_ready() or not self.follow.server_is_ready()):
+                    raise ValueError('Localization or GPS task pipeline no longer ready')
+                goal = MultiPoint.Goal(task_id=self.task_id, waypoints=[
+                    NavSatFix(latitude=lat, longitude=lon, altitude=alt) for lat, lon, alt in points])
+                self.dispatch(self.gps_task, goal)
             except Exception as exc:
                 self.finish('error', str(exc))
         self.param_future.add_done_callback(checked)
@@ -576,6 +582,8 @@ class Manager(Node):
                      GoalStatus.STATUS_ABORTED: 'aborted'}.get(result.status, 'error')
             if hasattr(result.result, 'success') and not result.result.success and state == 'succeeded':
                 state = 'aborted'
+            if self.mode == 'gps_navigation' and state == 'succeeded':
+                self.progress = {'progress': 100, 'phase': 'completed'}
             self.finish(state, str(getattr(result.result, 'message', state)))
             if self.mode == 'lidar_mapping' and state == 'succeeded' and not self.stop_requested and not self.saving:
                 self.save(False)

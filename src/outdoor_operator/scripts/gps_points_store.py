@@ -68,8 +68,32 @@ def make_point(point_id, latitude, longitude, altitude, note):
     return dict(id=point_id, latitude=lat, longitude=lon, altitude=alt, note=note)
 
 
-def load_points(directory):
-    path = Path(directory) / FILENAME
+def json_path(directory, filename):
+    if (not filename or filename != filename.strip() or filename.startswith('.') or
+            '/' in filename or '\\' in filename or not filename.lower().endswith('.json')):
+        raise ValueError('请输入单个有效的 JSON 文件名')
+    path = Path(directory) / filename
+    if path.is_symlink():
+        raise ValueError('GPS 点文件不能是符号链接')
+    return path
+
+
+def list_json(directory):
+    return sorted(p.name for p in Path(directory).iterdir()
+                  if p.is_file() and not p.is_symlink() and not p.name.startswith('.')
+                  and p.suffix.lower() == '.json')
+
+
+def create_json(directory, filename):
+    path = json_path(directory, filename)
+    # Exclusive creation must never overwrite an existing collection.
+    with path.open('x', encoding='utf-8') as f:
+        json.dump(dict(version=1, points=[]), f, ensure_ascii=False)
+        f.write('\n')
+
+
+def load_points(directory, filename=FILENAME):
+    path = json_path(directory, filename)
     if path.is_symlink():
         raise ValueError('GPS 点文件不能是符号链接')
     if not path.exists():
@@ -91,8 +115,8 @@ def load_points(directory):
     return points
 
 
-def save_points(directory, points):
-    path = Path(directory) / FILENAME
+def save_points(directory, points, filename=FILENAME):
+    path = json_path(directory, filename)
     if path.is_symlink():
         raise ValueError('GPS 点文件不能是符号链接')
     tmp = None
@@ -108,9 +132,9 @@ def save_points(directory, points):
             tmp.unlink()
 
 
-def edit_points(directory, operation, point_id='', latitude=0., longitude=0., altitude=0., note=''):
+def edit_points(directory, operation, point_id='', latitude=0., longitude=0., altitude=0., note='', filename=FILENAME):
     # Read current disk contents, not an old client copy of the complete file.
-    points = load_points(directory)
+    points = load_points(directory, filename)
     if operation == 'create':
         point_id = uuid.uuid4().hex
         points.append(make_point(point_id, latitude, longitude, altitude, note))
@@ -124,7 +148,7 @@ def edit_points(directory, operation, point_id='', latitude=0., longitude=0., al
             points.pop(index)
         else:
             raise ValueError('未知的 GPS 点操作')
-    save_points(directory, points)
+    save_points(directory, points, filename)
     return points, point_id
 
 
@@ -133,5 +157,4 @@ def create_folder(parent, name):
         raise ValueError('请输入单个有效的文件夹名称')
     directory = Path(parent) / name
     directory.mkdir()
-    save_points(directory, [])
     return directory

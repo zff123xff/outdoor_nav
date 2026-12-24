@@ -1,6 +1,7 @@
 """Multi-point primitive: sequential PointGoal actions with correlated results."""
 import math
 import time
+import uuid
 
 import rclpy
 from rclpy.action import ActionClient, ActionServer, GoalResponse, CancelResponse
@@ -29,7 +30,7 @@ class MultiPointExecutor(Node):
         if self.busy:
             return GoalResponse.REJECT
         try:
-            if request.task_id != '145' or not request.waypoints:
+            if (request.task_id != '145' and uuid.UUID(request.task_id).hex != request.task_id) or not request.waypoints:
                 raise ValueError('invalid multi-point task')
             for point in request.waypoints:
                 gps(dict(latitude=point.latitude, longitude=point.longitude, altitude=point.altitude))
@@ -86,6 +87,9 @@ class MultiPointExecutor(Node):
                 self.child.cancel_goal_async()
 
     def feedback(self, message):
+        if (self.active is None or message.feedback.primitive_id !=
+                f'{self.active.request.task_id}_{self.index}'):
+            return
         d = message.feedback.distance_to_target_m
         if math.isfinite(d):
             if self.initial_distance is None:
@@ -99,22 +103,25 @@ class MultiPointExecutor(Node):
         self.canceling = handle.is_cancel_requested
         self.total = len(handle.request.waypoints)
         success = True
+        self.index = 0
         try:
             for index, point in enumerate(handle.request.waypoints):
                 if self.canceling:
                     success = False
                     break
                 self.index = index
+                handle.publish_feedback(MultiPoint.Feedback(progress=100.*index/self.total,
+                    phase=f'waypoint_{index+1}'))
                 self.initial_distance = None
                 self.waiter = Future()
                 self.pending = (PointGoal.Goal(mission_id=handle.request.task_id,
-                    primitive_id=f'{handle.request.task_id}_{index}', capability_id='point_goal', target=point),
+                    primitive_id=f'{handle.request.task_id}_{index}', capability_id='point_goal' if handle.request.task_id == '145' else 'operator_gps', target=point),
                     time.monotonic()+30.)
-                if not await self.waiter:
+                if not await self.waiter or self.canceling:
                     success = False
                     break
                 handle.publish_feedback(MultiPoint.Feedback(
-                    progress=100.*(index+1)/self.total, phase='waypoint_reached'))
+                    progress=100.*(index+1)/self.total, phase='waypoint_reached' if handle.request.task_id == '145' else f'waypoint_{index+1}_reached'))
             if handle.is_cancel_requested:
                 handle.canceled()
             elif success:
@@ -122,8 +129,9 @@ class MultiPointExecutor(Node):
             else:
                 handle.abort()
             return MultiPoint.Result(success=success and not self.canceling,
-                                     message='all waypoints reached' if success else 'waypoint failed or canceled')
+                                     message='all waypoints reached' if success else f'waypoint {self.index+1} failed or canceled')
         finally:
+            self.child = None
             self.active = None
             self.busy = False
             self.pending = None

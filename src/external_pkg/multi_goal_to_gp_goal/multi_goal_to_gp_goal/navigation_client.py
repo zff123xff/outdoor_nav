@@ -20,8 +20,10 @@ def navigation_parameters(path):
 
 
 class NavigationClient:
-    def __init__(self, node, frame=None):
+    def __init__(self, node, frame=None, strict_ownership=False):
         self.node = node
+        self.strict_ownership = strict_ownership
+        self.uncertain = False
         if not node.has_parameter('navigation_action'):
             node.declare_parameter('navigation_action', 'navigate_to_pose')
         self.client = ActionClient(node, NavigateToPose, node.get_parameter('navigation_action').value)
@@ -58,16 +60,48 @@ class NavigationClient:
         self.generation += 1
         self.pending = None
         if self.handle is not None:
-            self.handle.cancel_goal_async()
-            if self.result_future is not None:
-                self.retiring.append(self.result_future)
-            self.handle = None
+            try:
+                self.handle.cancel_goal_async()
+                if self.result_future is not None:
+                    self.retiring.append(self.result_future)
+                elif self.strict_ownership:
+                    self._uncertain('missing navigation result future')
+                self.handle = None
+            except Exception as error:
+                if not self.strict_ownership:
+                    raise
+                self._uncertain(error)
+
+    def drained(self):
+        # A canceled goal remains owned until the navigation Action is terminal.
+        self._prune_retiring()
+        return not (self.responses or self.retiring or self.handle or self.pending or self.uncertain)
+
+    def _prune_retiring(self):
+        pending = []
+        for future in self.retiring:
+            if not future.done():
+                pending.append(future)
+            elif self.strict_ownership:
+                try:
+                    if future.result().status not in (4, 5, 6):
+                        raise RuntimeError('non-terminal canceled navigation result')
+                except Exception as error:
+                    self._uncertain(error)
+        self.retiring = pending
+
+    def _uncertain(self, error):
+        if not self.uncertain:
+            self.node.get_logger().error(f'Navigation ownership uncertain; restart navigation: {error}')
+        self.uncertain = True
 
     def _pump(self):
         if self.pending is None:
             return
         generation, goal, done, deadline = self.pending
-        self.retiring = [future for future in self.retiring if not future.done()]
+        self._prune_retiring()
+        if self.uncertain:
+            return
         if self.responses or self.retiring or not self.client.server_is_ready():
             if time.monotonic() >= deadline:
                 self.pending = None
@@ -79,7 +113,10 @@ class NavigationClient:
             future = self.client.send_goal_async(goal)
         except Exception as error:
             self.node.get_logger().error(f'Navigation request failed: {error}')
-            done(GoalStatus.STATUS_ABORTED)
+            if self.strict_ownership:
+                self._uncertain(error)
+            else:
+                done(GoalStatus.STATUS_ABORTED)
             return
         self.responses.add(generation)
 
@@ -88,31 +125,52 @@ class NavigationClient:
             try:
                 handle = response.result()
             except Exception as error:
-                if generation == self.generation:
+                if self.strict_ownership:
+                    self._uncertain(error)
+                elif generation == self.generation:
                     self.node.get_logger().error(f'Navigation request failed: {error}')
                     done(GoalStatus.STATUS_ABORTED)
                 return
             if generation != self.generation:
                 if handle.accepted:
-                    handle.cancel_goal_async()
-                    self.retiring.append(handle.get_result_async())
+                    try:
+                        handle.cancel_goal_async()
+                        self.retiring.append(handle.get_result_async())
+                    except Exception as error:
+                        if not self.strict_ownership:
+                            raise
+                        self._uncertain(error)
                 return
             if not handle.accepted:
                 done(GoalStatus.STATUS_ABORTED)
                 return
             self.handle = handle
-            result = handle.get_result_async()
-            self.result_future = result
+            self.result_future = None
+            try:
+                result = handle.get_result_async()
+                self.result_future = result
+            except Exception as error:
+                if not self.strict_ownership:
+                    raise
+                self._uncertain(error)
+                self.cancel()
+                return
 
             def completed(response):
                 if generation != self.generation:
                     return
-                self.handle = None
                 try:
                     status = response.result().status
+                    if self.strict_ownership and status not in (4, 5, 6):
+                        raise RuntimeError('non-terminal navigation result')
                 except Exception as error:
+                    if self.strict_ownership:
+                        self._uncertain(error)
+                        self.cancel()
+                        return
                     self.node.get_logger().error(f'Navigation result failed: {error}')
                     status = GoalStatus.STATUS_ABORTED
+                self.handle = None
                 done(status)
             result.add_done_callback(completed)
         future.add_done_callback(accepted)

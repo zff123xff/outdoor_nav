@@ -27,7 +27,7 @@ def compose(context):
            'gps_lio/odometry','lio_velocity/raw_base','lio_velocity/propagated_base',
            'lio_velocity/preview','lio_velocity/status','mavros/odom','mavros/odometry/out']
     services=('get_status','list_maps','start_mode','stop_mode','set_initial_pose','send_goal',
-              'send_gps_goal','gps_points','start_area_search','cancel_task','save_map','load_editable_map',
+              'send_gps_goal','send_gps_task','gps_points','start_area_search','cancel_task','save_map','load_editable_map',
               'save_editable_map','load_road_network','save_road_network','edit_road_network','preview_map')
     settings={k:LaunchConfiguration(k) for k in ('workspace','map_root','params_file')}
     settings.update({k:ParameterValue(LaunchConfiguration(k),value_type=bool)

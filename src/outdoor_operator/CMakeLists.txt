@@ -16,6 +16,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SaveRoadNetwork.srv"
   "srv/SendGoal.srv"
   "srv/SendGpsGoal.srv"
+  "srv/SendGpsTask.srv"
   "srv/GpsPoints.srv"
   "srv/SetInitialPose.srv"
   "srv/StartAreaSearch.srv"

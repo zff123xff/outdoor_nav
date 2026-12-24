@@ -1,0 +1,9 @@
+bool confirmed
+# single or patrol (ordered multi-point; not the legacy two-endpoint patrol).
+string task_type
+# Double precision [latitude, longitude, altitude] triplets, in order.
+float64[] waypoints
+---
+bool success
+string message
+string task_id
