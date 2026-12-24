@@ -20,6 +20,18 @@ TEST(CorrectionSnapshot, DeadlineCannotBeExtendedByConsumer)
   EXPECT_FALSE(fresh(true, 10 * sec, 12 * sec, 11 * sec, 0.5));
 }
 
+TEST(CorrectionSnapshot, CommittedCorrectionWithoutTimeout)
+{
+  EXPECT_TRUE(fresh(true, 10 * sec, 0, 3600 * sec, 0.0));
+  EXPECT_FALSE(fresh(false, 10 * sec, 0, 3600 * sec, 0.0));
+  EXPECT_FALSE(fresh(true, 0, 0, 3600 * sec, 0.0));
+  EXPECT_FALSE(fresh(true, 10 * sec, 0, 9 * sec, 0.0));
+  EXPECT_FALSE(fresh(true, 10 * sec, 12 * sec, 13 * sec, 0.0));
+  EXPECT_FALSE(fresh(true, 10 * sec, 0, 13 * sec, 2.0));
+  EXPECT_FALSE(fresh(true, 10 * sec, -1, 10 * sec, 0.0));
+  EXPECT_FALSE(fresh(true, 10 * sec, 0, 10 * sec, -1.0));
+}
+
 TEST(CorrectionSnapshot, RevocationAndInvalidTimesFailClosed)
 {
   EXPECT_FALSE(fresh(false, 10 * sec, 12 * sec, 10 * sec, 2.0));

@@ -422,7 +422,11 @@ class Backend : public rclcpp::Node {
     max_pair_age_s_ = positive("localization_max_pair_age_s", 2.0);
     max_future_stamp_s_ = positive("localization_max_future_stamp_s", 0.10);
     tf_max_odom_age_s_ = positive("localization_tf_max_odom_age_s", 0.30);
-    tf_max_correction_age_s_ = positive("localization_tf_max_correction_age_s", 2.0);
+    tf_max_correction_age_s_ = declare_parameter<double>("localization_tf_max_correction_age_s", 0.0);
+    if (!std::isfinite(tf_max_correction_age_s_) || tf_max_correction_age_s_ < 0.0)
+      throw std::invalid_argument("localization_tf_max_correction_age_s must be finite and nonnegative");
+    correction_warn_age_s_ = positive("localization_correction_warn_age_s", 2.0);
+    settings << " localization_tf_max_correction_age_s=" << tf_max_correction_age_s_;
     allow_high_confidence_early_exit_ = declare_parameter<bool>("relocalization_allow_high_confidence_early_exit", false);
     high_max_xy_correction_m_ = positive("relocalization_high_max_xy_correction_m", 0.5);
     high_max_yaw_correction_deg_ = positive("relocalization_high_max_yaw_correction_deg", 5.0);
@@ -596,6 +600,8 @@ class Backend : public rclcpp::Node {
       localization_correction_epoch_ = static_cast<uint64_t>(monotonic_now_ns());
       localization_correction_pub_ = create_publisher<nav2_msgs::msg::LocalizationCorrection>(
           "localization_correction", rclcpp::QoS(1).reliable().transient_local());
+      correction_status_pub_ = create_publisher<std_msgs::msg::String>(
+          "localization_correction_status", rclcpp::QoS(1).reliable().transient_local());
       revoke_localization_correction();
     }
     status_pub_ = create_publisher<std_msgs::msg::String>("backend_status", rclcpp::QoS(1).transient_local());
@@ -822,11 +828,20 @@ class Backend : public rclcpp::Node {
   // Serialized by the existing request/state locks. This is a data snapshot,
   // not a TF broadcaster. Revocations carry a new epoch even when a new
   // accepted correction immediately replaces the invalid sample.
+  void publish_correction_status(const char *status) {
+    if (!correction_status_pub_ || correction_status_ == status) return;
+    correction_status_ = status;
+    std_msgs::msg::String msg;
+    msg.data = status;
+    correction_status_pub_->publish(msg);
+  }
+
   void revoke_localization_correction() {
     if (!localization_correction_pub_) return;
     nav2_msgs::msg::LocalizationCorrection msg;
     msg.epoch = ++localization_correction_epoch_;
     msg.valid = false;
+    publish_correction_status("unavailable");
     msg.correction.header.frame_id = map_frame_;
     msg.correction.child_frame_id = odom_frame_;
     localization_correction_pub_->publish(msg);
@@ -838,8 +853,12 @@ class Backend : public rclcpp::Node {
     const int64_t obs = correction_timing_.observation_ns;
     if (obs <= 0) return;
     const auto stamp = rclcpp::Time(obs, get_clock()->get_clock_type());
-    const auto deadline = stamp + rclcpp::Duration::from_seconds(tf_max_correction_age_s_);
-    if (now() > deadline) return;
+    // Zero deadline means the backend does not expire an accepted correction.
+    // The observation stamp itself is never changed by dead reckoning.
+    const auto deadline = tf_max_correction_age_s_ > 0.0
+        ? stamp + rclcpp::Duration::from_seconds(tf_max_correction_age_s_)
+        : rclcpp::Time(0, 0, get_clock()->get_clock_type());
+    if (tf_max_correction_age_s_ > 0.0 && now() > deadline) return;
     nav2_msgs::msg::LocalizationCorrection msg;
     msg.valid = true;
     msg.epoch = localization_correction_epoch_;
@@ -902,6 +921,9 @@ class Backend : public rclcpp::Node {
     const int64_t key = stamp_ns(stamp), current = now().nanoseconds();
     if (!correction_timing_.can_publish(key, current, tf_max_odom_age_s_,
                                        tf_max_correction_age_s_, max_future_stamp_s_)) {
+      if (tf_max_correction_age_s_ > 0.0 &&
+          correction_timing_.observation_age_s(current) > tf_max_correction_age_s_)
+        publish_correction_status("expired");
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
           "[LOCALIZATION_TF_HELD] odom_age_s=%.3f correction_observation_age_s=%.3f "
           "last_published_ns=%lld",
@@ -911,6 +933,17 @@ class Backend : public rclcpp::Node {
                                correction_timing_.observation_ns) * 1e-9L),
           static_cast<long long>(correction_timing_.published_ns));
       return;
+    }
+    if (correction_timing_.degraded(current, correction_warn_age_s_)) {
+      publish_correction_status("dead_reckoning");
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+          "[LOCALIZATION_DEGRADED] correction_observation_age_s=%.3f "
+          "last_valid_correction_preserved=true",
+          static_cast<double>(correction_timing_.observation_age_s(current)));
+    } else {
+      if (correction_status_ == "dead_reckoning")
+        RCLCPP_INFO(get_logger(), "[LOCALIZATION_RECOVERED] NDT correction refreshed");
+      publish_correction_status("tracking");
     }
     publish_map_to_odom(*map_to_odom_, stamp);
     correction_timing_.published_ns = key;
@@ -1610,7 +1643,8 @@ class Backend : public rclcpp::Node {
     }
     if (reject) {
       // Failure must never change map_to_odom_, correction generation, or
-      // accepted observation time. The odometry publisher enforces expiry.
+      // accepted observation time. Odometry can continue from the last commit;
+      // the correction age is diagnostic unless a finite limit is configured.
       if (input.relocalization_request) {
         RCLCPP_WARN(get_logger(), "[RELOCALIZATION_%s] request_id=%zu attempt_id=%zu reason=%s ndt_calls=%zu",
             result.ambiguous ? "AMBIGUOUS" : "RETRY", input.request_id, input.attempt_id, reject,
@@ -3916,7 +3950,9 @@ class Backend : public rclcpp::Node {
   // effective TF time are independent; both use the request -> state lock order.
   std::optional<int64_t> last_localization_pair_stamp_;
   lio_timing::CorrectionTiming correction_timing_;
-  double tf_max_odom_age_s_ = 0.30, tf_max_correction_age_s_ = 2.0;
+  double tf_max_odom_age_s_ = 0.30, tf_max_correction_age_s_ = 0.0;
+  double correction_warn_age_s_ = 2.0;
+  std::string correction_status_;
   double max_alignment_translation_,max_alignment_angle_;
   double search_xy_ = 2.0, search_step_ = 1.0, search_yaw_deg_ = 15.0, search_yaw_step_deg_ = 15.0;
   double local_search_xy_ = 0.5, local_search_step_ = 0.5;
@@ -4010,6 +4046,7 @@ class Backend : public rclcpp::Node {
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_sub_;
   rclcpp::Publisher<geometry_msgs::msg::TransformStamped>::SharedPtr correction_pub_;
   rclcpp::Publisher<nav2_msgs::msg::LocalizationCorrection>::SharedPtr localization_correction_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr correction_status_pub_;
   uint64_t localization_correction_epoch_{0};
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr diagnostics_pub_;

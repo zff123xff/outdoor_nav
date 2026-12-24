@@ -147,7 +147,7 @@ ControllerServer::ControllerServer(const rclcpp::NodeOptions & options)
   declare_parameter("navigation_data_timeout", 3.0);
   declare_parameter("max_pose_age", 0.3);
   declare_parameter("use_independent_localization_correction", false);
-  declare_parameter("max_global_correction_age", 2.0);
+  declare_parameter("max_global_correction_age", 0.0);
 
   // The costmap node is used in the implementation of the controller
   costmap_ros_ = std::make_shared<nav2_costmap_2d::Costmap2DROS>(
@@ -214,7 +214,7 @@ ControllerServer::on_configure(const rclcpp_lifecycle::State & /*state*/)
   const double max_pose_age = get_parameter("max_pose_age").as_double();
   const double max_correction_age = get_parameter("max_global_correction_age").as_double();
   independent_correction_ = get_parameter("use_independent_localization_correction").as_bool();
-  if (!std::isfinite(max_correction_age) || max_correction_age <= 0.0 ||
+  if (!std::isfinite(max_correction_age) || max_correction_age < 0.0 ||
     !std::isfinite(data_timeout) || data_timeout <= 0.0 ||
     !std::isfinite(max_pose_age) || max_pose_age <= 0.0 ||
     !std::isfinite(controller_frequency_) || controller_frequency_ <= 0.0)
@@ -1109,10 +1109,11 @@ ControllerServer::dynamicParametersCallback(std::vector<rclcpp::Parameter> param
       name == "controller_frequency")
     {
       if (type != ParameterType::PARAMETER_DOUBLE ||
-        !std::isfinite(parameter.as_double()) || parameter.as_double() <= 0.0)
+        !std::isfinite(parameter.as_double()) || parameter.as_double() < 0.0 ||
+        (parameter.as_double() == 0.0 && name != "max_global_correction_age"))
       {
         result.successful = false;
-        result.reason = "Timing parameters must be finite positive doubles";
+        result.reason = "Timing parameters must be finite positive doubles (zero allowed for correction age)";
         return result;
       }
     }

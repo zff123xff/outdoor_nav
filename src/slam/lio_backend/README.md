@@ -99,8 +99,24 @@ backend publishes no TF. The
 predicted pose (default 20 m half-width). The `max_fitness`,
 `max_alignment_translation`, and `max_alignment_angle` parameters reject
 poor or implausibly large NDT corrections. The `/<ns>/backend_status` topic reports `waiting_map`, `waiting_initialpose`,
-`localized`, or `localization_rejected`. `/<ns>/reload_map` reloads the configured
+`localization_committed`, or `localization_rejected`. `/<ns>/reload_map` reloads the configured
 `map_path` and requires a fresh `initialpose`.
+
+After a successful localization commit, tracking failures preserve the last
+accepted map-to-odom relation while fresh FAST-LIO odometry continues to
+drive TF. The observation stamp remains that of the actual accepted NDT
+scan; it is never refreshed by dead reckoning. The default
+`localization_tf_max_correction_age_s: 0.0` disables correction expiry;
+`controller_server.max_global_correction_age: 0.0` allows the controller
+to use that committed correction without imposing a separate timeout.
+A positive value in either setting enforces its respective age limit.
+`localization_correction_warn_age_s: 2.0` controls a diagnostic-only warning.
+`/<ns>/localization_correction_status` reports `tracking`, `dead_reckoning`,
+`expired` (with a configured finite limit), or `unavailable` (revoked).
+This is a correction-status topic, not an odometry health heartbeat.
+Stale/invalid odometry, explicit relocalization, map reload and revocation
+retain their existing protections. Unbounded dead reckoning can accumulate
+global position error; monitor correction age and real-world drift.
 
 The PCD and `initialpose` must refer to the same map geometry and coordinate
 datum. Metadata distinguishes that geometry from runtime ROS frame names and
