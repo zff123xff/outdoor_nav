@@ -4,6 +4,7 @@ import subprocess
 import time
 import uuid
 
+import pytest
 import rclpy
 from geographic_msgs.msg import GeoPointStamped
 from mavros_msgs.msg import State
@@ -13,7 +14,10 @@ from std_msgs.msg import Bool
 from tf2_msgs.msg import TFMessage
 
 
-def test_gps_rebase():
+# FCU origin messages may be fresh, latched from an earlier session, or
+# completely unstamped. Dynamic odometry must still have a fresh timestamp.
+@pytest.mark.parametrize('origin_stamp', ['fresh', 'old', 'zero'])
+def test_gps_rebase(origin_stamp):
     executable = os.environ['INPUT_BRIDGE_EXECUTABLE']
     ns = 'gps_rebase_' + uuid.uuid4().hex
     rclpy.init()
@@ -48,15 +52,21 @@ def test_gps_rebase():
 
     def send_origin(changed=False):
         msg = GeoPointStamped()
-        msg.header.stamp = node.get_clock().now().to_msg()
+        if origin_stamp == 'fresh':
+            msg.header.stamp = node.get_clock().now().to_msg()
+        elif origin_stamp == 'old':
+            msg.header.stamp.sec = 1
+        # Leave the default zero header stamp in the zero case.
         msg.position.latitude = 30.7939518 + (0.001 if changed else 0)
         msg.position.longitude = 120.8104288
         msg.position.altitude = 9.66429405266946
         origin.publish(msg)
 
-    def send_raw():
+    def send_raw(stale=False):
         msg = Odometry()
         msg.header.stamp = node.get_clock().now().to_msg()
+        if stale:
+            msg.header.stamp.sec -= 10
         msg.header.frame_id = ns + '/odom'
         msg.child_frame_id = ns + '/base_link'
         msg.pose.pose.position.x = 2297.391357421875
@@ -87,6 +97,11 @@ def test_gps_rebase():
         assert abs(t.transform.translation.z - p.z) < 1e-6
         assert node.count_publishers('mavros/set_gp_origin') == 0
         assert node.count_publishers('mavros/global_position/set_gp_origin') == 0
+        # Drain any queued valid samples, then ensure stale dynamic odometry
+        # is still rejected even after accepting an old or zero-stamped origin.
+        wait(lambda: False, 0.2)
+        count = len(odoms)
+        assert not wait(lambda: len(odoms) > count, 0.3, lambda: send_raw(stale=True))
         assert wait(lambda: ready and not ready[-1].data, publish=lambda: send_origin(True))
         # Drain any samples queued before the fault and ensure no new odom.
         wait(lambda: False, 0.2)

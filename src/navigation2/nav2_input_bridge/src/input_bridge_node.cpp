@@ -765,8 +765,9 @@ void InputBridgeNode::onFcuOrigin(const geographic_msgs::msg::GeoPointStamped::S
   const GpsReference received{msg->position.latitude, msg->position.longitude, msg->position.altitude};
   if (!received.valid() || !fcu_connected_ || gps_origin_fault_ ||
     steadyNowNs() - fcu_state_ns_ > gps_fcu_timeout_s_ * 1e9) {return;}
-  const rclcpp::Time stamp(msg->header.stamp, get_clock()->get_clock_type());
-  if (stamp.nanoseconds() <= 0 || std::abs((now() - stamp).seconds()) > odom_max_age_s_) {return;}
+  // The FCU EKF origin is a fixed geographic reference, not a dynamic
+  // odometry observation. Its stamp can be zero or predate navigation startup.
+  // Keep the heartbeat, numeric validity and origin-change checks independent.
   if (fcu_origin_valid_) {
     if (std::abs(received.latitude - fcu_origin_.latitude) > 1e-7 ||
       std::abs(received.longitude - fcu_origin_.longitude) > 1e-7 ||

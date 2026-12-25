@@ -53,9 +53,9 @@ struct GpsRebase
     }
     const auto t = project_gps(source, target);
     const auto reverse = project_gps(target, source);
-    if (std::hypot(t.east, t.north) > 5000.0) {
-      throw std::invalid_argument("FCU/navigation origin separation exceeds 5 km local projection");
-    }
+    // Do not reject a reference based on separation alone. The rigid
+    // alignment remains a local approximation, with increasing distortion
+    // over large distances; it is not a global geodetic transform.
     double yaw = 0.0;
     if (std::hypot(t.east, t.north) > 1e-6) {
       yaw = std::atan2(-t.north, -t.east) - std::atan2(reverse.north, reverse.east);

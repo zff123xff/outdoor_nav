@@ -26,11 +26,15 @@ int main()
   assert(std::abs(shifted.up - 2.0) < 1e-9);
   const auto dateline = GpsRebase::between({0.0, 179.99, 4.0}, {0.0, -179.99, 5.0});
   assert(std::abs(dateline.translation.east + 2226.3898159) < 0.001);
+  // Separations beyond the former 5 km gate are accepted. The reference
+  // point itself must still align and the existing local transform is unchanged.
+  const GpsReference far_nav{32.0, 120.0, 9.0};
+  const auto far = GpsRebase::between(fcu, far_nav);
+  assert(std::hypot(far.translation.east, far.translation.north) > 5000.0);
+  const auto far_zero = far.apply(project_gps(far_nav, fcu));
+  assert(std::hypot(far_zero.east, far_zero.north) < 1e-6);
+  assert(std::abs(far_zero.up) < 1e-9);
   bool rejected = false;
-  try {GpsRebase::between(fcu, {32.0, 120.0, 9.0});}
-  catch (const std::invalid_argument &) {rejected = true;}
-  assert(rejected);
-  rejected = false;
   try {GpsRebase::between({NAN, 120.0, 9.0}, nav);}
   catch (const std::invalid_argument &) {rejected = true;}
   assert(rejected);
