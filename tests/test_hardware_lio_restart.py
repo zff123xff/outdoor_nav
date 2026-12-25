@@ -1,6 +1,7 @@
 """Regression checks for the hardware-owned LIO failure/exit contract."""
 import ast
 import configparser
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -14,22 +15,22 @@ ROOT = Path(__file__).resolve().parents[1]
 AIDING = ROOT / 'src/robot_launch/robot_launch/bringup/gps_lio_aiding.py'
 
 
-def exit_callback(raise_error):
+def exit_callback():
     # Run the actual callback without requiring ROS on source-only CI.
     tree = ast.parse(AIDING.read_text())
     callback = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                     and n.name == 'auxiliary_lio_exited')
-    scope = {'RaiseError': raise_error}
+    scope = {}
     exec(compile(ast.Module(body=[callback], type_ignores=[]), str(AIDING), 'exec'), scope)
     return scope[callback.name]
 
 
 class HardwareLioRestartTest(unittest.TestCase):
     def test_failure_escalates_only_outside_shutdown(self):
-        callback = exit_callback(lambda **kwargs: kwargs)
+        callback = exit_callback()
         for code in (1, -11):
-            result = callback(SimpleNamespace(returncode=code), SimpleNamespace(is_shutdown=False))
-            self.assertIn(f'code {code}', result[0]['msg'])
+            with self.assertRaisesRegex(RuntimeError, f'code {code}'):
+                callback(SimpleNamespace(returncode=code), SimpleNamespace(is_shutdown=False))
         for code, shutting_down in ((0, False), (0, True), (-2, True), (1, True)):
             self.assertEqual(callback(SimpleNamespace(returncode=code),
                                       SimpleNamespace(is_shutdown=shutting_down)), [])
@@ -80,18 +81,24 @@ class HardwareLioRestartTest(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
 
     def test_real_ros_launch_exit_code_when_available(self):
-        try:
-            from launch import LaunchDescription, LaunchService
-            from launch.actions import ExecuteProcess, RaiseError, RegisterEventHandler
-            from launch.event_handlers import OnProcessExit
-        except ImportError:
+        if importlib.util.find_spec('launch') is None:
             self.skipTest('ROS 2 launch not installed')
+        from launch import LaunchDescription, LaunchService
+        from launch.actions import ExecuteProcess, RegisterEventHandler
+        from launch.event_handlers import OnProcessExit
+        # Import the real module, not only its AST. In Humble, unavailable
+        # actions must fail this test rather than being mistaken for missing ROS.
+        sys.path.insert(0, str(ROOT / 'src/robot_launch'))
+        try:
+            from robot_launch.bringup.gps_lio_aiding import auxiliary_lio_exited
+        finally:
+            sys.path.pop(0)
         for code, expected in ((0, 0), (7, 1)):
             process = ExecuteProcess(cmd=[sys.executable, '-c', f'raise SystemExit({code})'])
             service = LaunchService()
             service.include_launch_description(LaunchDescription([
                 RegisterEventHandler(OnProcessExit(target_action=process,
-                                                   on_exit=exit_callback(RaiseError))),
+                                                   on_exit=auxiliary_lio_exited)),
                 process,
             ]))
             self.assertEqual(service.run(), expected)

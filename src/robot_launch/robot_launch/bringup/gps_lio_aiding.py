@@ -2,7 +2,7 @@
 import os
 
 from ament_index_python.packages import get_package_share_directory
-from launch.actions import RaiseError, RegisterEventHandler
+from launch.actions import RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
@@ -14,9 +14,10 @@ def auxiliary_lio_exited(event, context):
     # An explicit launch shutdown (including systemctl stop) is not a fault.
     if context.is_shutdown or event.returncode == 0:
         return []
-    # Shutdown alone can return success from ros2 launch. RaiseError makes
-    # LaunchService shut down its children and report a nonzero exit instead.
-    return [RaiseError(msg=f'fast_lio_gps exited with code {event.returncode}; hardware restart required')]
+    # Humble LaunchService catches event-handler exceptions, shuts down all
+    # children and returns 1. Emitting Shutdown alone can return success.
+    raise RuntimeError(
+        f'fast_lio_gps exited with code {event.returncode}; hardware restart required')
 
 
 def compose(context):
