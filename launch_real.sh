@@ -1,39 +1,76 @@
 #!/usr/bin/env bash
-# One entry point for the physical Go2-W, navigation, and task pipeline.
-set -euo pipefail
+# Unified real-robot entry point for the current NX deployment.
+# Starts the real Go2W/PX4/MID360 navigation stack and exposes Foxglove
+# directly on the robot LAN at TCP 8765 (no SSH tunnel/client is started).
+set -eo pipefail
 
 workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-namespace="${NAMESPACE:-robot_1}"
+nx_env="$workspace/deploy/nx/env.sh"
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+usage() {
     cat <<'HELP'
-Usage: bash launch_real.sh [robot_namespace:=robot_1] [mqtt:=false]
-                          [fcu_url:=/dev/ttyACM0:230400]
+Usage: ./launch_real.sh [robot_namespace:=robot_1] [fcu_url:=/dev/ttyACM0:230400]
+                        [use_foxglove:=true] [other_ros_launch_args...]
 
-Starts the Go2-W driver, MAVROS/PX4, Nav2, and task pipeline. Requires
-setup_go2w.sh configuration (including GO2W_NET_IFACE) and installed /3rd
-drivers. MQTT is optional; enable it with mqtt:=true.
+Starts the real robot stack using deploy/nx/config.env and install_nx.
+Foxglove listens on 0.0.0.0:8765; connect from the host to:
+  ws://<NX_LAN_IP>:8765
+
+No SSH command, SSH tunnel, or host-side SSH server is used.
+To disable Foxglove explicitly, pass use_foxglove:=false.
 HELP
-    exit 0
-fi
+}
 
-source "$workspace/setup_go2w.sh"
-[[ -r "$workspace/install/local_setup.bash" ]] || {
-    echo "Missing workspace install; build outdoor_nav first." >&2
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) usage; exit 0 ;;
+    esac
+done
+
+[[ -r "$nx_env" ]] || {
+    echo "[launch_real] Missing NX environment loader: $nx_env" >&2
     exit 1
 }
-source "$workspace/install/local_setup.bash"
+[[ -r "$workspace/deploy/nx/config.env" ]] || {
+    echo "[launch_real] Missing deploy/nx/config.env." >&2
+    echo "Copy deploy/nx/config.env.example and fill in the real hardware interfaces." >&2
+    exit 1
+}
+
+# Load the current board-specific environment (ROS Humble, Unitree/Livox
+# dependencies, install_nx, Cyclone DDS and the configured hardware NICs).
+# shellcheck disable=SC1090
+source "$nx_env"
+
+[[ -r "$workspace/install_nx/local_setup.bash" ]] || {
+    echo "[launch_real] Missing install_nx/local_setup.bash; build the NX workspace first." >&2
+    exit 1
+}
+
+namespace="${ROBOT_NAMESPACE:-robot_1}"
+fcu_url="${FCU_URL:-/dev/ttyACM0:230400}"
 
 has_namespace=false
-for launch_arg in "$@"; do
-    if [[ "$launch_arg" == robot_namespace:=* ]]; then
-        has_namespace=true
-        break
-    fi
+has_fcu_url=false
+has_foxglove=false
+for arg in "$@"; do
+    [[ "$arg" == robot_namespace:=* ]] && has_namespace=true
+    [[ "$arg" == fcu_url:=* ]] && has_fcu_url=true
+    [[ "$arg" == use_foxglove:=* ]] && has_foxglove=true
 done
-if [[ "$has_namespace" == false ]]; then
-    set -- "robot_namespace:=$namespace" "$@"
-fi
 
-echo "[real robot] outdoor_nav=$workspace namespace=${namespace} domain=${ROS_DOMAIN_ID:-0}"
-exec ros2 launch robot_launch real.launch.py "$@"
+launch_args=()
+$has_namespace || launch_args+=("robot_namespace:=$namespace")
+$has_fcu_url || launch_args+=("fcu_url:=$fcu_url")
+# Expose Foxglove directly on the robot LAN. nav2.py configures
+# foxglove_bridge address=0.0.0.0 and port=8765.
+$has_foxglove || launch_args+=("use_foxglove:=true")
+launch_args+=("$@")
+
+echo "[launch_real] workspace=$workspace"
+echo "[launch_real] namespace=$namespace domain=${ROS_DOMAIN_ID:-0}"
+echo "[launch_real] DDS interface: dog=${GO2W_NET_IFACE:-unset} lan=${GO2W_LAN_IFACE:-unset}"
+echo "[launch_real] Foxglove: ws://<NX_LAN_IP>:8765 (direct TCP; no SSH)"
+echo "[launch_real] Starting robot_launch real.launch.py"
+
+exec ros2 launch robot_launch real.launch.py "${launch_args[@]}"
