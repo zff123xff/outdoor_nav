@@ -19,6 +19,39 @@ or GPS navigation. It does not add a TF publisher or change localization.
 The StartMode service has a new global_planner_mode string (empty = normal);
 rebuild outdoor_operator on the robot and update the extension together.
 
+## Optional GPS control points
+
+The original section format accepts an optional `gps_reference:` section.
+Each line is `node_id latitude longitude altitude`, for example:
+
+```text
+gps_reference:
+7 30.8135729 120.8344527 9.667596
+8 30.8135950 120.8345539 9.800000
+```
+
+Each reference must name an existing unique node and contain finite valid
+geographic coordinates. There is no fixed reference count: zero or one can be
+saved and used by the existing LiDAR planner. For GPS coordinate alignment,
+`RoadGraph.georeference()` requires at least two geometrically distinct
+references and fits all saved references at unit scale. It produces the map
+origin LLA, counterclockwise map-to-ENU yaw, baseline and residuals, without a
+fixed minimum baseline or RMS gate. For two anchors choose a long baseline;
+additional anchors improve diagnostics. Verify independent points before
+using any alignment for motion.
+
+In Operator's 3D road editor, select a node, enter its GPS LLA and click
+Set/update reference. Existing references are listed and highlighted green;
+the computed origin, yaw and fit error update automatically. Save net.yaml
+to persist the draft. Undo and discard work for references as well. Moving or
+deleting a node invalidates/removes that node's GPS reference (undo restores
+it). Ordinary LiDAR road planning accepts and validates the optional section
+but ignores it when planning; no changes to node/edge positions or directions.
+
+GPS map alignment data and the solver are ready for use; GPS road-mode launch
+and TF/goal coordinate conversion are **not** wired by this topology change.
+The legacy GPS JSON remains a waypoint collection.
+
 ## Packages
 
 - `nav2_navfn_planner`: existing NavFn plugin only.

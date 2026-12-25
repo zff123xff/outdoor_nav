@@ -16,6 +16,18 @@ int main(int argc, char ** argv)
     "7 0 0 2 2 0 nan nan nan\n8 0 0 8 2 0 nan nan nan\n"
     "9 0 0 8 8 0 nan nan nan\n10 0 0 2 8 0 nan nan nan\n"
     "edge:\n11 0 0 7 8 0\n12 0 0 8 9 0\n13 0 0 9 10 0\n14 0 0 10 7 0\n");
+  const auto plain=file.str();
+  std::istringstream with_refs(plain+"gps_reference:\n7 30.0 120.0 8.0\n8 30.0001 120.0 8.0\n9 30.0001 120.0001 8.0\n");
+  auto geo=road::read(with_refs);
+  check(geo.gps_references.size()==3 && geo.gps_references.at(7).latitude==30.,"GPS references parse");
+  std::istringstream one_ref(plain+"gps_reference:\n7 30 120 8\n");
+  check(road::read(one_ref).gps_references.size()==1,"one reference allowed for lidar");
+  for (const auto * invalid : {"99 30 120 8\n", "7 91 120 8\n", "7 30 120 8\n7 30 120 8\n"}) {
+    std::istringstream invalid_ref(plain+"gps_reference:\n"+invalid);
+    bool rejected=false;
+    try {road::read(invalid_ref);} catch (const std::exception &) {rejected=true;}
+    check(rejected,"invalid GPS reference rejected");
+  }
   auto graph=road::read(file);
   check(graph.nodes.size()==4 && graph.edges.size()==4,"parse graph");
   std::vector<unsigned char> cells(120*120,0);

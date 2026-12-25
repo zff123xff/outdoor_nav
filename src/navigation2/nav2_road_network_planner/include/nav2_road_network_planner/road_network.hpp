@@ -15,10 +15,12 @@ namespace nav2_road_network_planner::road
 namespace omni = nav2_omni_astar_planner::omni;
 using omni::Pose;
 struct Edge {std::size_t from, to;};
+struct GpsReference {double latitude, longitude, altitude;};
 struct Graph
 {
   std::vector<Pose> nodes;
   std::vector<Edge> edges;
+  std::map<long long,GpsReference> gps_references;
 };
 
 inline Graph read(std::istream & input)
@@ -51,7 +53,7 @@ inline Graph read(std::istream & input)
     if (row.size() == 1 && row[0].back() == ':') {
       section = row[0].substr(0, row[0].size() - 1);
       if ((section != "map" && section != "lla_mode" && section != "node" &&
-        section != "edge") || !sections.insert(section).second)
+        section != "edge" && section != "gps_reference") || !sections.insert(section).second)
       {throw std::runtime_error("Invalid net.yaml section: " + section);}
     } else if (section == "node") {
       if (row.size() != 9 || !ids.emplace(id(row[0]), graph.nodes.size()).second) {
@@ -64,11 +66,22 @@ inline Graph read(std::istream & input)
         throw std::runtime_error("Invalid or duplicate net.yaml edge");
       }
       endpoints.emplace_back(id(row[3]), id(row[4]));
+    } else if (section == "gps_reference") {
+      if (row.size() != 4) {throw std::runtime_error("Invalid GPS reference record");}
+      GpsReference ref{coordinate(row[1]), coordinate(row[2]), coordinate(row[3])};
+      if (std::abs(ref.latitude)>90. || std::abs(ref.longitude)>180. ||
+        !graph.gps_references.emplace(id(row[0]), ref).second)
+      {throw std::runtime_error("Invalid or duplicate GPS reference");}
     } else if (section.empty()) {
       throw std::runtime_error("Missing net.yaml section");
     }
   }
-  if (sections.size() != 4) {throw std::runtime_error("Missing net.yaml section");}
+  for (const auto * required : {"map", "lla_mode", "node", "edge"}) {
+    if (!sections.count(required)) {throw std::runtime_error("Missing net.yaml section");}
+  }
+  for (const auto & ref : graph.gps_references) {
+    if (!ids.count(ref.first)) {throw std::runtime_error("GPS reference node is missing");}
+  }
   for (auto e : endpoints) {
     if (!ids.count(e.first) || !ids.count(e.second) || e.first == e.second) {
       throw std::runtime_error("Invalid net.yaml edge endpoints");

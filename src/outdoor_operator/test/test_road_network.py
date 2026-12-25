@@ -6,6 +6,8 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from road_network_io import parse_net, from_json, load_graph, save_net
 from road_network_editor import RoadEditor, RoadMarkerIds, edge_display_endpoints
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'external_pkg/multi_goal_to_gp_goal'))
+from multi_goal_to_gp_goal.coordinates import enu_to_lla, lla_to_enu
 
 REFERENCE = """map:
 0 default
@@ -25,6 +27,55 @@ class RoadTest(unittest.TestCase):
         self.assertEqual(from_json(g.to_json('robot_7/map')).to_text(),REFERENCE)
         with self.assertRaises(ValueError):
             parse_net(REFERENCE.replace('0 2 7','0 3 7'))
+
+    def test_gps_reference_roundtrip_two_and_many(self):
+        g = parse_net(REFERENCE)
+        origin = (30.8135729,120.8344527,9.667596)
+        import math
+        yaw = math.radians(42.)
+        c,s = math.cos(yaw),math.sin(yaw)
+        with self.assertRaises(ValueError):
+            g.georeference()
+        for i,row in g.nodes.items():
+            x,y,z=map(float,row[3:6])
+            g.set_gps_reference(i,*enu_to_lla(c*x-s*y,s*x+c*y,z,*origin))
+        output = g.georeference()
+        self.assertAlmostEqual(output['map_yaw_deg'],42.,places=4)
+        self.assertLess(math.dist(lla_to_enu(*output['reference_origin'].values(),*origin),(0,0,0)),.001)
+        for i in range(3,12):
+            x,y,z = i*2.,-i*3.,0.
+            g.nodes[i]=[str(i),'0','0',str(x),str(y),str(z),'nan','nan','nan']
+            g.set_gps_reference(i,*enu_to_lla(c*x-s*y,s*x+c*y,z,*origin))
+        self.assertEqual(g.georeference()['calibration']['sample_count'],11)
+        self.assertEqual(parse_net(g.to_text()).to_text(),g.to_text())
+        self.assertEqual(from_json(g.to_json('robot_1/map')).to_text(),g.to_text())
+
+    def test_gps_reference_invalid_duplicate_and_one_allowed(self):
+        one = REFERENCE + 'gps_reference:\n0 30 120 8\n'
+        g = parse_net(one)
+        self.assertEqual(g.to_text(),one)
+        with self.assertRaises(ValueError):
+            g.georeference()
+        for bad in ('0 30 120 8\n','99 30 120 8\n','2 nan 120 8\n','2 100 120 8\n'):
+            with self.assertRaises(ValueError):
+                parse_net(one + bad)
+
+    def test_edit_reference_move_delete_and_undo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            (d/'net.yaml').write_text(REFERENCE)
+            e=RoadEditor();e.load(d)
+            e.select_object('node',0);e.set_gps_reference(0,30.,120.,8.)
+            e.select_object('node',2);e.set_gps_reference(2,30.0001,120.,8.)
+            self.assertEqual(len(e.graph.gps_references),2)
+            e.save(); self.assertEqual(len(load_graph(d)[0].gps_references),2)
+            e.set_mode('move');e.pick(5,6)
+            self.assertNotIn(2,e.graph.gps_references)
+            e.undo();self.assertIn(2,e.graph.gps_references)
+            e.set_mode('select');e.select_object('node',2);e.remove_gps_reference(2)
+            self.assertNotIn(2,e.graph.gps_references)
+            e.undo();e.select_object('node',2);e.remove()
+            self.assertNotIn(2,e.graph.gps_references)
 
     def test_edit_save_reload_and_dirty(self):
         with tempfile.TemporaryDirectory() as tmp:

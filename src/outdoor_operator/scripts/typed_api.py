@@ -321,6 +321,19 @@ class TypedAPI:
                 editor.remove()
             elif req.operation == 'undo':
                 editor.undo()
+            elif req.operation in ('set_gps_reference', 'remove_gps_reference'):
+                if not self.m.edit:
+                    raise ValueError('Map writing requires allow_map_write')
+                data = json.loads(req.mode)
+                if not isinstance(data, dict) or type(data.get('node_id')) is not int:
+                    raise ValueError('Invalid GPS reference request')
+                node_id = data['node_id']
+                if req.operation == 'set_gps_reference':
+                    from gps_points_store import coordinates
+                    vals = coordinates(*(data.get(k) for k in ('latitude','longitude','altitude')))
+                    editor.set_gps_reference(node_id, *vals)
+                else:
+                    editor.remove_gps_reference(node_id)
             else:
                 raise ValueError('Unknown road edit operation')
             road.publish()

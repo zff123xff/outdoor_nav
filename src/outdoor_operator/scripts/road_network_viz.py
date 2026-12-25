@@ -13,6 +13,8 @@ class RoadNetwork:
         self.editor = RoadEditor()
         self.ids = RoadMarkerIds()
         self.first_publish = True
+        self.geo_cache_key = None
+        self.geo_cache = (None, '')
         qos = QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,
                          durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.marker_pub = manager.create_publisher(MarkerArray,'operator/road_network',qos)
@@ -22,7 +24,18 @@ class RoadNetwork:
 
     def state(self):
         e = self.editor
-        return dict(directory=e.directory.relative_to(self.m.workspace).as_posix() if e.directory else '',
+        refs = [dict(node_id=i, latitude=float(r[1]), longitude=float(r[2]), altitude=float(r[3]))
+                for i, r in e.graph.gps_references.items()]
+        key = tuple((i, tuple(r), tuple(e.graph.nodes[i][3:6])) for i, r in e.graph.gps_references.items())
+        if key != self.geo_cache_key:
+            self.geo_cache_key = key
+            try:
+                self.geo_cache = (e.graph.georeference(), '')
+            except (ValueError, ImportError) as exc:
+                self.geo_cache = (None, str(exc))
+        alignment, alignment_error = self.geo_cache
+        return dict(gps_references=refs, gps_alignment=alignment, gps_alignment_error=alignment_error,
+                    directory=e.directory.relative_to(self.m.workspace).as_posix() if e.directory else '',
                     nodes=len(e.graph.nodes),edges=len(e.graph.edges),mode=e.mode,
                     selected=e.selected,dirty=e.dirty,undo=bool(e.history),error=e.error,
                     source=e.source,marker_ids=list(self.ids.by_id),previewed=bool(e.directory and self.m.map_preview.directory == e.directory.relative_to(self.m.workspace).as_posix()))
@@ -72,13 +85,15 @@ class RoadNetwork:
                 marker_id = self.ids.by_object[('node',i)]
                 m = marker('road_node',marker_id,Marker.SPHERE,e.selected==('node',i))
                 m.pose.position = point(row)
+                if i in e.graph.gps_references and e.selected != ('node',i):
+                    m.color.r,m.color.g,m.color.b = .2,.9,.3
                 m.scale.x = m.scale.y = m.scale.z = .6
                 markers.markers.append(m)
                 label = marker('road_label',marker_id,Marker.TEXT_VIEW_FACING)
                 label.pose.position = point(row)
                 label.pose.position.z += .55
                 label.scale.z = .45
-                label.text = str(i)
+                label.text = str(i) + (' · GPS' if i in e.graph.gps_references else '')
                 markers.markers.append(label)
         self.marker_pub.publish(markers)
 

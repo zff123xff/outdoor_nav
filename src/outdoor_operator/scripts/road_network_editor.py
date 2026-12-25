@@ -113,6 +113,22 @@ class RoadEditor:
         self.set_mode(mode)
         return '请在 3D 中点击要删除的'+label
 
+    def set_gps_reference(self, node, latitude, longitude, altitude):
+        self.require_graph()
+        if self.selected != ('node', node):
+            raise ValueError('请先选中对应路网节点')
+        draft = deepcopy(self.graph)
+        draft.set_gps_reference(node, latitude, longitude, altitude)
+        self.remember()
+        self.graph = draft
+
+    def remove_gps_reference(self, node):
+        self.require_graph()
+        if self.selected != ('node', node) or node not in self.graph.gps_references:
+            raise ValueError('请先选中已有 GPS 参考节点')
+        self.remember()
+        del self.graph.gps_references[node]
+
     def remove(self,expected_kind=None):
         if self.selected is None or (expected_kind and self.selected[0] != expected_kind):
             if expected_kind:
@@ -122,6 +138,7 @@ class RoadEditor:
         self.remember()
         if kind == 'node':
             self.graph.nodes.pop(i)
+            self.graph.gps_references.pop(i, None)
             self.graph.edges = {k:r for k,r in self.graph.edges.items() if i not in map(int,r[3:5])}
         else:
             self.graph.edges.pop(i)
@@ -150,6 +167,8 @@ class RoadEditor:
         if self.mode == 'move' and self.selected and self.selected[0] == 'node':
             self.remember()
             self.graph.nodes[self.selected[1]][3:5] = [str(x),str(y)]
+            # Moving a control point invalidates its geographic correspondence.
+            self.graph.gps_references.pop(self.selected[1], None)
             self.selected = None
             return
         if self.mode in ('delete_node','delete_edge'):

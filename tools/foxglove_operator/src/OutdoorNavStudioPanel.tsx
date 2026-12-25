@@ -16,7 +16,9 @@ type Pose2D = { x: number; y: number; z?: number; yaw: number };
 type RoadNode = { id: string; x: number; y: number; z: number; attributes: Record<string, unknown> };
 type RoadEdge = { id: string; from: string; to: string; width_m: number; speed_limit_mps: number; direction: "both" | "forward" | "reverse"; attributes: Record<string, unknown> };
 type RoadGraph = { version: 1; frame_id: string; nodes: RoadNode[]; edges: RoadEdge[] };
-type RoadState = { directory:string; nodes:number; edges:number; mode:string; selected:[string,number]|null; dirty:boolean; undo:boolean; error:string; source:string; previewed:boolean; marker_ids?:number[] };
+type RoadGpsReference = {node_id:number;latitude:number;longitude:number;altitude:number};
+type RoadGpsAlignment = {reference_origin:{latitude:number;longitude:number;altitude:number};map_yaw_deg:number;calibration:{baseline_m:number;horizontal_rms_m:number;horizontal_max_m:number;sample_count:number}};
+type RoadState = { gps_references?:RoadGpsReference[]; gps_alignment?:RoadGpsAlignment|null; gps_alignment_error?:string; directory:string; nodes:number; edges:number; mode:string; selected:[string,number]|null; dirty:boolean; undo:boolean; error:string; source:string; previewed:boolean; marker_ids?:number[] };
 type GpsPoint = {id:string;latitude:number;longitude:number;altitude:number;note:string;marker_id:number};
 type GpsPointsState = {directory:string;filename:string;files:string[];directories:string[];points:GpsPoint[];reference:number[]|null;reference_source:string;reference_message:string};
 type TaskPoint = Pick<GpsPoint,"latitude"|"longitude"|"altitude"|"note">;
@@ -87,6 +89,12 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [graphDirectory,setGraphDirectory]=useState("");
   const [roadState,setRoadState]=useState<RoadState|undefined>();
   const latestRoad=useRef<RoadState|undefined>();
+  const [roadGps,setRoadGps]=useState({latitude:"",longitude:"",altitude:""});
+  const selectedRoadNode=roadState?.selected?.[0]==="node"?roadState.selected[1]:undefined;
+  const selectedRoadGps=roadState?.gps_references?.find(r=>r.node_id===selectedRoadNode);
+  useEffect(()=>{
+    setRoadGps(selectedRoadGps?{latitude:String(selectedRoadGps.latitude),longitude:String(selectedRoadGps.longitude),altitude:String(selectedRoadGps.altitude)}:{latitude:"",longitude:"",altitude:""});
+  },[roadState?.directory,selectedRoadNode,selectedRoadGps?.latitude,selectedRoadGps?.longitude,selectedRoadGps?.altitude]);
   const roadView=useRef({tab:"",directory:""});
   const lastMarker=useRef<number|undefined>();
   const nativeVariables=useRef<{road:unknown;general:unknown;gps:unknown}>({road:undefined,general:undefined,gps:undefined});
@@ -730,6 +738,15 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     }
     setMessage(response.message);
   });
+  const setRoadGpsReference=()=>{
+    if(selectedRoadNode===undefined)return;
+    const values=[roadGps.latitude,roadGps.longitude,roadGps.altitude];
+    if(values.some(v=>!v.trim()||!Number.isFinite(Number(v)))||Math.abs(Number(values[0]))>90||Math.abs(Number(values[1]))>180){
+      setMessage("请输入有效的 GPS 经纬高");return;
+    }
+    void roadEdit("set_gps_reference",JSON.stringify({node_id:selectedRoadNode,
+      latitude:Number(values[0]),longitude:Number(values[1]),altitude:Number(values[2])}));
+  };
   const saveRoadNetwork=()=>runBusy("保存路网",async()=>{
     const response=await queueRoad(()=>callService("save_road_network",{relative_directory:roadState?.directory||mapDirectory,graph_json:"",revision:""}));
     if(!response.success)throw new Error(response.message);
@@ -1020,6 +1037,25 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         {roadState.error&&" · "+roadState.error}
         {roadState.source==="road_network.json"&&" · 旧 JSON 拓扑导入，保存为 net.yaml；旧文件保留"}
       </div>}
+      <div style={styles.panel}>
+        <strong>GPS 参考节点（{roadState?.gps_references?.length??0}）</strong>
+        <div style={styles.muted}>选中实际测量位置对应的路网节点，填写经纬高。至少两个不同位置即可自动求解；更多参考节点会一起拟合。移动或删除节点会清除其 GPS 参考。</div>
+        {selectedRoadNode!==undefined&&<div style={styles.row}>
+          <span>节点 {selectedRoadNode}</span>
+          {([["latitude","纬度"],["longitude","经度"],["altitude","高度 (m)"]] as const).map(([key,label])=><label key={key} style={styles.field}>{label}
+            <input style={styles.input} value={roadGps[key]} disabled={busy||!status.map_write_enabled} onChange={e=>setRoadGps(old=>({...old,[key]:e.target.value}))}/></label>)}
+          <button style={styles.button} disabled={busy||!roadReady||!status.map_write_enabled} onClick={setRoadGpsReference}>设置 / 更新参考节点</button>
+          <button style={styles.button} disabled={busy||!roadReady||!status.map_write_enabled||!selectedRoadGps} onClick={()=>void roadEdit("remove_gps_reference",JSON.stringify({node_id:selectedRoadNode}))}>取消 GPS 参考</button>
+        </div>}
+        <div style={{maxHeight:150,overflow:"auto"}}>
+          {roadState?.gps_references?.map(r=><div key={r.node_id}>节点 {r.node_id} · {r.latitude.toFixed(8)}, {r.longitude.toFixed(8)}, {r.altitude.toFixed(3)} m</div>)}
+        </div>
+        {roadState?.gps_alignment?<div>
+          <div>地图原点：{roadState.gps_alignment.reference_origin.latitude.toFixed(8)}, {roadState.gps_alignment.reference_origin.longitude.toFixed(8)}, {roadState.gps_alignment.reference_origin.altitude.toFixed(3)} m</div>
+          <div>地图偏转角：{roadState.gps_alignment.map_yaw_deg.toFixed(3)}° · 基线 {roadState.gps_alignment.calibration.baseline_m.toFixed(2)} m</div>
+          <div>拟合 RMS：{roadState.gps_alignment.calibration.horizontal_rms_m.toFixed(3)} m · 最大残差 {roadState.gps_alignment.calibration.horizontal_max_m.toFixed(3)} m</div>
+        </div>:<div style={styles.muted}>{(roadState?.gps_references?.length??0)<2?"至少需要两个 GPS 参考节点":roadState?.gps_alignment_error||"等待配准结果"}</div>}
+      </div>
       <div style={styles.muted}>{roadPickFeedback}</div>
       <div style={styles.muted}>{roadState?.mode==="delete_node"?"删点模式：直接点击节点（Select），或发布节点附近的 2D point；同时删除相连线段。":roadState?.mode==="delete_edge"?"删线模式：直接点击线段（Select），或发布线段附近的 2D point；保留两端节点。":roadState?.mode==="add"?"新增：3D 面板 Publish → 2D point，点击新节点位置。":roadState?.mode==="connect"?(roadState.selected?.[0]==="node"?"连接：已选起点，使用 3D Select 点击终点。":"连接：使用 3D Select 依次点击两个节点。"):roadState?.mode==="move"?"移动：3D Select 选节点，再用 Publish → 2D point 点击新位置。":"选择：使用 3D 面板右侧 Select，直接点击节点或线段。若点云遮挡，可暂时隐藏预览点云，或使用 2D point 吸附选择。"}
         {(roadState?.mode==="add"||roadState?.mode==="move"||roadState?.mode==="delete_node"||roadState?.mode==="delete_edge")&&" 发布话题 /"+ns+"/operator/pick_road_node。"}</div>
