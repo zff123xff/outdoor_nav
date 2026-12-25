@@ -23,7 +23,8 @@ def _area_search_executor(context):
         raise ValueError("area_search only supports search_controller: co_search")
     return [Node(package="co_search_nav", executable="co_search_executor", name="area_search_co_search",
                  namespace=LaunchConfiguration("robot_namespace"), output="screen",
-                 parameters=[{"config_file": config, "use_sim_time": sim_time}])]
+                 parameters=[{"config_file": config, "use_sim_time": sim_time,
+                              "gps_enu_frame": LaunchConfiguration("gps_area_enu_frame").perform(context)}])]
 
 
 def generate_launch_description():
@@ -105,6 +106,7 @@ def generate_launch_description():
         DeclareLaunchArgument("use_sim_time", default_value="false"),
         DeclareLaunchArgument("patrol_nav2_params_yaml", default_value=os.path.join(
             get_package_share_directory("robot_launch"), "config", "go2w_nav2.yaml")),
+        DeclareLaunchArgument("gps_area_enu_frame", default_value=""),
         OpaqueFunction(function=_area_search_executor),
         *mqtt_arguments,
         dispatcher,

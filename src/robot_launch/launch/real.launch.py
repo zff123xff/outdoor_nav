@@ -70,7 +70,7 @@ def generate_launch_description():
         DeclareLaunchArgument('map_source', default_value='auto', choices=['auto', 'pcd', 'grid'],
                               description='PCD localization reuses map.yaml when present, otherwise generates a temporary grid; grid uses AMCL.'),
         DeclareLaunchArgument('global_planner_mode', default_value='omni', choices=['omni', 'road'],
-                              description='Use road graph with Omni A* connectors for PCD/grid navigation.'),
+                              description='Use road graph with Omni A* connectors for PCD/grid or GPS navigation; GPS omni retains straight planning.'),
         DeclareLaunchArgument('pcd_grid_resolution', default_value='0.2',
                               description='Resolution in metres of the 2D planning grid generated from a PCD.'),
         DeclareLaunchArgument('tomogram_path', default_value='',

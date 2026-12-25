@@ -124,11 +124,11 @@ class TypedAPI:
     def start(self, req, res):
         args = dict(mode=req.mode, source=req.map_source or 'auto', area_search=req.enable_area_search,
                     pcd_only=req.pcd_only)
-        if req.mode == 'network_nav':
+        if req.mode == 'network_nav' or (req.mode == 'gps_navigation' and req.global_planner_mode == 'road'):
             d = self.directory(req.map_directory)
             args.update(directory=self.rel(d), global_planner_mode=req.global_planner_mode or 'omni',
                         pcd=self.selected_file(d, req.pcd_path),
-                        tomogram=self.selected_file(d, req.tomogram_path))
+                        tomogram=self.selected_file(d, req.tomogram_path) if req.mode == 'network_nav' else '')
         elif req.mode == 'lidar_mapping':
             args['output'] = self.rel(self.path(req.map_output_dir, False))
             if req.old_map_path:
@@ -161,7 +161,7 @@ class TypedAPI:
             raise ValueError('Explicit operator confirmation required')
 
     def check_selected_pcd(self, req):
-        if self.m.source == 'pcd' and self.m.expected_map is not None:
+        if self.m.source in ('pcd', 'gps_road') and self.m.expected_map is not None:
             if req.pcd_path and self.path(req.pcd_path) != self.m.expected_map:
                 raise ValueError('Selected PCD differs from active localization map')
 
@@ -345,7 +345,7 @@ class TypedAPI:
         selected=self.selected_file(d,req.pcd_path)
         if selected:
             path=_regular(d,within(d,selected),MAX_PCD_BYTES)
-        elif (self.m.running() and self.m.source == 'pcd' and self.m.expected_map is not None
+        elif (self.m.running() and self.m.source in ('pcd', 'gps_road') and self.m.expected_map is not None
               and self.m.expected_map.is_relative_to(d)):
             path=self.m.expected_map
             path=_regular(d,path,MAX_PCD_BYTES)

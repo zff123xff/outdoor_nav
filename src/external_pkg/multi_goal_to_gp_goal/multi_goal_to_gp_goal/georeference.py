@@ -77,3 +77,54 @@ def solve(samples, min_baseline=10., max_rms=.5, min_points=3):
                             'yaw_convention': 'ENU_xy = R(map_yaw_deg) * map_xy'}}
 
 
+
+
+def reference_frame(samples):
+    """First LLA is the ENU origin; preserve the existing map coordinates."""
+    if len(samples) < 2:
+        raise ValueError('GPS road navigation requires at least two reference nodes')
+    points = [xyz(s['map_xyz']) for s in samples]
+    fixes = [lla(s['lla']) for s in samples]
+    origin = fixes[0]
+    enu = [lla_to_enu(*p, *origin) for p in fixes]
+    angle, (tx, ty, tz) = fit(points, enu)
+    c, s = math.cos(angle), math.sin(angle)
+    errors = [math.hypot(q[0]-(c*p[0]-s*p[1]+tx), q[1]-(s*p[0]+c*p[1]+ty))
+              for p, q in zip(points, enu)]
+    return dict(origin=origin, map_from_enu=(-c*tx-s*ty, s*tx-c*ty, -tz, -angle),
+                yaw_deg=math.degrees(angle), rms=math.sqrt(statistics.mean(e*e for e in errors)),
+                max_error=max(errors), count=len(samples))
+
+
+def road_reference_frame(text):
+    """Read ordered control points from the road graph's section format."""
+    sections = {}
+    section = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.endswith(':'):
+            section = line[:-1]
+            if section in sections:
+                raise ValueError('Duplicate net.yaml section: ' + section)
+            sections[section] = []
+        elif section is None:
+            raise ValueError('Invalid net.yaml section')
+        else:
+            sections[section].append(line.split())
+    nodes = {}
+    for row in sections.get('node', []):
+        if len(row) != 9 or int(row[0]) in nodes:
+            raise ValueError('Invalid net.yaml node')
+        nodes[int(row[0])] = xyz(row[3:6])
+    samples, seen = [], set()
+    for row in sections.get('gps_reference', []):
+        if len(row) != 4:
+            raise ValueError('Invalid GPS reference row')
+        i = int(row[0])
+        if i not in nodes or i in seen:
+            raise ValueError('Unknown or duplicate GPS reference node')
+        seen.add(i)
+        samples.append(dict(map_xyz=nodes[i], lla=lla(row[1:])))
+    return reference_frame(samples)

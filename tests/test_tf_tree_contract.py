@@ -57,7 +57,8 @@ def test_gps_mode_selects_mavros_odom_and_optional_lio_is_isolated():
         encoding='utf-8')
     assert '"input_odom_topic": "mavros/odom"' in point_goal
     assert '"input_odom_fallback_topic": ""' in point_goal
-    assert '"use_static_map_odom": "true"' in point_goal
+    assert '"use_static_map_odom": LaunchConfiguration("gps_road_static_identity", default="true")' in point_goal
+    assert "SetLaunchConfiguration('gps_road_static_identity', 'false')" in point_goal
     assert 'fastlio_mapping' not in point_goal
     aiding = (ROOT / 'src/robot_launch/robot_launch/bringup/gps_lio_aiding.py').read_text()
     assert "('Odometry', 'gps_lio/odometry')" in aiding

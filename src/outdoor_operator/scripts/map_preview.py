@@ -38,7 +38,7 @@ class MapPreview:
         return (str(path), stat.st_mtime_ns, stat.st_size, stat.st_ino)
 
     def matches_running(self, path):
-        return (self.m.running() and self.m.source == 'pcd'
+        return (self.m.running() and self.m.source in ('pcd', 'gps_road')
                 and self.m.expected_map == path)
 
     def publish_anchor(self):

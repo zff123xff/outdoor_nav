@@ -18,7 +18,7 @@ type RoadEdge = { id: string; from: string; to: string; width_m: number; speed_l
 type RoadGraph = { version: 1; frame_id: string; nodes: RoadNode[]; edges: RoadEdge[] };
 type RoadGpsReference = {node_id:number;latitude:number;longitude:number;altitude:number};
 type RoadGpsAlignment = {reference_origin:{latitude:number;longitude:number;altitude:number};map_yaw_deg:number;calibration:{baseline_m:number;horizontal_rms_m:number;horizontal_max_m:number;sample_count:number}};
-type RoadState = { gps_references?:RoadGpsReference[]; gps_alignment?:RoadGpsAlignment|null; gps_alignment_error?:string; directory:string; nodes:number; edges:number; mode:string; selected:[string,number]|null; dirty:boolean; undo:boolean; error:string; source:string; previewed:boolean; marker_ids?:number[] };
+type RoadState = { gps_references?:RoadGpsReference[]; gps_alignment?:RoadGpsAlignment|null; gps_road_alignment?:{origin:[number,number,number];yaw_deg:number;rms:number;max_error:number;count:number}|null; gps_alignment_error?:string; directory:string; nodes:number; edges:number; mode:string; selected:[string,number]|null; dirty:boolean; undo:boolean; error:string; source:string; previewed:boolean; marker_ids?:number[] };
 type GpsPoint = {id:string;latitude:number;longitude:number;altitude:number;note:string;marker_id:number};
 type GpsPointsState = {directory:string;filename:string;files:string[];directories:string[];points:GpsPoint[];reference:number[]|null;reference_source:string;reference_message:string};
 type TaskPoint = Pick<GpsPoint,"latitude"|"longitude"|"altitude"|"note">;
@@ -107,6 +107,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [mode,setMode]=useState("network_nav");
   const [mapSource,setMapSource]=useState("pcd");
   const [globalPlannerMode,setGlobalPlannerMode]=useState("omni");
+  const [gpsPlannerMode,setGpsPlannerMode]=useState("omni");
   const [browseDir,setBrowseDir]=useState(".");
   const [mapDirectory,setMapDirectory]=useState(".");
   const browserInitialized=useRef(false);
@@ -229,7 +230,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           if(event.topic==="/"+ns+"/manager/status"){
             const parsed=JSON.parse(msg.data) as Record<string,unknown>;
             latestStatus.current={value:parsed,at:Date.now()};setStatus(parsed);setStatusAt(Date.now());
-            if(parsed.mode_running&&typeof parsed.active_mode==="string")setMode(parsed.active_mode);
+            if(parsed.mode_running&&typeof parsed.active_mode==="string"){setMode(parsed.active_mode);if(parsed.active_mode==="gps_navigation")setGpsPlannerMode(parsed.map_source==="gps_road"?"road":"omni");}
           }else if(event.topic==="/"+ns+"/operator/selection")setDraftPick(JSON.parse(msg.data) as DraftPick);
           else if(event.topic==="/"+ns+"/operator/road_network_state"){
             const parsed=JSON.parse(msg.data) as RoadState;
@@ -337,7 +338,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       const parsed=JSON.parse(response.status_json) as Record<string,unknown>;
       latestStatus.current={value:parsed,at:Date.now()};setStatus(parsed);setStatusAt(Date.now());
       setBackendStatus(response.localization_status||"unknown");
-      if(response.mode_running&&response.active_mode)setMode(response.active_mode);
+      if(response.mode_running&&response.active_mode){setMode(response.active_mode);if(response.active_mode==="gps_navigation")setGpsPlannerMode(parsed.map_source==="gps_road"?"road":"omni");}
       setMessage("Robot manager connected.");
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -392,13 +393,15 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     if(browseDir!==mapDirectory){setMapDirectory(browseDir);setTomogramPath("");}
     setPcdPath(path);
     if(tab==="navigation"&&mode==="lidar_mapping")setOldPcdPath(path);
-    if(tab==="navigation"&&mode==="network_nav")setMapSource("pcd");
+    if(tab==="navigation"&&(mode==="network_nav"||mode==="gps_navigation"))setMapSource("pcd");
     setMessage("已选择 PCD："+path);
   };
 
   const startMode=()=>runBusy("Starting robot mode",async()=>{
-    const response=await callService("start_mode",{mode,map_directory:mapDirectory,map_source:mapSource,
-      global_planner_mode:globalPlannerMode,pcd_path:pcdPath,tomogram_path:tomogramPath,map_output_dir:mapOutputDir,old_map_path:oldPcdPath,
+    if(mode==="gps_navigation"&&gpsPlannerMode==="road"&&roadState?.directory===mapDirectory&&roadState.dirty)
+      throw new Error("请先保存路网拓扑与 GPS 参考节点");
+    const response=await callService("start_mode",{mode,map_directory:mapDirectory,map_source:mode==="gps_navigation"?"pcd":mapSource,
+      global_planner_mode:mode==="gps_navigation"?gpsPlannerMode:globalPlannerMode,pcd_path:pcdPath,tomogram_path:mode==="gps_navigation"?"":tomogramPath,map_output_dir:mapOutputDir,old_map_path:oldPcdPath,
       enable_area_search:enableAreaSearch,pcd_only:pcdOnly});
     if(!response.success)throw new Error(response.message);
     setMessage("Started "+response.active_mode+"; launch PID "+response.launch_pid+". Wait for localization and action readiness.");
@@ -777,7 +780,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>openDirectory(joinPath(browseDir,dir))}>📁 {dir} /</button>)}
       {pcdFiles.map(file=><button key={"pcd/"+file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
         disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>selectPcd(file)}>{pcdPath===joinPath(browseDir,file)?"✓ ":""}{file}</button>)}
-      {yamlFiles.filter(file=>file==="map.yaml").map(file=><button key={file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
+      {(mode!=="gps_navigation"||tab!=="navigation")&&yamlFiles.filter(file=>file==="map.yaml").map(file=><button key={file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
         disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>{selectDirectory(browseDir);if(tab==="navigation"&&mode==="network_nav")setMapSource("grid");}}>{file} · 栅格地图</button>)}
       {tab==="navigation"&&mode==="network_nav"&&tomogramFiles.map(file=><button key={"tomo/"+file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
         disabled={busy||!fresh} onClick={()=>{if(browseDir!==mapDirectory){setMapDirectory(browseDir);setPcdPath("");}setMapSource("pcd");setTomogramPath(joinPath(browseDir,file));}}>{tomogramPath===joinPath(browseDir,file)?"✓ ":""}{file} · Tomogram</button>)}
@@ -842,7 +845,22 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             <option value="omni">现有全局规划器</option><option value="road">路网规划 + Omni A*</option>
           </select></label>}
         </div>
-        {(mode==="network_nav"||mode==="lidar_mapping")&&fileBrowser}
+        {mode==="gps_navigation"&&<label style={styles.field}>全局规划方式<select style={styles.input} value={gpsPlannerMode} disabled={busy||running} onChange={e=>setGpsPlannerMode(e.target.value)}>
+          <option value="omni">原 GPS 直线规划</option><option value="road">点云地图 / 路网 + Omni A*</option>
+        </select></label>}
+        {(mode==="network_nav"||mode==="lidar_mapping"||(mode==="gps_navigation"&&gpsPlannerMode==="road"))&&fileBrowser}
+        {mode==="gps_navigation"&&gpsPlannerMode==="road"&&<div style={styles.panel}>
+          <strong>GPS 路网标定</strong>
+          <div style={styles.muted}>选用 PCD 所在目录的 net.yaml。第一个参考节点为 ENU 原点，所有参考节点共同拟合地图偏转角和平移。</div>
+          {roadState?.directory===mapDirectory&&roadState.gps_references&&<div>
+            参考节点 {roadState.gps_references.length} 个
+            {roadState.gps_references[0]&&" · 原点节点 "+roadState.gps_references[0].node_id}
+            {roadState.gps_road_alignment&&" · 偏转角 "+roadState.gps_road_alignment.yaw_deg.toFixed(3)+"° · RMS "+roadState.gps_road_alignment.rms.toFixed(3)+" m"}
+            {roadState.gps_alignment_error&&" · "+roadState.gps_alignment_error}
+            {roadState.dirty&&" · 未保存"}
+          </div>}
+          <button style={styles.button} disabled={busy||running} onClick={()=>setTab("road")}>编辑 GPS 参考节点</button>
+        </div>}
         <details><summary>高级：手动地图路径 / 地图编辑目录</summary>
           <div style={styles.row}>
             <label style={styles.field}>地图目录<input style={styles.input} value={mapDirectory} disabled={busy} onChange={e=>setMapDirectory(e.target.value)}/></label>

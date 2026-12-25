@@ -120,6 +120,7 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
   rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr cancel_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr localization_status_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr navigation_ready_sub_;
   rclcpp_action::Client<FollowPath>::SharedPtr follow_client_;
   rclcpp_action::Client<ComputePathToPose>::SharedPtr compute_client_;
   rclcpp_action::Server<NavigateToPose>::SharedPtr nav_to_pose_action_server_;

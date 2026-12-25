@@ -47,6 +47,8 @@ class CoSearchExecutor(Node):
         if not self.ns or '/' in self.ns:
             raise ValueError('area_search_co_search requires a single robot namespace')
         self.declare_parameter('config_file', '')
+        self.declare_parameter('gps_enu_frame', '')
+        self.gps_enu_frame = self.get_parameter('gps_enu_frame').value
         self.declare_parameter('navigation_params_file', '')
         self.declare_parameter('publish_odom_relay', False)
         self.declare_parameter('odom_input_topic', 'Odometry')
@@ -274,6 +276,8 @@ class CoSearchExecutor(Node):
         return ' '.join(parts)
 
     def update_origin(self, message):
+        if self.gps_enu_frame:
+            return  # GPS-road reference is fixed by the selected graph, not live FCU origin.
         values = (message.latitude, message.longitude, message.altitude)
         if (message.status.status < 0 or not all(math.isfinite(v) for v in values) or
                 abs(values[0]) > 90. or abs(values[1]) > 180.):
@@ -345,6 +349,17 @@ class CoSearchExecutor(Node):
             if task['coordinate_mode'] == 'gps' and self.origin is None:
                 raise ValueError('navigation GPS origin is not ready')
             region = region_for_task(task, self.origin)
+            if self.gps_enu_frame and task['coordinate_mode'] == 'gps':
+                # The geographic region is expressed in ENU; the search engine
+                # works in the original map. Use the single authoritative TF.
+                from .search_region import RectangleRegion
+                transform = self.tf.lookup_transform(self.frame, self.gps_enu_frame, Time()).transform
+                q, t = transform.rotation, transform.translation
+                yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
+                c, s = math.cos(yaw), math.sin(yaw)
+                region = RectangleRegion(t.x+c*region.center_x-s*region.center_y,
+                                         t.y+s*region.center_x+c*region.center_y,
+                                         region.length, region.width, region.yaw+yaw)
             self.task_log.write_json('task.json', task)
             pose = self.tf.lookup_transform(self.frame, self.base, Time())
             age, detail = self.tf_diagnostics(pose, task['options']['sensor_timeout_s'])

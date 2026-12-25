@@ -132,7 +132,7 @@ class GpsPoints:
         if not self.active_gps():
             return
         try:
-            self.set_reference(origin_from_parameters(future.result().values, self.m.frame), 'active')
+            self.set_reference(origin_from_parameters(future.result().values, self.m.gps_goal_frame), 'active')
         except Exception as exc:
             self.set_reference(None, '', str(exc))
 
@@ -140,7 +140,7 @@ class GpsPoints:
         self.state_pub.publish(String(data=json.dumps(self.state(), ensure_ascii=True, allow_nan=False)))
         def marker(ns, marker_id, kind):
             m = Marker()
-            m.header.frame_id = self.m.frame
+            m.header.frame_id = self.m.gps_goal_frame if self.source == "active" else self.m.frame
             m.header.stamp = self.m.get_clock().now().to_msg()
             m.ns, m.id, m.type = ns, marker_id, kind
             m.pose.orientation.w = 1.

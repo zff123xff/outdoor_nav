@@ -119,3 +119,30 @@ g++ -std=c++17 -O2 \
   -o /tmp/test_road_network
 /tmp/test_road_network
 ```
+
+### GPS + PCD road navigation
+
+In Outdoor Nav Studio, select GPS navigation and the road + Omni A* option.
+Select/preview a PCD directory and edit/save at least two GPS reference nodes
+in its net.yaml. The first saved reference provides the GPS ENU origin; all
+references fit a unit-scale rigid transformation. The original map coordinate
+system remains unchanged. With noisy reference measurements the first map node
+may retain a fit residual; check RMS and maximum error in the launch log.
+The GPS goal frame is the robot's ENU odom frame, and the only map->odom
+publisher provides the inverse fitted transformation. FCU origin requests and
+readback alignment use the selected reference via the temporary launch YAML;
+the source YAML and maps are not rewritten.
+
+The existing Task interface is unchanged. GPS point/patrol/multi-point tasks
+send an ENU NavigateToPose goal; net_navigator transforms it into map for the
+road planner, which uses Omni A* connectors. The local controller follows the
+resulting path using the existing TF and costmaps. GPS localization readiness,
+rather than NDT backend state, gates the road navigator. No NDT/AMCL or
+navigation FAST-LIO is launched by this mode.
+
+Direct launch (hardware must already be running):
+
+    ros2 launch robot_launch real.launch.py nav_mode:=gps_navigation global_planner_mode:=road map_directory:=/absolute/map/folder map_source:=pcd map_path:=/absolute/map/folder/optimized_map.pcd
+
+Ordinary GPS navigation continues to use the straight planner when road mode is
+not selected. Road graph edits require a restart to apply a new alignment.

@@ -14,7 +14,7 @@ class RoadNetwork:
         self.ids = RoadMarkerIds()
         self.first_publish = True
         self.geo_cache_key = None
-        self.geo_cache = (None, '')
+        self.geo_cache = (None, None, '')
         qos = QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,
                          durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.marker_pub = manager.create_publisher(MarkerArray,'operator/road_network',qos)
@@ -30,11 +30,12 @@ class RoadNetwork:
         if key != self.geo_cache_key:
             self.geo_cache_key = key
             try:
-                self.geo_cache = (e.graph.georeference(), '')
+                from multi_goal_to_gp_goal.georeference import road_reference_frame
+                self.geo_cache = (e.graph.georeference(), road_reference_frame(e.graph.to_text()), '')
             except (ValueError, ImportError) as exc:
-                self.geo_cache = (None, str(exc))
-        alignment, alignment_error = self.geo_cache
-        return dict(gps_references=refs, gps_alignment=alignment, gps_alignment_error=alignment_error,
+                self.geo_cache = (None, None, str(exc))
+        alignment, road_alignment, alignment_error = self.geo_cache
+        return dict(gps_references=refs, gps_alignment=alignment, gps_road_alignment=road_alignment, gps_alignment_error=alignment_error,
                     directory=e.directory.relative_to(self.m.workspace).as_posix() if e.directory else '',
                     nodes=len(e.graph.nodes),edges=len(e.graph.edges),mode=e.mode,
                     selected=e.selected,dirty=e.dirty,undo=bool(e.history),error=e.error,

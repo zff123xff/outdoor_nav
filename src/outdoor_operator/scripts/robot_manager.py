@@ -214,6 +214,10 @@ class Manager(Node):
     def on_costmap(self, msg):
         self.costmap, self.costmap_at = msg, time.monotonic()
 
+    @property
+    def gps_goal_frame(self):
+        return self.ns + "/odom" if self.mode == "gps_navigation" and self.source == "gps_road" else self.frame
+
     def running(self):
         return self.proc is not None and not self.proc.leader_exited()
 
@@ -249,7 +253,7 @@ class Manager(Node):
                     preview_directory=self.map_preview.directory,
                     preview_pcd=self.map_preview.file,
                     active_pcd=(self.expected_map.relative_to(self.workspace).as_posix()
-                                if self.source == 'pcd' and self.expected_map is not None else ''))
+                                if self.source in ('pcd', 'gps_road') and self.expected_map is not None else ''))
 
     def initial_pose_ready_for_publish(self):
         endpoints = self.get_subscriptions_info_by_topic('/' + self.ns + '/initialpose')
@@ -261,7 +265,7 @@ class Manager(Node):
         return any(e.node_name == 'amcl' for e in endpoints)
 
     def initial_pose_ready(self):
-        return (self.running() and self.stopping_at is None and not self.stop_requested and self.expected_map is not None and self.task_state not in BUSY
+        return (self.mode != 'gps_navigation' and self.running() and self.stopping_at is None and not self.stop_requested and self.expected_map is not None and self.task_state not in BUSY
                 and self.initial_pose_ready_for_publish())
 
     def external_navigation(self):
@@ -354,6 +358,22 @@ class Manager(Node):
                 expected_map = _regular(directory, directory / 'map.yaml', 65536)
                 read_grid(self.root, directory.relative_to(self.root).as_posix())
             active_map = directory.relative_to(self.root).as_posix()
+        elif mode == 'gps_navigation' and args.get('global_planner_mode') == 'road':
+            from road_network_io import parse_net
+            from multi_goal_to_gp_goal.georeference import road_reference_frame
+            directory = directory_at(self.root, args.get('directory'))
+            selected = args.get('pcd', '')
+            pcd = (_regular(directory, within(directory, selected), MAX_PCD_BYTES)
+                   if selected else map_pcd(directory))
+            if not pcd or pcd.suffix.lower() != '.pcd':
+                raise ValueError('GPS road navigation requires a PCD')
+            raw = _regular(directory, directory / 'net.yaml', 4_000_000).read_text()
+            if not parse_net(raw).edges:
+                raise ValueError('net.yaml contains no roads')
+            road_reference_frame(raw)
+            active_map, source, expected_map = directory.relative_to(self.root).as_posix(), 'gps_road', pcd.resolve()
+            cmd += ['map_directory:=' + str(directory), 'map_source:=pcd',
+                    'map_path:=' + str(expected_map), 'global_planner_mode:=road']
         elif mode == 'lidar_mapping':
             name = args.get('output', '')
             if (not isinstance(name, str) or not name or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', p) for p in Path(name).parts)):
@@ -375,7 +395,7 @@ class Manager(Node):
                 cmd.append('map_path:=' + str(expected_map))
         self.ready, self.ready_at, self.costmap = False, 0., None
         self.started_ns = self.get_clock().now().nanoseconds
-        self.initial_pending = expected_map is not None
+        self.initial_pending = expected_map is not None and mode != 'gps_navigation'
         self.initial_seen = False
         self.initial_stamp = self.started_ns if self.initial_pending else 0
         self.backend_state = ''
@@ -573,7 +593,7 @@ class Manager(Node):
                 if self.cancel_requested or not self.running() or self.stopping_at is not None:
                     self.finish('canceled', 'GPS request canceled')
                     return
-                origin = origin_from_parameters(future.result().values, self.frame)
+                origin = origin_from_parameters(future.result().values, self.gps_goal_frame)
                 for point in points:
                     x, y, z = lla_to_enu(*point, *origin)
                     if not all(math.isfinite(v) for v in (x, y, z)) or math.hypot(x, y) > 5000:

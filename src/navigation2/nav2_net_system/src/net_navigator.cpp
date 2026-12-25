@@ -99,6 +99,11 @@ NetNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
   declare_parameter<bool>("require_localization_ready", false);
   get_parameter("require_localization_ready", require_localization_ready_);
   localization_ready_ = !require_localization_ready_;
+  const auto readiness_source = declare_parameter<std::string>("localization_ready_source", "backend");
+  if (readiness_source != "backend" && readiness_source != "navigation") {
+    RCLCPP_ERROR(get_logger(), "Invalid localization_ready_source");
+    return nav2_util::CallbackReturn::FAILURE;
+  }
 
   tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -107,7 +112,21 @@ NetNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
     "goal_pose", rclcpp::QoS(10),
     std::bind(&NetNavigator::onGoal, this, std::placeholders::_1));
 
-  if (require_localization_ready_) {
+  if (require_localization_ready_ && readiness_source == "navigation") {
+    navigation_ready_sub_ = create_subscription<std_msgs::msg::Bool>(
+      "navigation/localization_ready", rclcpp::QoS(1).reliable().transient_local(),
+      [this](std_msgs::msg::Bool::ConstSharedPtr message) {
+        std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+        if (localization_ready_ == message->data) {return;}
+        localization_ready_ = message->data;
+        if (!localization_ready_) {
+          cancelAllActive();
+          setState(NavigatorState::IDLE);
+        }
+        publishLog(localization_ready_ ? "info" : "warn",
+          localization_ready_ ? "NAVIGATION_READY GPS alignment" : "NAVIGATION_NOT_READY GPS alignment");
+      });
+  } else if (require_localization_ready_) {
     localization_status_sub_ = create_subscription<std_msgs::msg::String>(
       "backend_status", rclcpp::QoS(1).transient_local(),
       std::bind(&NetNavigator::onLocalizationStatus, this, std::placeholders::_1));
@@ -190,6 +209,8 @@ NetNavigator::on_cleanup(const rclcpp_lifecycle::State & /*state*/)
   timer_.reset();
   nav_to_pose_action_server_.reset();
   cancel_sub_.reset();
+  localization_status_sub_.reset();
+  navigation_ready_sub_.reset();
   tf_listener_.reset();
   tf_buffer_.reset();
 
@@ -374,6 +395,7 @@ void NetNavigator::onLocalizationStatus(std_msgs::msg::String::ConstSharedPtr me
 
 void NetNavigator::onGoal(const geometry_msgs::msg::PoseStamped::SharedPtr msg)
 {
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   if (require_localization_ready_ && !localization_ready_) {
     publishLog("warn", "Ignoring goal: localization is not committed");
     return;
@@ -384,7 +406,6 @@ void NetNavigator::onGoal(const geometry_msgs::msg::PoseStamped::SharedPtr msg)
     return;
   }
 
-  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   latest_goal_ = *msg;
   cancelAllActive();
   const auto & last = msg->pose.position;
