@@ -272,23 +272,22 @@ spheres and note labels. Set this topic's Selection variable to
 label to fill the same GPS target fields; the default `selected_id` also
 works when the topic is enabled in an existing layout. Select in the
 dropdown if native object picking is ambiguous. Clicking a point only edits the point; navigation is initiated in the separate
-Task execution panel. Choose Single point or Patrol, open any JSON and
-check individual points in the desired order, then Add selected points.
-Switch folders/files to add more, or add a manual LLA point. The task list
-contains coordinate snapshots; reorder/delete before confirming and sending.
-Patrol completes at the last waypoint, stops on failure, and never skips
-a failed waypoint or loops automatically. Cancel cancels the child Action.
+Task execution panel. Choose Single point (140), Two-point round-trip
+patrol (141), or Ordered multi-point (145). Select points from JSON files or
+add manual LLA points; reorder/delete before confirming. Task 141 requires
+exactly two points and performs one round trip starting at the nearest
+endpoint. Task 145 traverses the list in order and stops on failure.
 
-The manager's send_gps_task service forwards double-precision NavSatFix
-waypoints to the dispatcher-owned gps_task Action (MultiPoint interface).
-One point dispatches PointGoal; multiple points reuse MultiPointExecutor
-(legacy task 145), which waits for PointGoal success before the next point.
-The legacy task topic and task 141 (two-endpoint round trip) are unchanged.
-Both task admission paths share the same dispatcher ownership. The old
-send_gps_goal service also goes through this dispatcher. Rebuild
-outdoor_operator, task_pipeline, patrol_node and multi_goal_to_gp_goal, then
-reinstall the extension and restart the operator/navigation stack.
-No hardware restart is required solely for this change.
+The manager's send_gps_task service is only the Operator RPC facade. After
+permission, localization and projection checks it publishes the original
+task_interfaces/msg/Task on /<namespace>/task (float32 LLA triplets).
+The old send_gps_goal service also publishes task 140. No separate gps_task
+Action is started; all GPS tasks share the public dispatcher. Operator uses
+robot_task_status and task_feedback with the mission_seq_id to track its
+request, and cancels by publishing Task with cancel=true, task type and
+sequence. Use the same version of outdoor_operator and task_pipeline;
+reinstall the extension and restart Operator/navigation. No hardware restart
+is required solely for this change.
 
 File coordinates are LLA, not ENU. With no navigation running, visualization
 uses the nav2_input_bridge reference from the configured `params_file` or

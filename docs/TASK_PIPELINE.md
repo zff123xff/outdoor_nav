@@ -36,14 +36,16 @@ uint8 mission_seq_id
 | 145 | 多航点 | `waypoints` 至少一个 GPS 点，按数组顺序执行 |
 
 调度器只保留一个当前任务。收到普通任务时，若当前任务尚未结束就直接回报 `rejected`；空闲时才校验参数并接收执行。
-取消消息只需同编号 `task_id` 和 `cancel: true`；只有编号与当前任务一致才请求取消。只有确认子 Action
+取消消息只需同编号 `task_id` 和 `cancel: true`；若提供非零 `mission_seq_id`，还必须匹配当前任务序号（0 保留旧版按类型取消语义）。只有确认子 Action
 终态并完成相关清理后才接收新任务。
+
+Operator 的 GPS 任务（140/141/145）同样发送到公共 `task` 话题，不再提供独立的 `gps_task` Action；Operator RPC 只负责检查和转发。
 
 ## 状态
 
 - `/<namespace>/robot_task_status`：`task_interfaces/msg/TaskStatus`，约 1 Hz。活动任务进度 1–99，终态 100；
   `failures` 表示失败。活动及终态的 `task_id` 为 `mission_seq_id` 的十进制字符串，空闲 ID 为字符串 `"0"`。
-- `/<namespace>/task_feedback`：`std_msgs/msg/String` JSON 事件，包含 `accepted`、`executing`、`rejected`、终态及错误信息。
+- `/<namespace>/task_feedback`：`std_msgs/msg/String` JSON 事件，包含 `accepted`、`executing`、`rejected`、终态及错误信息；事件附带 `mission_seq_id` 与 `cancel` 供 Operator 关联。
 - MQTT 可选输入 `robots/<namespace>/task`，输出 `robots/<namespace>/taskstatus` 和 task_feedback；默认关闭。
 
 只看 progress=100 不能判定成功；还要看 task_feedback 的 `completed`/`failed`/`rejected`。

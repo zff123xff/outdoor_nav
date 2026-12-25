@@ -437,6 +437,10 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   },[mode,fresh,busy,gpsPoints?.directory,browseRoot]);
   const addTaskPoints=(points:TaskPoint[])=>{
     if(!points.length)return;
+    const limit=gpsTaskType==="single"?1:gpsTaskType==="patrol_line"?2:Infinity;
+    if(gpsTaskType!=="single"&&taskPoints.length+points.length>limit){
+      setMessage("141 往返巡线需要且仅允许两个航点");return;
+    }
     setTaskPoints(old=>gpsTaskType==="single"?[{...points[0]!}]:[...old,...points.map(p=>({...p}))]);
     setGpsChecked([]);setConfirmed(false);
   };
@@ -898,8 +902,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       {mode==="gps_navigation"&&<div style={styles.panel}>
         <strong>任务执行</strong>
         <label style={styles.field}>任务类型<select style={styles.input} value={gpsTaskType} disabled={taskBusy||busy} onChange={e=>{
-          setGpsTaskType(e.target.value);setGpsChecked([]);setTaskPoints(old=>e.target.value==="single"?old.slice(0,1):old);setConfirmed(false);
-        }}><option value="single">单点导航</option><option value="patrol">巡线任务</option></select></label>
+          setGpsTaskType(e.target.value);setGpsChecked([]);setTaskPoints(old=>e.target.value==="single"?old.slice(0,1):e.target.value==="patrol_line"?old.slice(0,2):old);setConfirmed(false);
+        }}><option value="single">140 · 单点导航</option><option value="patrol_line">141 · 两点往返巡线</option><option value="multi_point">145 · 多航点导航</option></select></label>
         <div style={styles.muted}>从上方打开的 JSON 逐个勾选航点，可切换不同文件继续添加。</div>
         <div style={{maxHeight:180,overflow:"auto"}}>
           {gpsPoints?.points.map(p=><label key={p.id} style={{display:"block",padding:4}}>
@@ -913,7 +917,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             <input style={styles.input} disabled={taskBusy||busy} value={manualTaskPoint[key]} onChange={e=>setManualTaskPoint(old=>({...old,[key]:e.target.value}))}/></label>)}
           <button style={styles.button} disabled={taskBusy||busy} onClick={addManualTaskPoint}>添加手动点</button>
         </div>
-        <div>任务航点（{taskPoints.length}）</div>
+        <div>任务航点（{taskPoints.length}）{gpsTaskType==="patrol_line"?" · 两点往返一轮（先到最近端点）":gpsTaskType==="multi_point"?" · 按列表顺序依次到达":""}</div>
         {taskPoints.map((point,index)=><div key={index} style={styles.row}>
           <span style={{flex:1}}>{index+1}. {point.note||"手动点"} · {point.latitude.toFixed(7)}, {point.longitude.toFixed(7)}, {point.altitude} m</span>
           <button style={styles.button} disabled={busy||taskBusy||index===0} onClick={()=>moveTaskPoint(index,-1)}>上移</button>
@@ -921,7 +925,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           <button style={styles.button} disabled={busy||taskBusy} onClick={()=>{setTaskPoints(old=>old.filter((_,i)=>i!==index));setConfirmed(false);}}>删除</button>
         </div>)}
         <div style={styles.row}>
-          <button style={{...styles.button,...styles.primary}} disabled={busy||!running||activeMode!=="gps_navigation"||!movement||!confirmed||!taskPoints.length||(gpsTaskType==="single"&&taskPoints.length!==1)} onClick={()=>void sendGpsTask()}>发送任务</button>
+          <button style={{...styles.button,...styles.primary}} disabled={busy||!running||activeMode!=="gps_navigation"||!movement||!confirmed||!taskPoints.length||(gpsTaskType==="single"&&taskPoints.length!==1)||(gpsTaskType==="patrol_line"&&taskPoints.length!==2)} onClick={()=>void sendGpsTask()}>发送任务</button>
           <button style={styles.button} disabled={busy||!control||!taskBusy} onClick={()=>void cancelTask()}>取消任务</button>
         </div>
         <div>任务状态：{String(status.task_state||"idle")} · {String(status.message||"")}</div>

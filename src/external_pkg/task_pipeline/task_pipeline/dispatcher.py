@@ -2,12 +2,9 @@
 import json
 import math
 import time
-from types import SimpleNamespace
-import uuid
 
 import rclpy
-from rclpy.action import ActionClient, ActionServer, GoalResponse, CancelResponse
-from rclpy.task import Future
+from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import NavSatFix
@@ -15,7 +12,7 @@ from std_msgs.msg import String
 from patrol_node.action import Patrol, PointGoal
 from task_interfaces.action import AreaSearch, MultiPoint, InspectTargets
 from task_interfaces.msg import Task, TaskStatus, SearchArea
-from task_pipeline.task_schema import from_message, distance, TASK_KINDS, nav_points, gps
+from task_pipeline.task_schema import from_message, distance, TASK_KINDS, nav_points
 from task_pipeline.target_interaction import TargetInteraction
 from yolo_detector.targets import DEFAULT_TARGETS_FILE, targets_path, write_targets
 
@@ -42,9 +39,6 @@ class PipelineDispatcher(Node):
             'search_inspection': ActionClient(self, AreaSearch, 'search_inspection'),
         }
         self.current = None
-        self.local_handle = None
-        self.local_waiter = None
-        self.local_reserved = False
         self.goal_handle = None
         self.sending = False
         self._ownership_error = ''
@@ -56,9 +50,6 @@ class PipelineDispatcher(Node):
         self.status_pub = self.create_publisher(TaskStatus, 'robot_task_status', 10)
         self.events = self.create_publisher(String, 'task_feedback', 10)
         self.create_subscription(Task, 'task', self.receive, 10)
-        # Operator uses NavSatFix (float64), not the legacy float32 task wire.
-        self.local_server = ActionServer(self, MultiPoint, 'gps_task', self.execute_local,
-            goal_callback=self.accept_local, cancel_callback=self.cancel_local)
         self.create_subscription(NavSatFix, 'mavros/global_position/global', self.on_fix,
                                  qos_profile_sensor_data)
         self.create_timer(0.1, self.pump)
@@ -67,20 +58,16 @@ class PipelineDispatcher(Node):
         self.create_timer(0.1, self.target_interaction.tick)
 
     def emit(self, event, task, **fields):
-        local = getattr(self, 'local_handle', None)
-        if local and task is self.current:
-            fields['request_id'] = local.request.task_id
         self.events.publish(String(data=json.dumps(dict(
-            event=event, task_id=str(task.task_id), **fields))))
+            event=event, task_id=str(task.task_id),
+            mission_seq_id=int(getattr(task, 'mission_seq_id', 0)),
+            cancel=bool(getattr(task, 'cancel', False)), **fields))))
 
     def receive(self, task):
         if task.cancel:
-            if getattr(self, 'local_reserved', False):
-                self.emit('rejected', task, message='operator GPS task owns navigation')
-                return
             self.cancel(task)
             return
-        if self.current is not None or self._pending_finish is not None or self._ownership_error or getattr(self, 'local_reserved', False):
+        if self.current is not None or self._pending_finish is not None or self._ownership_error:
             self.emit('rejected', task, message='another task is still active')
             return
         try:
@@ -89,46 +76,6 @@ class PipelineDispatcher(Node):
             self.emit('rejected', task, message=str(exc))
             return
         PipelineDispatcher.admit(self, task)
-
-    def accept_local(self, request):
-        if self.current is not None or self._pending_finish is not None or self._ownership_error or self.local_reserved:
-            return GoalResponse.REJECT
-        try:
-            if uuid.UUID(request.task_id).hex != request.task_id or not request.waypoints:
-                raise ValueError('invalid GPS task')
-            for point in request.waypoints:
-                gps(dict(latitude=point.latitude, longitude=point.longitude, altitude=point.altitude))
-        except (ValueError, AttributeError):
-            return GoalResponse.REJECT
-        self.local_reserved = True
-        return GoalResponse.ACCEPT
-
-    async def execute_local(self, handle):
-        self.local_handle = handle
-        self.local_waiter = Future()
-        points = handle.request.waypoints
-        task = SimpleNamespace(task_id=140 if len(points) == 1 else 145,
-                               mission_seq_id=0, waypoints=[v for p in points for v in
-                               (p.latitude, p.longitude, p.altitude)])
-        self.admit(task)
-        if handle.is_cancel_requested:
-            self.cancel(task)
-        success, message = await self.local_waiter
-        if handle.is_cancel_requested:
-            handle.canceled()
-        elif success:
-            handle.succeed()
-        else:
-            handle.abort()
-        self.local_handle = self.local_waiter = None
-        self.local_reserved = False
-        return MultiPoint.Result(success=success, message=message)
-
-    def cancel_local(self, handle):
-        if self.local_handle is handle and self.current is not None:
-            self.cancel(self.current)
-        # Cancellation before execute is handled by execute_local.
-        return CancelResponse.ACCEPT
 
     def admit(self, task):
         self.current = task
@@ -195,8 +142,7 @@ class PipelineDispatcher(Node):
         elif kind == 'patrol_line':
             goal = Patrol.Goal(start_point=points[0], end_point=points[1], max_laps=1)
         elif kind == 'multi_point':
-            local = getattr(self, 'local_handle', None)
-            goal = MultiPoint.Goal(task_id=local.request.task_id if local else str(task.task_id), waypoints=points)
+            goal = MultiPoint.Goal(task_id=str(task.task_id), waypoints=points)
         elif kind == 'area_search' or search_inspection or simulation_observation:
             area = SearchArea(center=nav_points(task.center)[0], length_m=task.length_m,
                               width_m=task.width_m, yaw_deg=task.yaw_deg)
@@ -216,10 +162,6 @@ class PipelineDispatcher(Node):
             goal.primitive_id = str(task.task_id)
             goal.agent_id = self.ns
             goal.capability_id = kind
-            local = getattr(self, 'local_handle', None)
-            if local:
-                goal.mission_id = goal.primitive_id = local.request.task_id
-                goal.capability_id = 'operator_gps'
         self.sending = True
         try:
             client.send_goal_async(goal, feedback_callback=lambda msg: self.feedback(msg) if self.current is task else None).add_done_callback(self.accepted)
@@ -243,10 +185,6 @@ class PipelineDispatcher(Node):
         if self.current is None:
             return
         fb = message.feedback
-        local = getattr(self, 'local_handle', None)
-        if local:
-            value = max(0., min(100., fb.progress)) if math.isfinite(fb.progress) else 0.
-            local.publish_feedback(MultiPoint.Feedback(progress=value, phase=fb.phase))
         kind = TASK_KINDS[self.current.task_id]
         if kind in ('area_search', 'multi_point', 'target_inspection'):
             value = fb.progress
@@ -311,13 +249,12 @@ class PipelineDispatcher(Node):
         self.goal_handle = None
         self.sending = False
         self.cancel_pending = None
-        waiter = getattr(self, 'local_waiter', None)
-        if waiter is not None and not waiter.done():
-            waiter.set_result((success, message))
 
     def cancel(self, message):
         task_id = message.task_id
-        if self.current is None or self.current.task_id != task_id:
+        seq = getattr(message, 'mission_seq_id', 0)
+        if (self.current is None or self.current.task_id != task_id or
+                (seq and seq != getattr(self.current, 'mission_seq_id', 0))):
             self.emit('rejected', message, message='no active task with matching task_id')
             return
         self.cancel_pending = task_id

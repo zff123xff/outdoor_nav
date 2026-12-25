@@ -1,9 +1,7 @@
-"""Operator admission shares the legacy dispatch slot without float32 conversion."""
+"""Operator and external clients now share the public Task topic."""
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
-import uuid
 
-from rclpy.action import GoalResponse
 from sensor_msgs.msg import NavSatFix
 from task_interfaces.action import MultiPoint
 from task_interfaces.msg import Task
@@ -11,57 +9,54 @@ from task_pipeline.dispatcher import PipelineDispatcher
 
 
 def state():
-    return NS(current=None, _pending_finish=None, _ownership_error='', local_reserved=False,
-              local_handle=None, goal_handle=None, sending=False, emit=Mock(),
-              publish_status=Mock(), cancel=Mock(), fix=None,
-              get_parameter=lambda _: NS(value=30.0))
+    return NS(current=None, _pending_finish=None, _ownership_error='',
+              goal_handle=None, sending=False, emit=Mock(),
+              publish_status=Mock(), fix=None, ns='robot_1',
+              cancel_pending=None, get_parameter=lambda _: NS(value=30.0))
 
 
 def request():
-    return MultiPoint.Goal(task_id=uuid.uuid4().hex,
+    return MultiPoint.Goal(task_id='145',
                            waypoints=[NavSatFix(latitude=30.8135576, longitude=120.8344712, altitude=9.7)])
 
 
-def test_reserved_operator_goal_blocks_legacy_and_other_operator_goals():
+def test_topic_141_dispatches_one_round_trip_and_blocks_second_task():
     node = state()
-    assert PipelineDispatcher.accept_local(node, request()) == GoalResponse.ACCEPT
-    assert PipelineDispatcher.accept_local(node, request()) == GoalResponse.REJECT
-    legacy = Task(task_id=140, waypoints=[30.,120.,9.])
-    PipelineDispatcher.receive(node, legacy)
-    assert node.current is None
-    node.emit.assert_called_with('rejected', legacy, message='another task is still active')
-    PipelineDispatcher.receive(node, Task(task_id=140, cancel=True))
-    node.cancel.assert_not_called()
-
-
-def test_legacy_owner_blocks_local_and_invalid_coordinates_rejected():
-    node = state()
-    node.current = Task(task_id=141, waypoints=[30.,120.,9.,30.,120.,9.])
-    assert PipelineDispatcher.accept_local(node, request()) == GoalResponse.REJECT
-    node.current = None
-    invalid = request()
-    invalid.waypoints[0].latitude = 91.
-    assert PipelineDispatcher.accept_local(node, invalid) == GoalResponse.REJECT
-    assert not node.local_reserved
-
-
-def test_dispatch_preserves_double_precision_and_order():
-    node = state()
-    req = request()
-    req.waypoints.append(NavSatFix(latitude=30.813595, longitude=120.8345539, altitude=9.8))
-    points = [value for p in req.waypoints for value in (p.latitude, p.longitude, p.altitude)]
-    node.current = NS(task_id=145, waypoints=points)
-    node.local_handle = NS(request=req)
-    node.action_clients = {'multi_point': Mock()}
-    node.action_clients['multi_point'].server_is_ready.return_value = True
+    task = Task(task_id=141, mission_seq_id=57, waypoints=[30.,120.,9.,30.001,120.001,9.])
+    PipelineDispatcher.receive(node, task)
+    assert node.current is task
+    competing = Task(task_id=140, mission_seq_id=58, waypoints=[30.,120.,9.])
+    PipelineDispatcher.receive(node, competing)
+    assert node.current is task
+    node.emit.assert_called_with('rejected', competing, message='another task is still active')
+    node.action_clients = {'patrol_line': Mock()}
     node.feedback = Mock()
     node.accepted = Mock()
-    node.ownership_error = Mock()
     PipelineDispatcher.pump(node)
-    goal = node.action_clients['multi_point'].send_goal_async.call_args.args[0]
-    assert goal.task_id == req.task_id
-    assert [(p.latitude,p.longitude,p.altitude) for p in goal.waypoints] == [
-        (p.latitude,p.longitude,p.altitude) for p in req.waypoints]
+    goal = node.action_clients['patrol_line'].send_goal_async.call_args.args[0]
+    assert goal.max_laps == 1
+    assert goal.start_point.latitude == task.waypoints[0]
+    assert goal.end_point.latitude == task.waypoints[3]
+
+
+def test_scoped_cancel_and_legacy_wildcard():
+    node = state()
+    node.current = Task(task_id=141, mission_seq_id=57)
+    node.goal_handle = NS(accepted=True, cancel_goal_async=Mock())
+    PipelineDispatcher.cancel(node, Task(task_id=141, mission_seq_id=58, cancel=True))
+    node.goal_handle.cancel_goal_async.assert_not_called()
+    PipelineDispatcher.cancel(node, Task(task_id=141, mission_seq_id=57, cancel=True))
+    node.goal_handle.cancel_goal_async.assert_called_once()
+    PipelineDispatcher.cancel(node, Task(task_id=141, cancel=True))
+    assert node.goal_handle.cancel_goal_async.call_count == 2
+
+
+def test_events_include_sequence_without_changing_task_id():
+    import json
+    node = NS(events=Mock())
+    PipelineDispatcher.emit(node, 'accepted', Task(task_id=141, mission_seq_id=57))
+    data = json.loads(node.events.publish.call_args.args[0].data)
+    assert data == {'event':'accepted', 'task_id':'141', 'mission_seq_id':57, 'cancel':False}
 
 
 def test_multi_point_waits_for_success_before_next_and_stops_on_failure(monkeypatch):

@@ -24,10 +24,11 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import PointCloud2, NavSatFix
+from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
-from task_interfaces.action import AreaSearch, MultiPoint
+from task_interfaces.action import AreaSearch
+from task_interfaces.msg import Task, TaskStatus
 from tf2_ros import Buffer, TransformListener
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from typed_api import TypedAPI
@@ -152,7 +153,14 @@ class Manager(Node):
         self.stopping_at = None
         self.param_future = None
         self.nav = ActionClient(self, NavigateToPose, 'navigate_to_pose')
-        self.gps_task = ActionClient(self, MultiPoint, 'gps_task')
+        self.gps_task_pub = self.create_publisher(Task, 'task', 10)
+        self.gps_task_key = None
+        self.gps_task_deadline = None
+        self.gps_task_status = None
+        self.gps_task_status_at = 0.
+        self.gps_task_seq = uuid.uuid4().int % 255
+        self.create_subscription(TaskStatus, 'robot_task_status', self.on_gps_task_status, 10)
+        self.create_subscription(String, 'task_feedback', self.on_gps_task_event, 10)
         self.area = ActionClient(self, AreaSearch, 'area_search')
         self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.follow = ActionClient(self, FollowPath, 'follow_path')
@@ -373,6 +381,8 @@ class Manager(Node):
         self.backend_state = ''
         self.proc = OwnedLaunch(cmd, self.workspace)
         self.mode, self.active_map, self.source, self.expected_map = mode, active_map, source, expected_map
+        self.gps_task_key = self.gps_task_deadline = self.gps_task_status = None
+        self.gps_task_status_at = 0.
         self.task_state, self.task_id, self.task_message = 'idle', '', 'Launch requested; waiting for readiness'
         self.save_state = 'idle'
         self.progress = {}
@@ -484,18 +494,74 @@ class Manager(Node):
         return self.request_gps_task('single', [number(args, k) for k in
                                      ('latitude', 'longitude', 'altitude')])
 
+    def gps_topic_ready(self):
+        # A subscriber alone does not establish that the dispatcher is alive.
+        return (self.gps_task_pub.get_subscription_count() > 0 and
+                self.gps_task_status is not None and
+                time.monotonic() - self.gps_task_status_at < 3.)
+
+    def on_gps_task_status(self, msg):
+        if not self.running() or self.mode != 'gps_navigation':
+            return
+        self.gps_task_status, self.gps_task_status_at = msg, time.monotonic()
+        if self.gps_task_key and msg.task_id == str(self.gps_task_key[1]) and msg.progress > 0:
+            self.progress = {'progress': int(msg.progress), 'phase': self.task_state}
+
+    def on_gps_task_event(self, msg):
+        if self.gps_task_key is None:
+            return
+        try:
+            event = json.loads(msg.data)
+            key = (int(event['task_id']), int(event['mission_seq_id']))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return
+        if key != self.gps_task_key:
+            return
+        state = event.get('event')
+        message = str(event.get('message', state))
+        if state == 'rejected' and event.get('cancel'):
+            # Rejecting cancellation does not prove the original task ended.
+            self.task_message = 'Cancel rejected: ' + message
+            return
+        if state in ('accepted', 'executing'):
+            if self.task_state == 'canceling':
+                return
+            self.gps_task_deadline = None
+            self.task_state, self.task_message = 'active', message
+            if self.cancel_requested:
+                self.cancel()
+        elif state in ('completed', 'failed', 'rejected'):
+            if state != 'rejected':
+                self.progress = {'progress': 100, 'phase': state}
+            result = ('succeeded' if state == 'completed' else
+                      'rejected' if state == 'rejected' else
+                      'canceled' if message.startswith('canceled:') else 'aborted')
+            self.finish(result, message)
+        elif state == 'ownership_error':
+            self.task_message = 'Task ownership uncertain; stop owned navigation: ' + message
+
     def request_gps_task(self, kind, values):
         self.require_control(movement=True)
         self.require_running()
         self.require_idle()
         if self.mode != 'gps_navigation' or self.fresh_pose() is None or not self.gps_param.service_is_ready():
             raise ValueError('GPS mode/localization/reference not ready')
-        if not self.gps_task.server_is_ready() or not self.nav.server_is_ready() or not self.follow.server_is_ready():
+        if not self.gps_topic_ready() or not self.nav.server_is_ready() or not self.follow.server_is_ready():
             raise ValueError('GPS task pipeline not ready')
-        if kind not in ('single', 'patrol') or not values or len(values) % 3 or (kind == 'single' and len(values) != 3):
+        if self.gps_task_status.progress != 0:
+            raise ValueError('Another ROS task is still active')
+        # Keep the former UI patrol value (ordered multipoint) compatible.
+        ids = {'single': 140, 'patrol_line': 141, 'multi_point': 145, 'patrol': 145}
+        if (kind not in ids or not values or len(values) % 3 or
+                (ids[kind] == 140 and len(values) != 3) or
+                (ids[kind] == 141 and len(values) != 6)):
             raise ValueError('Invalid GPS task type or waypoint count')
+        task_type = ids[kind]
         points = [coordinates(*values[i:i+3]) for i in range(0, len(values), 3)]
-        self.task_id = uuid.uuid4().hex
+        # Task has a uint8 sequence; avoid zero, which legacy cancellation uses as a wildcard.
+        self.gps_task_seq = self.gps_task_seq % 255 + 1
+        seq = self.gps_task_seq
+        self.task_id = str(seq)
         self.cancel_requested = False
         self.task_state, self.task_message = 'checking', 'Reading active GPS reference'
         self.progress = {}
@@ -512,12 +578,16 @@ class Manager(Node):
                     x, y, z = lla_to_enu(*point, *origin)
                     if not all(math.isfinite(v) for v in (x, y, z)) or math.hypot(x, y) > 5000:
                         raise ValueError('GPS request exceeds supported 5 km local projection')
-                if (self.fresh_pose() is None or not self.gps_task.server_is_ready() or
+                if (self.fresh_pose() is None or not self.gps_topic_ready() or
+                        self.gps_task_status.progress != 0 or
                         not self.nav.server_is_ready() or not self.follow.server_is_ready()):
-                    raise ValueError('Localization or GPS task pipeline no longer ready')
-                goal = MultiPoint.Goal(task_id=self.task_id, waypoints=[
-                    NavSatFix(latitude=lat, longitude=lon, altitude=alt) for lat, lon, alt in points])
-                self.dispatch(self.gps_task, goal)
+                    raise ValueError('Localization or GPS task pipeline no longer ready/idle')
+                task = Task(task_id=task_type, mission_seq_id=seq,
+                            waypoints=[value for point in points for value in point])
+                self.gps_task_key = (task_type, seq)
+                self.gps_task_deadline = time.monotonic() + 10.
+                self.task_state, self.task_message = 'sending', 'Waiting for Task acceptance'
+                self.gps_task_pub.publish(task)
             except Exception as exc:
                 self.finish('error', str(exc))
         self.param_future.add_done_callback(checked)
@@ -598,6 +668,7 @@ class Manager(Node):
 
     def finish(self, state, message):
         self._goal_handle = None
+        self.gps_task_key = self.gps_task_deadline = None
         self.task_state, self.task_message = state, message
         self.cancel_requested = False
         if self.stop_requested and self.running() and self.stopping_at is None:
@@ -612,6 +683,17 @@ class Manager(Node):
 
     def cancel(self):
         self.cancel_requested = True
+        if self.gps_task_key is not None:
+            if self.task_state == 'sending':
+                # Wait for acceptance before canceling; ROS topic delivery is asynchronous.
+                return
+            if self.task_state == 'canceling':
+                return
+            task_type, seq = self.gps_task_key
+            self.task_state = 'canceling'
+            self.gps_task_deadline = time.monotonic() + 10.
+            self.gps_task_pub.publish(Task(task_id=task_type, mission_seq_id=seq, cancel=True))
+            return
         if self._goal_handle is not None:
             if self.task_state == 'canceling':
                 return
@@ -742,6 +824,14 @@ class Manager(Node):
 
     def tick(self):
         self.check_localization_clear_timeout()
+        if (self.gps_task_key is not None and self.gps_task_deadline is not None
+                and time.monotonic() >= self.gps_task_deadline):
+            # Missing feedback is not proof of completion. Keep the task slot
+            # locked; an explicitly requested stop may tear down owned navigation.
+            self.task_message = 'Task feedback timeout; stop owned navigation to recover'
+            if self.stop_requested:
+                self.stop_requested = False
+                self.begin_stop()
         if self.proc is not None:
             if self.proc.leader_exited() and self.stopping_at is None:
                 # Launch can exit before a controller/SLAM child does. Keep
@@ -762,7 +852,9 @@ class Manager(Node):
                 self.stop_requested = False
                 self.task_message = 'Owned launch exited: ' + str(rc)
                 # Do not allow a new launch while unresolved ROS requests remain.
-                if self.task_state in BUSY:
+                if self.gps_task_key is not None:
+                    self.finish('aborted', 'Owned navigation exited before Task terminal feedback')
+                elif self.task_state in BUSY:
                     self.cancel_requested = True
             elif self.stopping_at is not None:
                 elapsed = time.monotonic() - self.stopping_at

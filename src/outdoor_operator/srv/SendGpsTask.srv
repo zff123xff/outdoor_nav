@@ -1,7 +1,7 @@
 bool confirmed
-# single or patrol (ordered multi-point; not the legacy two-endpoint patrol).
+# single (140), patrol_line (141), multi_point (145); legacy patrol aliases 145.
 string task_type
-# Double precision [latitude, longitude, altitude] triplets, in order.
+# [latitude, longitude, altitude] triplets; forwarded using public Task float32.
 float64[] waypoints
 ---
 bool success
