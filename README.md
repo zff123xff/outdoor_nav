@@ -17,8 +17,11 @@ bash build.sh
 source install/local_setup.bash
 # 独立启动仿真器，保持 ROS domain、命名空间、GPS 原点与本工作区一致
 bash launch_sim.sh robot_namespace:=robot_1 use_mavros_bridge:=false
-# 或连接实机（需 Go2-W SDK、MID360 和 MAVROS）
+# 或连接实机（在 NX 上先配置 deploy/nx/config.env 并完成 install_nx 构建）
 bash launch_real.sh robot_namespace:=robot_1
+
+# launch_real.sh 默认启用 Foxglove Bridge，直接监听 NX 的 0.0.0.0:8765；
+# 主机上的 Foxglove Studio 连接 ws://<NX_LAN_IP>:8765，不需要 SSH 隧道。
 ```
 
 `use_mavros_bridge:=true` 时仿真入口可启动外部 UE 狗桥，默认仅启用 `dog`；导航工作区不启动仿真器。需要仿真时钟时传 `use_sim_time:=true`，并确认仿真器发布 `/clock`。不要同时启动仿真与实机导航入口。
