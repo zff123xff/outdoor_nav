@@ -30,7 +30,6 @@ def rotation(q):
 
 class ImuPropagation:
     MAX_HORIZON_NS = 250_000_000
-    MAX_GAP_NS = 15_000_000
 
     def __init__(self, stamp, q, velocity, covariance, ba, bg, gravity,
                  acc, gyro, scale, variances):
@@ -53,8 +52,10 @@ class ImuPropagation:
 
     def advance(self, stamp, acc, gyro):
         dt_ns = stamp - self.stamp
-        if not 0 < dt_ns <= self.MAX_GAP_NS or stamp-self.start > self.MAX_HORIZON_NS:
-            raise ValueError('IMU gap or LIO posterior too old')
+        if dt_ns <= 0:
+            raise ValueError('IMU stamp must increase')
+        if stamp-self.start > self.MAX_HORIZON_NS:
+            raise ValueError('LIO posterior too old')
         acc, gyro = np.asarray(acc, dtype=float), np.asarray(gyro, dtype=float)
         if not np.all(np.isfinite(acc)) or not np.all(np.isfinite(gyro)):
             raise ValueError('nonfinite IMU')
