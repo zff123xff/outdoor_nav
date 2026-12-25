@@ -95,7 +95,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   useEffect(()=>{
     setRoadGps(selectedRoadGps?{latitude:String(selectedRoadGps.latitude),longitude:String(selectedRoadGps.longitude),altitude:String(selectedRoadGps.altitude)}:{latitude:"",longitude:"",altitude:""});
   },[roadState?.directory,selectedRoadNode,selectedRoadGps?.latitude,selectedRoadGps?.longitude,selectedRoadGps?.altitude]);
-  const roadView=useRef({tab:"",directory:""});
+  const roadView=useRef({tab:"",directory:"",gpsReference:false});
   const lastMarker=useRef<number|undefined>();
   const nativeVariables=useRef<{road:unknown;general:unknown;gps:unknown}>({road:undefined,general:undefined,gps:undefined});
   const [roadPickFeedback,setRoadPickFeedback]=useState("等待 3D 选中事件");
@@ -215,7 +215,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     if(gpsSelected&&!gpsPoints?.points.some(p=>p.id===gpsSelected))resetGpsPoint();
   },[gpsPoints,gpsSelected]);
   useEffect(()=>{setGpsChecked([]);},[gpsPoints?.directory,gpsPoints?.filename]);
-  useLayoutEffect(()=>{roadView.current={tab,directory:mapDirectory};},[tab,mapDirectory]);
+  useLayoutEffect(()=>{roadView.current={tab,directory:mapDirectory,gpsReference:tab==="navigation"&&mode==="gps_navigation"&&gpsPlannerMode==="road"&&!status.mode_running};},[tab,mapDirectory,mode,gpsPlannerMode,status.mode_running]);
 
   useLayoutEffect(()=>{
     context.subscribe([{topic:"/"+ns+"/manager/status"},{topic:"/"+ns+"/manager/log"},{topic:"/"+ns+"/backend_status"},{topic:"/"+ns+"/operator/selection"},{topic:"/"+ns+"/operator/road_network_state"},{topic:"/"+ns+"/operator/gps_points_state"}]);
@@ -269,7 +269,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           }
           const road=latestRoad.current;
           const view=roadView.current;
-          if(view.tab==="road"&&(dedicatedChanged||generalChanged)){
+          if((view.tab==="road"||view.gpsReference)&&(dedicatedChanged||generalChanged)){
             // Prefer the topic-specific variable when both change. Keep the
             // native default as a fallback for existing user layouts.
             const raw=dedicatedChanged&&roadValue!=null?roadValue:generalValue;
@@ -290,7 +290,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
               // Do not overwrite the native selection variable before sending
               // the command: the 3D inspector owns that variable.
               void queueRoad(async()=>{
-                const response=await callService("edit_road_network",{relative_directory:directory,operation:"select_marker",mode:"",marker_id:id});
+                const response=await callService("edit_road_network",{relative_directory:directory,operation:view.gpsReference?"select_reference_node":"select_marker",mode:"",marker_id:id});
                 if(!response.success)throw new Error(response.message);
                 setRoadPickFeedback("3D 路网 ID "+id+" · 已处理");
                 setMessage(response.message);
@@ -377,7 +377,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     const deadline=Date.now()+90000;
     while(Date.now()<deadline){
       const result=await callService("preview_map",{relative_directory:directory,pcd_path:file,
-        gps_reference_origin:mode==="gps_navigation"&&gpsPlannerMode==="road"});
+        gps_reference_origin:mode==="network_nav"||(mode==="gps_navigation"&&gpsPlannerMode==="road")});
       if(!result.success)throw new Error(result.message);
       if(result.ready){setMessage(result.message+" · "+result.points+" 点");return;}
       await new Promise<void>(resolve=>setTimeout(resolve,300));
@@ -860,7 +860,22 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             {roadState.gps_alignment_error&&" · "+roadState.gps_alignment_error}
             {roadState.dirty&&" · 未保存"}
           </div>}
-          <button style={styles.button} disabled={busy||running} onClick={()=>setTab("road")}>编辑 GPS 参考节点</button>
+          <div style={styles.muted}>{roadReady?"在右侧 3D 面板 Select 路网节点，然后输入经纬高。":"先预览所选 PCD，加载对应路网。没有路网可进入路网拓扑新建。"} </div>
+          {roadReady&&selectedRoadNode!==undefined&&<div style={styles.row}>
+            <span>节点 {selectedRoadNode}</span>
+            {([["latitude","纬度"],["longitude","经度"],["altitude","高度 (m)"]] as const).map(([key,label])=><label key={key} style={styles.field}>{label}
+              <input style={styles.input} value={roadGps[key]} disabled={busy||!writable} onChange={e=>setRoadGps(old=>({...old,[key]:e.target.value}))}/></label>)}
+          </div>}
+          <div style={styles.row}>
+            <button style={styles.button} disabled={busy||!writable||!roadReady||selectedRoadNode===undefined} onClick={setRoadGpsReference}>添加 / 更新参考节点</button>
+            <button style={styles.button} disabled={busy||!writable||!roadReady||!selectedRoadGps} onClick={()=>void roadEdit("remove_gps_reference",JSON.stringify({node_id:selectedRoadNode}))}>删除参考节点</button>
+            <button style={{...styles.button,...styles.primary}} disabled={busy||!writable||!roadReady||!roadState?.dirty} onClick={()=>void saveRoadNetwork()}>保存 net.yaml</button>
+            <button style={styles.button} disabled={busy||running} onClick={()=>setTab("road")}>编辑路网拓扑</button>
+          </div>
+          <div style={{maxHeight:120,overflow:"auto"}}>
+            {roadReady&&roadState?.gps_references?.map((r,i)=><div key={r.node_id}>节点 {r.node_id}{i===0?"（原点）":""} · {r.latitude.toFixed(8)}, {r.longitude.toFixed(8)}, {r.altitude.toFixed(3)} m</div>)}
+          </div>
+          <div style={styles.muted}>{roadPickFeedback}</div>
         </div>}
         <details><summary>高级：手动地图路径 / 地图编辑目录</summary>
           <div style={styles.row}>

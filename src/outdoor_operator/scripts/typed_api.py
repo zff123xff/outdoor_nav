@@ -315,6 +315,16 @@ class TypedAPI:
                 editor.selected = None
             elif req.operation == 'select_marker':
                 road.select_marker(req.marker_id)
+            elif req.operation == 'select_reference_node':
+                # GPS panel selection must never trigger a leftover topology
+                # connect/delete/move command from the road editor.
+                if self.m.running() or not road.state()['previewed']:
+                    raise ValueError('Stop navigation and preview the current PCD first')
+                kind, node = road.ids.resolve(req.marker_id)
+                if kind != 'node':
+                    raise ValueError('Select a road node, not an edge')
+                editor.set_mode('select')
+                editor.select_object(kind, node)
             elif req.operation in ('delete_node','delete_edge'):
                 res.message = editor.delete_or_arm(req.operation.split('_')[1])
             elif req.operation == 'delete':
@@ -358,8 +368,9 @@ class TypedAPI:
         road = self.m.road_network.editor
         if road.directory != d and road.dirty:
             raise ValueError('路网尚未保存；请保存或放弃后切换地图')
-        gps_reference_origin = (self.m.source == 'gps_road' if self.m.running()
-                                else req.gps_reference_origin)
+        gps_reference_origin = ((self.m.source == 'gps_road' or
+                                 (self.m.mode == 'network_nav' and self.m.source == 'pcd'))
+                                if self.m.running() else req.gps_reference_origin)
         ready,points=self.m.map_preview.request(d,path,gps_reference_origin)
         res.ready=ready
         res.points=points

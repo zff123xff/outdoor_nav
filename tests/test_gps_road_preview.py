@@ -23,6 +23,10 @@ class PreviewContract(unittest.TestCase):
         p = SimpleNamespace(m=SimpleNamespace(frame='robot_1/map', running=lambda: False),
                             frame='robot_1/operator_preview', gps_reference_origin=True)
         p.publish_anchor = lambda transform: setattr(p, 'map_from_preview', transform)
+        # LiDAR preview with no topology/reference stays at original map origin.
+        scope['sync_anchor'](p)
+        self.assertEqual(p.map_from_preview, (0., 0., 0., 0.))
+        self.assertIsNone(p.gps_origin)
         graph = SimpleNamespace(gps_references={7: ['7', '30', '120', '8']},
                                 nodes={7: ['7','0','0','12','-5','2','nan','nan','nan']})
         scope['sync_anchor'](p, graph)

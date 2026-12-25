@@ -409,7 +409,8 @@ class Manager(Node):
         self.gps_road_alignment = gps_road_alignment
         if self.map_preview.file and expected_map and self.workspace / self.map_preview.file != expected_map:
             self.map_preview.clear()
-        self.map_preview.set_gps_reference_origin(source == 'gps_road')
+        self.map_preview.set_gps_reference_origin(source == 'gps_road' or
+                                                  (mode == 'network_nav' and source == 'pcd'))
         self.gps_task_key = self.gps_task_deadline = self.gps_task_status = None
         self.gps_task_status_at = 0.
         self.task_state, self.task_id, self.task_message = 'idle', '', 'Launch requested; waiting for readiness'

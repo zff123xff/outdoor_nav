@@ -123,8 +123,9 @@ g++ -std=c++17 -O2 \
 ### GPS + PCD road navigation
 
 In Outdoor Nav Studio, select GPS navigation and the road + Omni A* option.
-Select/preview a PCD directory and edit/save at least two GPS reference nodes
-in its net.yaml. The first saved reference provides the GPS ENU origin; all
+Select/preview a PCD directory and use the GPS panel to select existing
+road nodes in 3D, add/update/delete their geographic references, and save
+at least two GPS reference nodes in its net.yaml. The first saved reference provides the GPS ENU origin; all
 references fit a unit-scale rotation constrained to map the first reference
 node exactly to ENU (0,0,0). The original map coordinate system remains unchanged.
 Check RMS and maximum error across reference nodes in the launch log.
@@ -151,3 +152,5 @@ Direct launch (hardware must already be running):
 
 Ordinary GPS navigation continues to use the straight planner when road mode is
 not selected. Road graph edits require a restart to apply a new alignment.
+
+LiDAR PCD previews also use the optional first GPS reference for display if available. With no graph or no GPS reference they retain the original map origin. This never changes LiDAR localization or road-planning map coordinates.
