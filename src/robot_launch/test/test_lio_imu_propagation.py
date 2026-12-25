@@ -41,8 +41,14 @@ class TestPropagation(unittest.TestCase):
         np.testing.assert_allclose(rotation(matrix_quat(rotation(q))),rotation(q),atol=1e-10)
         self.assertGreater(np.linalg.eigvalsh(C).min(),0)
 
-    def test_invalid_gap_duplicate_horizon(self):
-        for offset in [0,-1,16_000_000]:
+    def test_variable_imu_intervals(self):
+        p = seed(acc=[2,0,9.81])
+        for offset in [5_000_000, 21_049_000, 78_752_000, 250_000_000]:
+            p.advance(p.start+offset,[2,0,9.81],[0,0,0])
+        np.testing.assert_allclose(p.observation()[1],[.5,0,0],atol=1e-10)
+
+    def test_invalid_duplicate_horizon(self):
+        for offset in [0,-1]:
             p = seed()
             with self.assertRaises(ValueError):
                 p.advance(p.start+offset,[0,0,9.81],[0,0,0])
