@@ -49,6 +49,10 @@ source "$nx_env"
 
 namespace="${ROBOT_NAMESPACE:-robot_1}"
 fcu_url="${FCU_URL:-/dev/ttyACM0:230400}"
+for arg in "$@"; do
+    [[ "$arg" == robot_namespace:=* ]] && namespace="${arg#robot_namespace:=}"
+    [[ "$arg" == fcu_url:=* ]] && fcu_url="${arg#fcu_url:=}"
+done
 
 has_namespace=false
 has_fcu_url=false
