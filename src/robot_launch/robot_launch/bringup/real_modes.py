@@ -49,7 +49,7 @@ MODES = {
             Component('nav2_input_bridge', 'sole reliable odom and odom -> base_link TF; GPS goal conversion'),
             Component('GPS auxiliary cloud (fast_lio_gps)', 'consume the hardware-owned cloud; does not control the auxiliary process', switch='use_gps_lio_cloud'),
             Component('lidar_deskew', 'FCU odometry motion compensation when hardware LIO cloud is not selected; real mode only, configurable in YAML', switch='!use_gps_lio_cloud'),
-            Component('gps_origin_alignment', 'read FCU EKF origin; align to navigation reference without FCU writes', switch='use_auto_origin'),
+            Component('gps_origin_alignment', 'request YAML FCU EKF origin once; align actual readback', switch='use_auto_origin'),
             Component('straight_planner', 'NavigateToPose -> FollowPath'),
             Component('pipeline_dispatcher', 'legacy task admission and dispatch'),
             Component('point_goal_executor + patrol_node + multi_point_executor', 'legacy 140/141/145 primitives'),

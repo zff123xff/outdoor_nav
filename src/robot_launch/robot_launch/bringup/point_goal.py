@@ -29,7 +29,7 @@ def generate_launch_description():
     declare_use_auto_origin = DeclareLaunchArgument(
         "use_auto_origin",
         default_value="true",
-        description="Read-only FCU-to-navigation origin alignment (false only for already aligned simulation odometry).",
+        description="Request YAML FCU origin once, then align from actual readback (false for already aligned simulation odometry).",
     )
     declare_mqtt = DeclareLaunchArgument(
         "mqtt", default_value="false",

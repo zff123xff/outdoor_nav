@@ -31,6 +31,7 @@ int64_t steadyNowNs()
 
 constexpr double kOdomGracePeriodS = 3.0;    // silence before the first complaint
 constexpr double kOdomLogPeriodS = 10.0;     // repeat interval of the complaint
+constexpr int64_t kOriginWriteWaitNs = 5000000000LL;  // hardware origin poll interval
 
 std::string durabilityName(rclcpp::DurabilityPolicy p)
 {
@@ -372,8 +373,13 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
     }
     gps_origin_ready_pub_ = create_publisher<std_msgs::msg::Bool>(
       "navigation/gps_origin_ready", rclcpp::QoS(1).reliable().transient_local());
+    // Request the YAML reference once, before exposing navigation odometry.
+    // Subscribe volatile so a retained pre-start origin is not treated as a
+    // readback of the write. The hardware origin poller supplies new reports.
+    fcu_origin_set_pub_ = create_publisher<geographic_msgs::msg::GeoPointStamped>(
+      "mavros/set_gp_origin", rclcpp::QoS(1).reliable().durability_volatile());
     fcu_origin_sub_ = create_subscription<geographic_msgs::msg::GeoPointStamped>(
-      "mavros/gp_origin", rclcpp::QoS(1).reliable().transient_local(),
+      "mavros/gp_origin", rclcpp::QoS(1).reliable().durability_volatile(),
       std::bind(&InputBridgeNode::onFcuOrigin, this, std::placeholders::_1));
     fcu_state_sub_ = create_subscription<mavros_msgs::msg::State>(
       "mavros/state", rclcpp::SensorDataQoS(),
@@ -763,22 +769,43 @@ void InputBridgeNode::onFcuState(const mavros_msgs::msg::State::SharedPtr msg)
 void InputBridgeNode::onFcuOrigin(const geographic_msgs::msg::GeoPointStamped::SharedPtr msg)
 {
   const GpsReference received{msg->position.latitude, msg->position.longitude, msg->position.altitude};
-  if (!received.valid() || !fcu_connected_ || gps_origin_fault_ ||
+  if (!received.valid() || !fcu_connected_ || gps_origin_fault_ || fcu_origin_set_ns_ == 0 ||
     steadyNowNs() - fcu_state_ns_ > gps_fcu_timeout_s_ * 1e9) {return;}
-  // The FCU EKF origin is a fixed geographic reference, not a dynamic
-  // odometry observation. Its stamp can be zero or predate navigation startup.
-  // Keep the heartbeat, numeric validity and origin-change checks independent.
+  // Fixed origin reports need no observation timestamp. Once aligned, later
+  // reports are diagnostic only; never rebase or resend SET during navigation.
   if (fcu_origin_valid_) {
     if (std::abs(received.latitude - fcu_origin_.latitude) > 1e-7 ||
       std::abs(received.longitude - fcu_origin_.longitude) > 1e-7 ||
       std::abs(received.altitude - fcu_origin_.altitude) > 0.05)
     {
-      faultGpsOrigin("FCU EKF origin changed");
+      const auto delta = project_gps(received, fcu_origin_);
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+        "FCU EKF origin changed: initial [%.8f %.8f %.3f], received [%.8f %.8f %.3f], "
+        "delta ENU [%.3f %.3f %.3f] m; retaining startup alignment without fault latch",
+        fcu_origin_.latitude, fcu_origin_.longitude, fcu_origin_.altitude,
+        received.latitude, received.longitude, received.altitude,
+        delta.east, delta.north, delta.up);
     }
     return;
   }
+  const GpsReference reference{origin_lat_, origin_lon_, origin_alt_};
+  const auto delta = project_gps(received, reference);
+  // MAVLink origin fields are quantized. Allow a small readback tolerance.
+  const bool matches = std::hypot(delta.east, delta.north) <= 0.05 &&
+    std::abs(delta.up) <= 0.05;
+  // Some FCUs refuse to replace an established EKF origin. Allow a complete
+  // origin polling interval for the write to take effect; then use the actual
+  // reported origin rather than falsely assuming the write succeeded.
+  if (!matches && steadyNowNs() - fcu_origin_set_ns_ < kOriginWriteWaitNs) {return;}
+  if (matches) {
+    RCLCPP_INFO(get_logger(), "FCU EKF origin matches requested YAML reference");
+  } else {
+    RCLCPP_WARN(get_logger(),
+      "FCU EKF origin write not confirmed; aligning actual readback (offset ENU [%.3f %.3f %.3f] m)",
+      delta.east, delta.north, delta.up);
+  }
   try {
-    gps_rebase_ = GpsRebase::between(received, {origin_lat_, origin_lon_, origin_alt_});
+    gps_rebase_ = GpsRebase::between(received, reference);
     fcu_origin_ = received;
     fcu_origin_valid_ = true;
     RCLCPP_INFO(get_logger(),
@@ -796,6 +823,22 @@ void InputBridgeNode::checkGpsOrigin()
   if (!fcu_connected_ || steadyNowNs() - fcu_state_ns_ > gps_fcu_timeout_s_ * 1e9) {
     if (gps_odom_started_) {faultGpsOrigin("FCU state heartbeat expired");}
     else {fcu_origin_valid_ = false;}
+  }
+  if (!gps_origin_fault_ && fcu_connected_ &&
+    steadyNowNs() - fcu_state_ns_ <= gps_fcu_timeout_s_ * 1e9 &&
+    fcu_origin_set_ns_ == 0 && fcu_origin_set_pub_->get_subscription_count() > 0)
+  {
+    geographic_msgs::msg::GeoPointStamped requested;
+    requested.header.stamp = now();
+    requested.header.frame_id = goal_output_frame_;
+    requested.position.latitude = origin_lat_;
+    requested.position.longitude = origin_lon_;
+    requested.position.altitude = origin_alt_;
+    fcu_origin_set_pub_->publish(requested);
+    fcu_origin_set_ns_ = steadyNowNs();
+    RCLCPP_INFO(get_logger(),
+      "Requested FCU EKF origin from YAML [%.8f %.8f %.3f]; waiting for readback",
+      origin_lat_, origin_lon_, origin_alt_);
   }
   const bool fresh = gps_odom_started_ &&
     steadyNowNs() - last_odom_ns_.load(std::memory_order_relaxed) <= odom_max_age_s_ * 1e9;

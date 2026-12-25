@@ -133,6 +133,7 @@ private:
   bool rebase_gps_odom_{false};
   bool fcu_connected_{false};
   bool fcu_origin_valid_{false};
+  int64_t fcu_origin_set_ns_{0};  // One write request per GPS navigation session.
   bool gps_origin_fault_{false};
   bool gps_origin_ready_{false};
   bool gps_odom_started_{false};
@@ -144,6 +145,7 @@ private:
   double gps_fcu_timeout_s_{3.0};
   double gps_odom_jump_m_{5.0};
   rclcpp::Subscription<geographic_msgs::msg::GeoPointStamped>::SharedPtr fcu_origin_sub_;
+  rclcpp::Publisher<geographic_msgs::msg::GeoPointStamped>::SharedPtr fcu_origin_set_pub_;
   rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr fcu_state_sub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr gps_origin_ready_pub_;
   rclcpp::TimerBase::SharedPtr gps_origin_timer_;
