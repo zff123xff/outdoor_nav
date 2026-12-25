@@ -157,8 +157,9 @@ class Manager(Node):
         self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.follow = ActionClient(self, FollowPath, 'follow_path')
         self.save_client = self.create_client(Trigger, 'optimize_and_save_map')
-        self.clear_localization_client = self.create_client(Trigger, 'lio_backend/clear_localization')
+        self.clear_localization_client = self.create_client(Trigger, 'clear_localization')
         self.localization_clear_future = None
+        self.localization_clear_deadline = None
         self.map_param = self.create_client(GetParameters, 'lio_backend/get_parameters')
         self.grid_param = self.create_client(GetParameters, 'map_server/get_parameters')
         self.gps_param = self.create_client(GetParameters, 'nav2_input_bridge/get_parameters')
@@ -186,6 +187,8 @@ class Manager(Node):
         self.ready, self.ready_at = bool(msg.data), time.monotonic()
 
     def on_backend(self, msg):
+        if self.proc is None or self.stopping_at is not None:
+            return
         self.backend_state = msg.data
         if self.source == 'pcd' and self.initial_pending:
             if msg.data == 'relocalization_in_progress':
@@ -207,7 +210,7 @@ class Manager(Node):
         return self.proc is not None and not self.proc.leader_exited()
 
     def fresh_pose(self):
-        if (not self.running() or self.stopping_at is not None or not self.ready or self.initial_pending
+        if (not self.running() or self.stopping_at is not None or self.stop_requested or not self.ready or self.initial_pending
                 or time.monotonic() - self.ready_at > .5):
             return None
         try:
@@ -233,7 +236,7 @@ class Manager(Node):
                     task_id=self.task_id, task_state=self.task_state, message=self.task_message,
                     progress=self.progress, save_state=self.save_state,
                     save_service_ready=self.save_client.service_is_ready(),
-                    stopping=self.stopping_at is not None,
+                    stopping=self.stopping_at is not None or self.stop_requested,
                     external_nodes=self.external_navigation(),
                     preview_directory=self.map_preview.directory,
                     preview_pcd=self.map_preview.file,
@@ -250,7 +253,7 @@ class Manager(Node):
         return any(e.node_name == 'amcl' for e in endpoints)
 
     def initial_pose_ready(self):
-        return (self.running() and self.stopping_at is None and self.expected_map is not None and self.task_state not in BUSY
+        return (self.running() and self.stopping_at is None and not self.stop_requested and self.expected_map is not None and self.task_state not in BUSY
                 and self.initial_pose_ready_for_publish())
 
     def external_navigation(self):
@@ -657,46 +660,66 @@ class Manager(Node):
         if self.proc is not None and self.stopping_at is None:
             self.stopping_at = time.monotonic()
             self.ready = False
+            # Invalidate before canceling: a queued response from an old launch
+            # must never stop a subsequently started navigation mode.
+            future, self.localization_clear_future = self.localization_clear_future, None
+            self.localization_clear_deadline = None
+            if future is not None and not future.done():
+                future.cancel()
             self.proc.send(signal.SIGINT)
             self.task_message = 'Stopping manager-owned launch group'
 
+    def finish_localization_clear(self, warning=None):
+        if warning:
+            self.get_logger().warning(warning + '; stopping owned navigation anyway')
+        else:
+            self.backend_state = 'localization_cleared'
+        self.stop_requested = False
+        self.begin_stop()
+        if warning:
+            self.task_message += '; ' + warning
+
     def request_stop_stack(self):
-        # Revoke the committed PCD localization correction before stopping.
-        # If revocation fails, keep the stack alive so the operator can retry.
+        if self.proc is None or self.stopping_at is not None:
+            return
+        # Revoke the PCD correction if possible, but never make shutdown
+        # depend on an optional service owned by the very stack being stopped.
         if self.mode == 'network_nav' and self.source == 'pcd':
+            self.stop_requested = True
+            self.ready = False
             if self.localization_clear_future is not None:
                 return
             if not self.clear_localization_client.service_is_ready():
-                self.stop_requested = False
-                self.task_message = 'Stop blocked: LIO clear_localization service is unavailable'
+                self.finish_localization_clear('LIO clear_localization service unavailable')
                 return
-            self.stop_requested = True
             try:
                 future = self.clear_localization_client.call_async(Trigger.Request())
                 self.localization_clear_future = future
+                self.localization_clear_deadline = time.monotonic() + 2.0
             except Exception as exc:
-                self.stop_requested = False
-                self.task_message = 'Stop blocked: failed to request localization clear: ' + str(exc)
+                self.finish_localization_clear('Failed to request localization clear: ' + str(exc))
                 return
+            self.task_message = 'Stopping: clearing LIO localization (up to 2 s)'
 
             def cleared(result_future):
+                if self.localization_clear_future is not result_future:
+                    return
                 self.localization_clear_future = None
+                self.localization_clear_deadline = None
                 try:
                     result = result_future.result()
-                    if not result.success:
-                        self.stop_requested = False
-                        self.task_message = 'Stop blocked: localization clear failed: ' + result.message
-                        return
-                    self.backend_state = 'localization_cleared'
-                    self.task_message = result.message
-                    self.stop_requested = False
-                    self.begin_stop()
+                    warning = None if result.success else 'Localization clear failed: ' + result.message
                 except Exception as exc:
-                    self.stop_requested = False
-                    self.task_message = 'Stop blocked: localization clear response failed: ' + str(exc)
+                    warning = 'Localization clear response failed: ' + str(exc)
+                self.finish_localization_clear(warning)
             future.add_done_callback(cleared)
             return
         self.begin_stop()
+
+    def check_localization_clear_timeout(self):
+        if (self.localization_clear_deadline is not None
+                and time.monotonic() >= self.localization_clear_deadline):
+            self.finish_localization_clear('LIO clear_localization timed out after 2 s')
 
     def stop(self, discard=False):
         self.require_control()
@@ -718,6 +741,7 @@ class Manager(Node):
             self.request_stop_stack()
 
     def tick(self):
+        self.check_localization_clear_timeout()
         if self.proc is not None:
             if self.proc.leader_exited() and self.stopping_at is None:
                 # Launch can exit before a controller/SLAM child does. Keep
@@ -731,7 +755,9 @@ class Manager(Node):
                 self.initial_pending = False
                 self.initial_seen = False
                 self.initial_stamp = 0
-                self.ready = False
+                self.ready, self.ready_at = False, 0.
+                self.backend_state = ''
+                self.costmap, self.costmap_at = None, 0.
                 self.stopping_at = None
                 self.stop_requested = False
                 self.task_message = 'Owned launch exited: ' + str(rc)
