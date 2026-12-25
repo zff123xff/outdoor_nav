@@ -24,6 +24,24 @@ int main()
   const auto shifted = alignment.apply({target_in_fcu.east + 10, target_in_fcu.north, target_in_fcu.up + 2});
   assert(std::abs(std::hypot(shifted.east, shifted.north) - 10.0) < 1e-8);
   assert(std::abs(shifted.up - 2.0) < 1e-9);
+  // A changed report alone does not rebase; raw coordinates must shift
+  // consistently, regardless of which message arrives first.
+  const GpsReference moved_origin{nav.latitude + 0.0001, nav.longitude - 0.0001, nav.altitude + 4.0};
+  const auto moved_alignment = GpsRebase::between(moved_origin, nav);
+  const auto before = EnuPoint{0.25, -0.5, -0.1};
+  const auto c = std::cos(moved_alignment.yaw), s = std::sin(moved_alignment.yaw);
+  const double dx = before.east - moved_alignment.translation.east;
+  const double dy = before.north - moved_alignment.translation.north;
+  const EnuPoint after{c * dx + s * dy, -s * dx + c * dy,
+    before.up - moved_alignment.translation.up};
+  const auto active = GpsRebase::between(nav, nav);
+  assert(!confirms_origin_change(active, moved_alignment, before, before, 0.5));
+  assert(confirms_origin_change(active, moved_alignment, before, after, 0.5));
+  assert(!confirms_origin_change(active, moved_alignment, before, {10.25, -0.5, -0.1}, 0.5));
+  assert(gps_supports_origin_change(active, moved_alignment, after, before, 1.3));
+  assert(!gps_supports_origin_change(active, moved_alignment, before, before, 1.3));
+  assert(!gps_supports_origin_change(active, moved_alignment, after, before, 100.0));
+  assert(!gps_supports_origin_change(active, moved_alignment, after, before, NAN));
   const auto dateline = GpsRebase::between({0.0, 179.99, 4.0}, {0.0, -179.99, 5.0});
   assert(std::abs(dateline.translation.east + 2226.3898159) < 0.001);
   // Separations beyond the former 5 km gate are accepted. The reference

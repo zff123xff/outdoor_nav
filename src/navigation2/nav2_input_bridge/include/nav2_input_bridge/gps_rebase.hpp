@@ -72,5 +72,41 @@ struct GpsRebase
       translation.up + point.up};
   }
 };
+// A change in the reported origin alone is not proof that the FCU
+// has rebased its local position. Compare both hypotheses in navigation ENU
+// against the last accepted pose. Require a clear improvement and physical
+// continuity, rather than treating a new gp_origin as a position measurement.
+inline bool confirms_origin_change(
+  const GpsRebase & active, const GpsRebase & candidate,
+  const EnuPoint & previous_raw, const EnuPoint & current_raw,
+  double max_motion_m)
+{
+  const auto previous = active.apply(previous_raw);
+  const auto old_pose = active.apply(current_raw);
+  const auto new_pose = candidate.apply(current_raw);
+  const auto distance = [](const EnuPoint & a, const EnuPoint & b) {
+      return std::hypot(std::hypot(a.east - b.east, a.north - b.north), a.up - b.up);
+    };
+  const double old_error = distance(old_pose, previous);
+  const double new_error = distance(new_pose, previous);
+  return new_error <= max_motion_m && old_error > max_motion_m &&
+         old_error - new_error > 0.05;
+}
+// For a late origin report (raw odom may have already switched), a fresh
+// global fix can corroborate which horizontal origin fits. Never use its
+// altitude: FCU local vertical origin need not match global altitude.
+inline bool gps_supports_origin_change(
+  const GpsRebase & active, const GpsRebase & candidate,
+  const EnuPoint & raw, const EnuPoint & global, double sigma_m)
+{
+  if (!std::isfinite(sigma_m) || sigma_m <= 0.0) {return false;}
+  const auto old_pose = active.apply(raw);
+  const auto new_pose = candidate.apply(raw);
+  const double old_error = std::hypot(old_pose.east - global.east, old_pose.north - global.north);
+  const double new_error = std::hypot(new_pose.east - global.east, new_pose.north - global.north);
+  const double tolerance = std::max(0.5, 2.0 * sigma_m);
+  return new_error <= tolerance && old_error > tolerance &&
+         old_error - new_error > tolerance;
+}
 }  // namespace nav2_input_bridge
 #endif

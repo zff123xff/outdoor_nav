@@ -1,5 +1,6 @@
 """Isolated synthetic origin/odom test. No controller or hardware is launched."""
 import os
+import math
 import subprocess
 import time
 import uuid
@@ -11,6 +12,7 @@ from mavros_msgs.msg import State
 from nav_msgs.msg import Odometry
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Bool
+from sensor_msgs.msg import NavSatFix
 from tf2_msgs.msg import TFMessage
 
 
@@ -34,6 +36,7 @@ def test_gps_rebase(origin_stamp, accepts_write):
     origin = node.create_publisher(GeoPointStamped, 'mavros/gp_origin', latched)
     node.create_subscription(GeoPointStamped, 'mavros/set_gp_origin', origin_requests.append, 10)
     raw = node.create_publisher(Odometry, 'mavros/odom', 10)
+    global_fix = node.create_publisher(NavSatFix, 'mavros/global_position/global', 10)
     process = subprocess.Popen([
         executable, '--ros-args', '-r', '__ns:=/' + ns,
         '-r', '/tf:=/' + ns + '/tf', '-r', '/tf_static:=/' + ns + '/tf_static',
@@ -54,7 +57,7 @@ def test_gps_rebase(origin_stamp, accepts_write):
                 return True
         return False
 
-    def send_origin(changed=False):
+    def send_origin(changed=False, small=False):
         msg = GeoPointStamped()
         if origin_stamp == 'fresh':
             msg.header.stamp = node.get_clock().now().to_msg()
@@ -65,12 +68,12 @@ def test_gps_rebase(origin_stamp, accepts_write):
             lat, lon, alt = 30.8135548, 120.8344549, 9.0
         else:
             lat, lon, alt = 30.7939518, 120.8104288, 9.66429405266946
-        msg.position.latitude = lat + (0.001 if changed else 0)
+        msg.position.latitude = lat + (0.00003 if small else 0.001 if changed else 0)
         msg.position.longitude = lon
         msg.position.altitude = alt
         origin.publish(msg)
 
-    def send_raw(stale=False, jump=False):
+    def send_raw(stale=False, jump=False, rebased=False, small=False):
         msg = Odometry()
         msg.header.stamp = node.get_clock().now().to_msg()
         if stale:
@@ -82,7 +85,7 @@ def test_gps_rebase(origin_stamp, accepts_write):
         else:
             x, y, z = 2297.391357421875, 2182.172119140625, -0.72
         msg.pose.pose.position.x = x + (10.0 if jump else 0.0)
-        msg.pose.pose.position.y = y
+        msg.pose.pose.position.y = y - (3.339584724 if small else 111.319490793 if rebased else 0.0)
         msg.pose.pose.position.z = z
         msg.pose.pose.orientation.w = 1.0
         msg.twist.twist.linear.x = 0.25
@@ -126,8 +129,7 @@ def test_gps_rebase(origin_stamp, accepts_write):
         wait(lambda: False, 0.2)
         count = len(odoms)
         assert not wait(lambda: len(odoms) > count, 0.3, lambda: send_raw(stale=True))
-        # Changed origin reports neither rebase nor permanently revoke the
-        # fixed session alignment. Keep publishing raw odometry and heartbeat.
+        # A report-only change must not rebase the odometry. Continue publishing.
         count = len(odoms)
         def changed_sample():
             state.publish(State(connected=True))
@@ -140,12 +142,73 @@ def test_gps_rebase(origin_stamp, accepts_write):
         assert abs(p.y - expected[1]) < 0.001
         assert abs(p.z - expected[2]) < 0.001
         assert len(origin_requests) == 1  # no repeated write during navigation
-        # An actual raw odometry jump must still fault and stay latched.
+        # Origin first, then the local position switches to the new reference.
+        count = len(odoms)
+        def switched_sample():
+            state.publish(State(connected=True))
+            send_origin(True)
+            send_raw(rebased=True)
+        wait(lambda: False, 0.5, switched_sample)
+        assert len(odoms) > count and ready[-1].data
+        p = odoms[-1].pose.pose.position
+        assert abs(p.x - expected[0]) < 0.01
+        assert abs(p.y - expected[1]) < 0.01
+        assert abs(p.z - expected[2]) < 0.001
+
+        # Local position first, then the matching origin report. The bridge
+        # pauses invalid output while the poller catches up, then recovers.
+        def raw_first():
+            state.publish(State(connected=True))
+            send_raw()
+        assert wait(lambda: ready and not ready[-1].data, publish=raw_first)
+        wait(lambda: False, 0.2, raw_first)
+        count = len(odoms)
+        assert wait(lambda: ready[-1].data and len(odoms) > count, publish=sample)
+        p = odoms[-1].pose.pose.position
+        assert abs(p.x - expected[0]) < 0.001
+        assert abs(p.y - expected[1]) < 0.001
+        assert abs(p.z - expected[2]) < 0.001
+        assert len(origin_requests) == 1
+
+        # A sub-threshold shift can have already been published before the
+        # poller notices it. Fresh accurate global fixes can corroborate the
+        # new origin (without using their altitude or replacing raw odom).
+        def small_raw_first():
+            state.publish(State(connected=True))
+            send_raw(small=True)
+        wait(lambda: False, 0.3, small_raw_first)
+        assert abs(odoms[-1].pose.pose.position.y - expected[1]) > 3.0
+
+        def late_report():
+            state.publish(State(connected=True))
+            send_origin(small=True)
+            send_raw(small=True)
+            fix = NavSatFix()
+            fix.header.stamp = node.get_clock().now().to_msg()
+            fix.status.status = 0
+            fix.latitude = 30.8135548 + math.degrees(expected[1] / 6378137.0)
+            fix.longitude = 120.8344549 + math.degrees(
+                expected[0] / (6378137.0 * math.cos(math.radians(30.8135548))))
+            fix.altitude = 99.0  # Different vertical datum must not affect odom.
+            fix.position_covariance = [0.01, 0., 0., 0., 0.01, 0., 0., 0., 1.]
+            fix.position_covariance_type = 2
+            global_fix.publish(fix)
+        assert wait(lambda: ready[-1].data and
+                    abs(odoms[-1].pose.pose.position.y - expected[1]) < 0.01,
+                    publish=late_report)
+        assert abs(odoms[-1].pose.pose.position.z - expected[2]) < 0.001
+        # Return to original reference before unrelated jump test.
+        wait(lambda: False, 0.3, sample)
+        assert abs(odoms[-1].pose.pose.position.y - expected[1]) < 0.01
+        assert len(origin_requests) == 1
+
+        # A real unrelated jump must still fault after the readback window.
         def jump_sample():
             state.publish(State(connected=True))
+            send_origin()
             send_raw(jump=True)
         assert wait(lambda: ready and not ready[-1].data, publish=jump_sample)
-        wait(lambda: False, 0.2)
+        wait(lambda: False, 3.2, jump_sample)
         count = len(odoms)
         assert not wait(lambda: len(odoms) > count, 0.5, sample)
     finally:

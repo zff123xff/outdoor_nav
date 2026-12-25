@@ -139,6 +139,15 @@ private:
   bool gps_odom_started_{false};
   GpsReference fcu_origin_{0.0, 0.0, 0.0};
   GpsRebase gps_rebase_{{0.0, 0.0, 0.0}, 0.0};
+  // A readback is a candidate until the next local odometry supports it.
+  bool pending_fcu_origin_valid_{false};
+  GpsReference pending_fcu_origin_{0.0, 0.0, 0.0};
+  GpsRebase pending_gps_rebase_{{0.0, 0.0, 0.0}, 0.0};
+  int64_t gps_jump_since_ns_{0};
+  sensor_msgs::msg::NavSatFix::SharedPtr gps_global_fix_;
+  int64_t gps_candidate_last_fix_ns_{0};
+  unsigned gps_candidate_fix_count_{0};
+  rclcpp::Subscription<sensor_msgs::msg::NavSatFix>::SharedPtr gps_global_fix_sub_;
   int64_t fcu_state_ns_{0};
   int64_t last_gps_stamp_ns_{0};
   tf2::Vector3 last_gps_position_{0.0, 0.0, 0.0};

@@ -33,6 +33,7 @@ class MavrosGlobalRate(Node):
         self.create_timer(5., self.tick)
         # Independent of the rate-verification early return. Poll even after
         # GPS 30 Hz is confirmed: navigation can subscribe long after boot.
+        # Timer jitter must not accidentally skip every other 1 Hz tick.
         self.create_timer(1., self.poll_origin)
 
     def state(self, msg):
@@ -68,7 +69,7 @@ class MavrosGlobalRate(Node):
             pending.cancel()
             self.get_logger().warning('GPS_GLOBAL_ORIGIN request timed out',
                                       throttle_duration_sec=15.)
-        if self.last_origin_request is not None and now - self.last_origin_request < 5.:
+        if self.last_origin_request is not None and now - self.last_origin_request < 0.95:
             return
         client = next((c for c in self.origin_clients if c.service_is_ready()), None)
         if client is None:

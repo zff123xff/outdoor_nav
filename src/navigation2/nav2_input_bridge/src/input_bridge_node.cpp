@@ -31,7 +31,8 @@ int64_t steadyNowNs()
 
 constexpr double kOdomGracePeriodS = 3.0;    // silence before the first complaint
 constexpr double kOdomLogPeriodS = 10.0;     // repeat interval of the complaint
-constexpr int64_t kOriginWriteWaitNs = 5000000000LL;  // hardware origin poll interval
+constexpr int64_t kOriginWriteWaitNs = 5000000000LL;  // bounded FCU write/readback window
+constexpr int64_t kOriginTransitionWaitNs = 3000000000LL;
 
 std::string durabilityName(rclcpp::DurabilityPolicy p)
 {
@@ -384,6 +385,11 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
     fcu_state_sub_ = create_subscription<mavros_msgs::msg::State>(
       "mavros/state", rclcpp::SensorDataQoS(),
       std::bind(&InputBridgeNode::onFcuState, this, std::placeholders::_1));
+    // Optional corroboration for a late origin readback; this never replaces
+    // MAVROS odometry as the TF position source.
+    gps_global_fix_sub_ = create_subscription<sensor_msgs::msg::NavSatFix>(
+      "mavros/global_position/global", rclcpp::SensorDataQoS(),
+      [this](sensor_msgs::msg::NavSatFix::SharedPtr msg) {gps_global_fix_ = msg;});
     gps_origin_timer_ = create_wall_timer(
       std::chrono::milliseconds(200), std::bind(&InputBridgeNode::checkGpsOrigin, this));
     publishGpsOriginReady(false);
@@ -640,8 +646,85 @@ void InputBridgeNode::onOdom(
         return;
       }
       if (stamp.nanoseconds() == last_gps_stamp_ns_) {return;}
-      if ((odom_source.getOrigin() - last_gps_position_).length() > gps_odom_jump_m_) {
-        faultGpsOrigin("FCU odometry position jumped");
+      const auto raw = odom_source.getOrigin();
+      const double dt = (stamp.nanoseconds() - last_gps_stamp_ns_) / 1e9;
+      // Allow bounded physical motion while matching an origin transition;
+      // never let a candidate introduce a discontinuity above the jump limit.
+      const double max_motion = std::min(gps_odom_jump_m_, 0.25 + 2.0 * dt);
+      const EnuPoint raw_point{raw.x(), raw.y(), raw.z()};
+      const bool continuous_change = pending_fcu_origin_valid_ && confirms_origin_change(
+        gps_rebase_, pending_gps_rebase_,
+        {last_gps_position_.x(), last_gps_position_.y(), last_gps_position_.z()},
+        raw_point, max_motion);
+      // A small reset can precede its origin report and have been accepted
+      // already. Require distinct, recent global fixes with known horizontal
+      // covariance and a clear preference for the candidate before correcting
+      // such an existing offset. Never use GPS to excuse an unrelated jump.
+      if (pending_fcu_origin_valid_ && !continuous_change && gps_jump_since_ns_ == 0 &&
+        (raw - last_gps_position_).length() <= gps_odom_jump_m_ && gps_global_fix_)
+      {
+        const auto & fix = *gps_global_fix_;
+        const auto fix_ns = rclcpp::Time(fix.header.stamp, get_clock()->get_clock_type()).nanoseconds();
+        const GpsReference global{fix.latitude, fix.longitude, origin_alt_};
+        const double variance = std::max(fix.position_covariance[0], fix.position_covariance[4]);
+        const bool valid_fix = fix_ns > 0 && std::abs(fix_ns - stamp.nanoseconds()) <= 300000000LL &&
+          fix.status.status >= 0 && fix.position_covariance_type != 0 &&
+          std::isfinite(variance) && fix.position_covariance[0] > 0.0 &&
+          fix.position_covariance[4] > 0.0 && global.valid();
+        if (!valid_fix) {
+          gps_candidate_fix_count_ = 0;
+          gps_candidate_last_fix_ns_ = 0;
+        } else if (fix_ns > gps_candidate_last_fix_ns_ + 200000000LL) {
+          if (gps_candidate_last_fix_ns_ != 0 &&
+            fix_ns - gps_candidate_last_fix_ns_ > 1000000000LL)
+          {
+            gps_candidate_fix_count_ = 0;
+          }
+          gps_candidate_last_fix_ns_ = fix_ns;
+          const auto projected = project_gps(global, {origin_lat_, origin_lon_, origin_alt_});
+          if (gps_supports_origin_change(
+              gps_rebase_, pending_gps_rebase_, raw_point, projected, std::sqrt(variance)))
+          {
+            ++gps_candidate_fix_count_;
+          } else {
+            gps_candidate_fix_count_ = 0;
+          }
+        }
+      }
+      const bool gps_confirmed = pending_fcu_origin_valid_ && gps_candidate_fix_count_ >= 3;
+      if (continuous_change || gps_confirmed) {
+        fcu_origin_ = pending_fcu_origin_;
+        gps_rebase_ = pending_gps_rebase_;
+        pending_fcu_origin_valid_ = false;
+        gps_candidate_fix_count_ = 0;
+        gps_candidate_last_fix_ns_ = 0;
+        gps_jump_since_ns_ = 0;
+        const auto & offset = gps_rebase_.translation;
+        RCLCPP_INFO(get_logger(),
+          "GPS origin alignment updated (%s): FCU [%.8f %.8f %.3f]; "
+          "offset [%.3f %.3f %.3f], yaw %.6f",
+          continuous_change ? "matching odometry reset" : "corroborated global fix",
+          fcu_origin_.latitude, fcu_origin_.longitude, fcu_origin_.altitude,
+          offset.east, offset.north, offset.up, gps_rebase_.yaw);
+        if (!continuous_change) {
+          // An already published offset is being corrected. Revoke readiness
+          // and skip this sample; the next fresh odom resumes at the new pose.
+          publishGpsOriginReady(false);
+          return;
+        }
+      } else if (gps_jump_since_ns_ != 0 ||
+        (raw - last_gps_position_).length() > gps_odom_jump_m_)
+      {
+        // The local position may reset before the 1 Hz origin readback.
+        // Do not publish a wrong pose or release navigation while waiting.
+        if (gps_jump_since_ns_ == 0) {
+          gps_jump_since_ns_ = steadyNowNs();
+          publishGpsOriginReady(false);
+          RCLCPP_WARN(get_logger(), "FCU odometry jumped; waiting for matching EKF origin");
+        }
+        if (steadyNowNs() - gps_jump_since_ns_ >= kOriginTransitionWaitNs) {
+          faultGpsOrigin("FCU odometry position jumped without matching origin");
+        }
         return;
       }
     }
@@ -771,30 +854,48 @@ void InputBridgeNode::onFcuOrigin(const geographic_msgs::msg::GeoPointStamped::S
   const GpsReference received{msg->position.latitude, msg->position.longitude, msg->position.altitude};
   if (!received.valid() || !fcu_connected_ || gps_origin_fault_ || fcu_origin_set_ns_ == 0 ||
     steadyNowNs() - fcu_state_ns_ > gps_fcu_timeout_s_ * 1e9) {return;}
-  // Fixed origin reports need no observation timestamp. Once aligned, later
-  // reports are diagnostic only; never rebase or resend SET during navigation.
+  // Origin reports are static geodetic data; timestamps are not a proof
+  // of a local-position reset. Stage new references and confirm with odom.
+  const GpsReference reference{origin_lat_, origin_lon_, origin_alt_};
   if (fcu_origin_valid_) {
-    if (std::abs(received.latitude - fcu_origin_.latitude) > 1e-7 ||
-      std::abs(received.longitude - fcu_origin_.longitude) > 1e-7 ||
-      std::abs(received.altitude - fcu_origin_.altitude) > 0.05)
-    {
-      const auto delta = project_gps(received, fcu_origin_);
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-        "FCU EKF origin changed: initial [%.8f %.8f %.3f], received [%.8f %.8f %.3f], "
-        "delta ENU [%.3f %.3f %.3f] m; retaining startup alignment without fault latch",
+    const auto changed = [](const GpsReference & a, const GpsReference & b) {
+        return std::abs(a.latitude - b.latitude) > 1e-7 ||
+               std::abs(a.longitude - b.longitude) > 1e-7 ||
+               std::abs(a.altitude - b.altitude) > 0.05;
+      };
+    if (!changed(received, fcu_origin_)) {
+      pending_fcu_origin_valid_ = false;
+      gps_candidate_fix_count_ = 0;
+      gps_candidate_last_fix_ns_ = 0;
+      return;
+    }
+    if (!gps_odom_started_) {
+      // No pose is published yet: use the newest actual readback.
+      gps_rebase_ = GpsRebase::between(received, reference);
+      fcu_origin_ = received;
+      pending_fcu_origin_valid_ = false;
+      return;
+    }
+    if (!pending_fcu_origin_valid_ || changed(received, pending_fcu_origin_)) {
+      pending_fcu_origin_ = received;
+      pending_gps_rebase_ = GpsRebase::between(received, reference);
+      pending_fcu_origin_valid_ = true;
+      gps_candidate_fix_count_ = 0;
+      gps_candidate_last_fix_ns_ = 0;
+      RCLCPP_WARN(get_logger(),
+        "FCU EKF origin changed: initial [%.8f %.8f %.3f], received [%.8f %.8f %.3f]; "
+        "waiting for matching odometry without fault latch",
         fcu_origin_.latitude, fcu_origin_.longitude, fcu_origin_.altitude,
-        received.latitude, received.longitude, received.altitude,
-        delta.east, delta.north, delta.up);
+        received.latitude, received.longitude, received.altitude);
     }
     return;
   }
-  const GpsReference reference{origin_lat_, origin_lon_, origin_alt_};
   const auto delta = project_gps(received, reference);
   // MAVLink origin fields are quantized. Allow a small readback tolerance.
   const bool matches = std::hypot(delta.east, delta.north) <= 0.05 &&
     std::abs(delta.up) <= 0.05;
   // Some FCUs refuse to replace an established EKF origin. Allow a complete
-  // origin polling interval for the write to take effect; then use the actual
+  // origin readback window for the write to take effect; then use the actual
   // reported origin rather than falsely assuming the write succeeded.
   if (!matches && steadyNowNs() - fcu_origin_set_ns_ < kOriginWriteWaitNs) {return;}
   if (matches) {
@@ -842,7 +943,13 @@ void InputBridgeNode::checkGpsOrigin()
   }
   const bool fresh = gps_odom_started_ &&
     steadyNowNs() - last_odom_ns_.load(std::memory_order_relaxed) <= odom_max_age_s_ * 1e9;
-  publishGpsOriginReady(!gps_origin_fault_ && fcu_origin_valid_ && fcu_connected_ && fresh);
+  if (gps_jump_since_ns_ != 0 &&
+    steadyNowNs() - gps_jump_since_ns_ >= kOriginTransitionWaitNs)
+  {
+    faultGpsOrigin("FCU odometry position jumped without matching origin");
+  }
+  publishGpsOriginReady(!gps_origin_fault_ && fcu_origin_valid_ && fcu_connected_ &&
+    gps_jump_since_ns_ == 0 && fresh);
 }
 
 void InputBridgeNode::checkOdomHealth()

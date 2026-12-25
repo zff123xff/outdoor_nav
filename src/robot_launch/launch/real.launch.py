@@ -58,7 +58,7 @@ def generate_launch_description():
                               description='GPS only: select the existing hardware auxiliary cloud. '
                                           'Auto selects it for physical navigation with external MID360.'),
         DeclareLaunchArgument('use_auto_origin', default_value='auto',
-                              description='Read-only GPS origin alignment; false only for prealigned simulation odometry.'),
+                              description='Set YAML FCU origin once and track readback; false only for prealigned simulation odometry.'),
         DeclareLaunchArgument('mqtt', default_value='false'),
         DeclareLaunchArgument('address', default_value='tcp://127.0.0.1:1883'),
         DeclareLaunchArgument('mqtt_username', default_value=''),
