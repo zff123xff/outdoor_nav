@@ -402,13 +402,9 @@ def generate_launch_description():
         parameters=[
             params_file,
             sim_time_param,
-            # GPS-converted goal PoseStamped header.frame_id must match the
-            # namespaced map frame so straight_planner can transform it.
-            # TF frame_id is a literal string (no ROS namespace prefixing),
-            # so we construct the slash-less {robot_namespace}/map here
-            # rather than passing a relative name (tf2 rejects leading '/').
+            # Preserve the active YAML goal_output_frame (map or odom);
+            # _rewrite_params_with_namespace already resolves its TF namespace.
             {
-                "goal_output_frame": [ns, TextSubstitution(text='/map')],
                 "local_odom_topic": LaunchConfiguration('input_odom_topic'),
                 "local_odom_fallback_topic": LaunchConfiguration('input_odom_fallback_topic'),
                 "rebase_gps_odom": ParameterValue(
