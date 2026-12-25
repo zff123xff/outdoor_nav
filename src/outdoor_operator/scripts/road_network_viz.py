@@ -31,7 +31,12 @@ class RoadNetwork:
             self.geo_cache_key = key
             try:
                 from multi_goal_to_gp_goal.georeference import road_reference_frame
-                self.geo_cache = (e.graph.georeference(), road_reference_frame(e.graph.to_text()), '')
+                road_alignment = road_reference_frame(e.graph.to_text())
+                try:
+                    alignment = e.graph.georeference()
+                except ValueError:
+                    alignment = None
+                self.geo_cache = (alignment, road_alignment, '')
             except (ValueError, ImportError) as exc:
                 self.geo_cache = (None, None, str(exc))
         alignment, road_alignment, alignment_error = self.geo_cache
@@ -43,11 +48,14 @@ class RoadNetwork:
 
     def publish(self):
         e = self.editor
-        visible = self.state()['previewed']
+        state = self.state()
+        visible = state['previewed']
+        self.m.map_preview.sync_anchor(e.graph if visible and not e.error else None,
+                                       state['gps_road_alignment'] if visible and not e.error else None)
         directory = e.directory if visible else None
         changed_map = self.ids.directory != directory
         removed = self.ids.sync(directory,e.graph)
-        self.state_pub.publish(String(data=json.dumps(self.state(),ensure_ascii=False)))
+        self.state_pub.publish(String(data=json.dumps(state,ensure_ascii=False)))
         markers = MarkerArray()
         def marker(ns,i,kind,selected=False):
             m = Marker()
@@ -116,7 +124,8 @@ class RoadNetwork:
         if msg.header.frame_id not in (self.m.frame,self.m.ns+'/operator_preview'):
             return
         try:
-            e.pick(msg.point.x,msg.point.y)
+            x, y, _, _ = self.m.map_preview.to_map(msg.header.frame_id, msg.point.x, msg.point.y, msg.point.z)
+            e.pick(x,y)
             self.publish()
         except ValueError as exc:
             self.m.get_logger().warning(str(exc))

@@ -125,9 +125,14 @@ g++ -std=c++17 -O2 \
 In Outdoor Nav Studio, select GPS navigation and the road + Omni A* option.
 Select/preview a PCD directory and edit/save at least two GPS reference nodes
 in its net.yaml. The first saved reference provides the GPS ENU origin; all
-references fit a unit-scale rigid transformation. The original map coordinate
-system remains unchanged. With noisy reference measurements the first map node
-may retain a fit residual; check RMS and maximum error in the launch log.
+references fit a unit-scale rotation constrained to map the first reference
+node exactly to ENU (0,0,0). The original map coordinate system remains unchanged.
+Check RMS and maximum error across reference nodes in the launch log.
+GPS-road PCD previews use the same transform on the visualization-only
+operator_preview frame. Set the 3D fixed frame to operator_preview; preview
+picks are converted back to original map coordinates before road editing.
+With one reference the preview centers on that node without ENU rotation;
+with no references it uses the original map origin. Neither case starts GPS-road navigation.
 The GPS goal frame is the robot's ENU odom frame, and the only map->odom
 publisher provides the inverse fitted transformation. FCU origin requests and
 readback alignment use the selected reference via the temporary launch YAML;

@@ -87,11 +87,22 @@ def reference_frame(samples):
     fixes = [lla(s['lla']) for s in samples]
     origin = fixes[0]
     enu = [lla_to_enu(*p, *origin) for p in fixes]
-    angle, (tx, ty, tz) = fit(points, enu)
+    # Constrain ENU (0,0,0) to the first reference node exactly. The
+    # remaining references jointly solve the least-squares planar yaw.
+    x0, y0, z0 = points[0]
+    a = b = 0.
+    for p, q in zip(points, enu):
+        x, y = p[0]-x0, p[1]-y0
+        a += x*q[0]+y*q[1]
+        b += x*q[1]-y*q[0]
+    if math.hypot(a, b) < 1e-9:
+        raise ValueError('Degenerate control points')
+    angle = math.atan2(b, a)
     c, s = math.cos(angle), math.sin(angle)
-    errors = [math.hypot(q[0]-(c*p[0]-s*p[1]+tx), q[1]-(s*p[0]+c*p[1]+ty))
+    errors = [math.hypot(q[0]-(c*(p[0]-x0)-s*(p[1]-y0)),
+                         q[1]-(s*(p[0]-x0)+c*(p[1]-y0)))
               for p, q in zip(points, enu)]
-    return dict(origin=origin, map_from_enu=(-c*tx-s*ty, s*tx-c*ty, -tz, -angle),
+    return dict(origin=origin, map_from_enu=(x0, y0, z0, -angle),
                 yaw_deg=math.degrees(angle), rms=math.sqrt(statistics.mean(e*e for e in errors)),
                 max_error=max(errors), count=len(samples))
 
@@ -127,4 +138,14 @@ def road_reference_frame(text):
             raise ValueError('Unknown or duplicate GPS reference node')
         seen.add(i)
         samples.append(dict(map_xyz=nodes[i], lla=lla(row[1:])))
-    return reference_frame(samples)
+    result = reference_frame(samples)
+    result["first_node_id"] = int(sections["gps_reference"][0][0])
+    return result
+
+
+def transform_point(transform, point):
+    """Apply a planar rigid map-from-preview/ENU transform to a position."""
+    x, y, z, yaw = transform
+    px, py, pz = point
+    c, s = math.cos(yaw), math.sin(yaw)
+    return x+c*px-s*py, y+s*px+c*py, z+pz

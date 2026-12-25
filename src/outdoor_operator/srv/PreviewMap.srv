@@ -1,5 +1,6 @@
 string relative_directory
 string pcd_path
+bool gps_reference_origin
 ---
 bool success
 string message

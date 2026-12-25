@@ -376,7 +376,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     }
     const deadline=Date.now()+90000;
     while(Date.now()<deadline){
-      const result=await callService("preview_map",{relative_directory:directory,pcd_path:file});
+      const result=await callService("preview_map",{relative_directory:directory,pcd_path:file,
+        gps_reference_origin:mode==="gps_navigation"&&gpsPlannerMode==="road"});
       if(!result.success)throw new Error(result.message);
       if(result.ready){setMessage(result.message+" · "+result.points+" 点");return;}
       await new Promise<void>(resolve=>setTimeout(resolve,300));
@@ -851,7 +852,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         {(mode==="network_nav"||mode==="lidar_mapping"||(mode==="gps_navigation"&&gpsPlannerMode==="road"))&&fileBrowser}
         {mode==="gps_navigation"&&gpsPlannerMode==="road"&&<div style={styles.panel}>
           <strong>GPS 路网标定</strong>
-          <div style={styles.muted}>选用 PCD 所在目录的 net.yaml。第一个参考节点为 ENU 原点，所有参考节点共同拟合地图偏转角和平移。</div>
+          <div style={styles.muted}>选用 PCD 所在目录的 net.yaml。第一参考节点为 ENU 和 PCD 预览原点，所有参考节点共同拟合地图偏转角。3D 固定坐标系选择 operator_preview。</div>
           {roadState?.directory===mapDirectory&&roadState.gps_references&&<div>
             参考节点 {roadState.gps_references.length} 个
             {roadState.gps_references[0]&&" · 原点节点 "+roadState.gps_references[0].node_id}
@@ -913,7 +914,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         </div>
         {gpsPoints?.filename&&<div style={styles.muted}>
           {gpsPoints.directory}/{gpsPoints.filename} · {gpsPoints.points.length} 个点
-          {gpsPoints.reference?" · "+(gpsPoints.reference_source==="active"?"运行参考原点":"配置参考原点")+" "+gpsPoints.reference.join(", "):" · "+(gpsPoints.reference_message||"未取得参考原点")}
+          {gpsPoints.reference?" · "+(gpsPoints.reference_source==="active"?"运行参考原点":gpsPoints.reference_source==="preview"?"路网预览参考原点":"配置参考原点")+" "+gpsPoints.reference.join(", "):" · "+(gpsPoints.reference_message||"未取得参考原点")}
         </div>}
         <label style={styles.field}>选择常用点<select style={styles.input} value={gpsSelected} onChange={e=>{
           const point=gpsPoints?.points.find(p=>p.id===e.target.value);
@@ -1066,12 +1067,12 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           <button style={styles.button} disabled={busy||!roadReady||!status.map_write_enabled||!selectedRoadGps} onClick={()=>void roadEdit("remove_gps_reference",JSON.stringify({node_id:selectedRoadNode}))}>取消 GPS 参考</button>
         </div>}
         <div style={{maxHeight:150,overflow:"auto"}}>
-          {roadState?.gps_references?.map(r=><div key={r.node_id}>节点 {r.node_id} · {r.latitude.toFixed(8)}, {r.longitude.toFixed(8)}, {r.altitude.toFixed(3)} m</div>)}
+          {roadState?.gps_references?.map((r,i)=><div key={r.node_id}>节点 {r.node_id}{i===0?"（预览 / ENU 原点）":""} · {r.latitude.toFixed(8)}, {r.longitude.toFixed(8)}, {r.altitude.toFixed(3)} m</div>)}
         </div>
-        {roadState?.gps_alignment?<div>
-          <div>地图原点：{roadState.gps_alignment.reference_origin.latitude.toFixed(8)}, {roadState.gps_alignment.reference_origin.longitude.toFixed(8)}, {roadState.gps_alignment.reference_origin.altitude.toFixed(3)} m</div>
-          <div>地图偏转角：{roadState.gps_alignment.map_yaw_deg.toFixed(3)}° · 基线 {roadState.gps_alignment.calibration.baseline_m.toFixed(2)} m</div>
-          <div>拟合 RMS：{roadState.gps_alignment.calibration.horizontal_rms_m.toFixed(3)} m · 最大残差 {roadState.gps_alignment.calibration.horizontal_max_m.toFixed(3)} m</div>
+        {roadState?.gps_road_alignment?<div>
+          <div>ENU 原点：{roadState.gps_road_alignment.origin.map((v,i)=>v.toFixed(i===2?3:8)).join(", ")}</div>
+          <div>地图偏转角：{roadState.gps_road_alignment.yaw_deg.toFixed(3)}°</div>
+          <div>固定原点拟合 RMS：{roadState.gps_road_alignment.rms.toFixed(3)} m · 最大残差 {roadState.gps_road_alignment.max_error.toFixed(3)} m</div>
         </div>:<div style={styles.muted}>{(roadState?.gps_references?.length??0)<2?"至少需要两个 GPS 参考节点":roadState?.gps_alignment_error||"等待配准结果"}</div>}
       </div>
       <div style={styles.muted}>{roadPickFeedback}</div>

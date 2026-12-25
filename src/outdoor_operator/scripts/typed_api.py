@@ -353,14 +353,20 @@ class TypedAPI:
             path=map_pcd(d)
         if path is None or path.suffix.lower()!='.pcd':
             raise ValueError('PCD not found')
+        if self.m.running() and self.m.source == 'gps_road' and path.resolve() != self.m.expected_map:
+            raise ValueError('GPS 路网导航运行中，请预览当前使用的 PCD')
         road = self.m.road_network.editor
         if road.directory != d and road.dirty:
             raise ValueError('路网尚未保存；请保存或放弃后切换地图')
-        ready,points=self.m.map_preview.request(d,path)
+        gps_reference_origin = (self.m.source == 'gps_road' if self.m.running()
+                                else req.gps_reference_origin)
+        ready,points=self.m.map_preview.request(d,path,gps_reference_origin)
         res.ready=ready
         res.points=points
         res.preview_directory=self.project_rel(d)
         res.pcd_path=self.project_rel(path)
         res.message='Static PCD ready' if ready else 'Loading static PCD; poll preview_map'
+        if ready and self.m.map_preview.anchor_message:
+            res.message += '; ' + self.m.map_preview.anchor_message
         if ready and self.m.road_network.editor.error:
             res.message += '; 路网读取失败: ' + self.m.road_network.editor.error

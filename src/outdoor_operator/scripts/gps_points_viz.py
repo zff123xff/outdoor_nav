@@ -111,6 +111,10 @@ class GpsPoints:
             if self.m.running():
                 self.set_reference(None, '', '当前为非 GPS 导航模式，暂不显示 GPS 点')
                 return
+            if self.m.map_preview.gps_reference_origin:
+                origin = self.m.map_preview.gps_origin
+                self.set_reference(origin, 'preview' if origin else '', self.m.map_preview.anchor_message)
+                return
             if not force and self.source == 'configured':
                 return
             try:
@@ -140,7 +144,8 @@ class GpsPoints:
         self.state_pub.publish(String(data=json.dumps(self.state(), ensure_ascii=True, allow_nan=False)))
         def marker(ns, marker_id, kind):
             m = Marker()
-            m.header.frame_id = self.m.gps_goal_frame if self.source == "active" else self.m.frame
+            m.header.frame_id = (self.m.gps_goal_frame if self.source == "active" else
+                                 self.m.map_preview.frame if self.source == "preview" else self.m.frame)
             m.header.stamp = self.m.get_clock().now().to_msg()
             m.ns, m.id, m.type = ns, marker_id, kind
             m.pose.orientation.w = 1.

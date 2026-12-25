@@ -132,6 +132,7 @@ class Manager(Node):
         self.active_map = ''
         self.source = ''
         self.expected_map = None
+        self.gps_road_alignment = None
         self.started_ns = 0
         self.ready = False
         self.ready_at = 0.
@@ -321,6 +322,7 @@ class Manager(Node):
                 raise ValueError('Invalid robot-side params_file')
             cmd.append('params_file:=' + str(config))
         active_map, source, expected_map = '', '', None
+        gps_road_alignment = None
         if mode == 'network_nav':
             directory = directory_at(self.root, args.get('directory'))
             source = args.get('source', 'auto')
@@ -370,7 +372,10 @@ class Manager(Node):
             raw = _regular(directory, directory / 'net.yaml', 4_000_000).read_text()
             if not parse_net(raw).edges:
                 raise ValueError('net.yaml contains no roads')
-            road_reference_frame(raw)
+            editor = self.road_network.editor
+            if editor.directory == directory and editor.dirty:
+                raise ValueError('Save or discard the GPS road draft before starting navigation')
+            gps_road_alignment = road_reference_frame(raw)
             active_map, source, expected_map = directory.relative_to(self.root).as_posix(), 'gps_road', pcd.resolve()
             cmd += ['map_directory:=' + str(directory), 'map_source:=pcd',
                     'map_path:=' + str(expected_map), 'global_planner_mode:=road']
@@ -401,6 +406,10 @@ class Manager(Node):
         self.backend_state = ''
         self.proc = OwnedLaunch(cmd, self.workspace)
         self.mode, self.active_map, self.source, self.expected_map = mode, active_map, source, expected_map
+        self.gps_road_alignment = gps_road_alignment
+        if self.map_preview.file and expected_map and self.workspace / self.map_preview.file != expected_map:
+            self.map_preview.clear()
+        self.map_preview.set_gps_reference_origin(source == 'gps_road')
         self.gps_task_key = self.gps_task_deadline = self.gps_task_status = None
         self.gps_task_status_at = 0.
         self.task_state, self.task_id, self.task_message = 'idle', '', 'Launch requested; waiting for readiness'

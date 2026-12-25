@@ -115,8 +115,8 @@
       },
       "synchronize": false,
       "imageMode": {},
-      "followTf": "robot_1/map",
-      "fixedFrame": "robot_1/map"
+      "followTf": "robot_1/operator_preview",
+      "fixedFrame": "robot_1/operator_preview"
     },
     "RawMessages!3iz14md": {
       "topicPath": "/foxglove_bridge/sysinfo"
