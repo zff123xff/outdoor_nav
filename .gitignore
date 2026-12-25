@@ -25,6 +25,7 @@ __pycache__/
 /deploy/nx/hil.env
 /deploy/nx/reports/
 /deploy/nx/autostart/robot.env
+/deploy/nx/autostart/gps-road.env
 
 # Native local HIL runtime packages
 /hil_deps/
