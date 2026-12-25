@@ -2,10 +2,21 @@
 import os
 
 from ament_index_python.packages import get_package_share_directory
+from launch.actions import RaiseError, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 from robot_launch.bringup.tf_extrinsics import read_mounts, read_lio_velocity_parameters
+
+
+def auxiliary_lio_exited(event, context):
+    # An explicit launch shutdown (including systemctl stop) is not a fault.
+    if context.is_shutdown or event.returncode == 0:
+        return []
+    # Shutdown alone can return success from ros2 launch. RaiseError makes
+    # LaunchService shut down its children and report a nonzero exit instead.
+    return [RaiseError(msg=f'fast_lio_gps exited with code {event.returncode}; hardware restart required')]
 
 
 def compose(context):
@@ -21,8 +32,7 @@ def compose(context):
     mounts = read_mounts(yaml, ns)
     # This private algorithm coordinate label is not broadcast in the TF tree.
     # No consumer of the navigation Odometry topic can see this estimate.
-    return [
-        Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio_gps',
+    auxiliary_lio = Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio_gps',
              namespace=ns, output='screen',
              parameters=[PathJoinSubstitution([FindPackageShare('fast_lio'), 'config', 'mid360.yaml']), {
                  'common.odom_frame': ns + '/gps_lio_internal',
@@ -48,7 +58,10 @@ def compose(context):
              }], remappings=[('Odometry', 'gps_lio/odometry')] + [
                  (topic, 'gps_lio/' + topic) for topic in (
                      'imu_propagation_seed', 'cloud_registered', 'cloud_registered_body', 'cloud_effected',
-                     'Laser_map', 'path', 'lio_frame_diagnostics', 'map_save')]),
+                     'Laser_map', 'path', 'lio_frame_diagnostics', 'map_save')])
+    return [
+        RegisterEventHandler(OnProcessExit(target_action=auxiliary_lio, on_exit=auxiliary_lio_exited)),
+        auxiliary_lio,
         # Do not pass the complete navigation YAML to rclpy. It contains
         # YAML anchors/aliases for shared Nav2 controller settings, which
         # PyYAML accepts but the ROS parameter-file parser rejects. Extract

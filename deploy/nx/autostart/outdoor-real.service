@@ -2,7 +2,8 @@
 Description=Outdoor navigation Go2-W, MID360 and MAVROS hardware
 Wants=network-online.target
 After=network-online.target
-StartLimitIntervalSec=0
+StartLimitIntervalSec=120
+StartLimitBurst=3
 
 [Service]
 Type=simple
@@ -12,7 +13,7 @@ Environment=HOME=/home/nhy
 EnvironmentFile=/home/nhy/ww/outdoor_nav_1111/deploy/nx/autostart/robot.env
 ExecStart=/bin/bash /home/nhy/ww/outdoor_nav_1111/deploy/nx/autostart/start.sh
 Restart=on-failure
-RestartSec=10
+RestartSec=5
 KillSignal=SIGINT
 KillMode=control-group
 TimeoutStopSec=30

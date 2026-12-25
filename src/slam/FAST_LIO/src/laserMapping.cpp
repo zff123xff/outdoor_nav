@@ -38,6 +38,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <math.h>
@@ -2596,6 +2597,9 @@ public:
         RCLCPP_INFO(this->get_logger(), "Node init finished.");
     }
 
+    // Read only after executor.spin() has joined all callback workers.
+    bool scheduler_failed() const noexcept { return scheduler_fault_reported_; }
+
     ~LaserMappingNode()
     {
         body_generation_.fetch_add(1, std::memory_order_release);
@@ -2957,6 +2961,9 @@ private:
             invalidate_preview();
             RCLCPP_FATAL(this->get_logger(),
                 "[LIO_SCHED_FAULT] %s; stop odometry and cloud output; restart required", reason);
+            // The estimator owner is the only writer; shutdown wakes the
+            // executor and lets main join its workers before returning failure.
+            rclcpp::shutdown();
         }
     }
 
@@ -3751,6 +3758,7 @@ int main(int argc, char** argv)
 {
     rclcpp::init(argc, argv);
 
+    int exit_code = EXIT_SUCCESS;
     // ROS's normal shutdown handler wakes and joins executor workers.
     // Do not call mutex/condition-variable operations from a signal handler.
     {
@@ -3758,11 +3766,15 @@ int main(int argc, char** argv)
         rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 3);
         executor.add_node(node);
         executor.spin();
+        if (node->scheduler_failed()) exit_code = EXIT_FAILURE;
         executor.remove_node(node);
     }
 
     if (rclcpp::ok())
         rclcpp::shutdown();
+    // Do not save a map or mask the failure with optional log I/O after
+    // an unknown sensor gap. Normal operator shutdown keeps the save path.
+    if (exit_code != EXIT_SUCCESS) return exit_code;
     /**************** save map ****************/
     /* 1. make sure you have enough memories
     /* 2. pcd save will largely influence the real-time performences **/

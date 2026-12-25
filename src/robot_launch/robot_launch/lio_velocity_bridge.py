@@ -215,8 +215,8 @@ class LioVelocityBridge(Node):
             age = (self.get_clock().now().nanoseconds-ns)*1e-9
             if not 0 <= age <= 0.10:
                 raise ValueError('stale/future propagated IMU observation')
-            # 40 Hz nominal, actual measurement stamps, never repeat an old sample.
-            if ns-self.last_output_ns < 25_000_000 or mono-self.last_output_mono < 0.020:
+            # 50 Hz nominal, actual measurement stamps, never repeat an old sample.
+            if ns-self.last_output_ns < 20_000_000 or mono-self.last_output_mono < 0.015:
                 return
             self.last_output_ns, self.last_output_mono = ns, mono
             _, v, omega, C = p.observation()
