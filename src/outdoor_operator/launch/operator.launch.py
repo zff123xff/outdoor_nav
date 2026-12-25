@@ -1,4 +1,4 @@
-"""Independent, SSH-tunneled operator API and bounded telemetry."""
+"""Independent operator API and bounded telemetry."""
 import os
 import re
 from launch import LaunchDescription
@@ -49,7 +49,7 @@ def compose(context):
              name='operator_static_tf_cache',output='screen'),
         Node(package='foxglove_bridge',executable='foxglove_bridge',name='foxglove_bridge',
              output='screen',parameters=[{
-                 'address':'127.0.0.1','port':8765,'tls':False,
+                 'address':LaunchConfiguration('foxglove_address'),'port':8765,'tls':False,
                  'topic_whitelist':['^/tf$','^/rosout$']+[prefix+n+'$' for n in names],
                  'service_whitelist':[prefix+'manager/'+n+'$' for n in services],
                  'client_topic_whitelist':[prefix+'operator/pick_initialpose$',prefix+'operator/pick_goal$',prefix+'operator/pick_road_node$'],
@@ -67,6 +67,8 @@ def generate_launch_description():
         DeclareLaunchArgument('workspace',default_value=workspace),
         DeclareLaunchArgument('map_root',default_value='',description='Optional narrower browsing root; empty uses workspace'),
         DeclareLaunchArgument('params_file',default_value=''),
+        DeclareLaunchArgument('foxglove_address',default_value='127.0.0.1',
+                              description='Bind to a trusted LAN/VPN interface IP for direct access without SSH.'),
         DeclareLaunchArgument('allow_control',default_value='false'),
         DeclareLaunchArgument('use_gps_lio_cloud',default_value='true',choices=['true','false'],
                               description='Select the existing auxiliary LIO cloud in GPS mode only.'),
