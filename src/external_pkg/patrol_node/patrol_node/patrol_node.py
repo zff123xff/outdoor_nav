@@ -21,12 +21,13 @@ import time
 
 import rclpy
 from geometry_msgs.msg import PoseStamped
-from multi_goal_to_gp_goal.coordinates import lla_to_enu
+from multi_goal_to_gp_goal.coordinates import lla_to_enu, origin_from_parameters, REFERENCE_PARAMETERS
 from nav_msgs.msg import Odometry
 from patrol_node.action import Patrol
 from patrol_node.live_tf_buffer import LiveRobotTransformBuffer
 from patrol_node.waypoints import GeoPoint, PingPongQueue, nearest_endpoint
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rcl_interfaces.srv import GetParameters
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, qos_profile_sensor_data
@@ -62,6 +63,9 @@ class PatrolNode(Node):
 
         # --- io -----------------------------------------------------------
         self._navigation = NavigationClient(self)
+        self._reference_client = self.create_client(GetParameters, 'nav2_input_bridge/get_parameters')
+        self._reference_future = None
+        self._active_origin = None
 
         # odom QoS: best-effort compatible with /mavros/local_position/odom;
         # mavros_odom_relay republishes it as RELIABLE, so we still get data.
@@ -129,19 +133,20 @@ class PatrolNode(Node):
                 'A patrol is already running; rejecting the new goal.')
             return GoalResponse.REJECT
 
-        if not self._origin_is_set():
-            self.get_logger().error(
-                'reference_latitude / reference_longitude are not configured; '
-                'cannot run a patrol. Set them in the nav2 params yaml.')
+        if not self._reference_client.service_is_ready():
+            self.get_logger().error('Active GPS reference service unavailable.')
             return GoalResponse.REJECT
 
         if self._robot_position_in_global_frame() is None:
             self.get_logger().error(
-                'Fresh map -> base_link TF is required '
+                f'Fresh {self._global_frame} -> base_link TF is required '
                 'to select the nearest patrol endpoint.')
             return GoalResponse.REJECT
 
         self._end_reason = None
+        self._active_origin = None
+        self._goal_handle = None
+        self._end_future = None
         self._active = True
         return GoalResponse.ACCEPT
 
@@ -150,6 +155,8 @@ class PatrolNode(Node):
         self.get_logger().info('Patrol cancel requested.')
         self._navigation.cancel()
         self._end_reason = 'canceled'
+        if self._reference_future is not None:
+            self._reference_future.cancel()
         self._resolve_end()
         return CancelResponse.ACCEPT
 
@@ -162,6 +169,29 @@ class PatrolNode(Node):
         arrival detection depends on.
         """
         request = goal_handle.request
+        # Freeze one validated active origin for the entire patrol, including
+        # nearest-endpoint selection, all legs and progress feedback.
+        try:
+            if not self._reference_client.service_is_ready():
+                raise ValueError('Active GPS reference service unavailable')
+            self._reference_future = self._reference_client.call_async(
+                GetParameters.Request(names=list(REFERENCE_PARAMETERS)))
+            try:
+                response = await self._reference_future
+            finally:
+                self._reference_future = None
+            self._active_origin = origin_from_parameters(response.values, self._global_frame)
+        except Exception as exc:
+            self._active = False
+            self._active_origin = None
+            result = Patrol.Result(mission_id=request.mission_id, primitive_id=request.primitive_id,
+                                   capability_id=request.capability_id or 'patrol_line',
+                                   success=False, message=str(exc), final_pose=self._final_pose())
+            if goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+            else:
+                goal_handle.abort()
+            return result
         point_a = GeoPoint(request.start_point.latitude,
                            request.start_point.longitude,
                            request.start_point.altitude)
@@ -206,7 +236,7 @@ class PatrolNode(Node):
             f'hold={request.hold_time_at_endpoint_s:.1f}s'
         )
 
-        if goal_handle.is_cancel_requested:
+        if goal_handle.is_cancel_requested or self._end_reason == 'canceled':
             self._end_reason = 'canceled'
             self._resolve_end()
         elif robot_xy is None:
@@ -219,6 +249,7 @@ class PatrolNode(Node):
             await self._end_future
         finally:
             self._active = False
+            self._active_origin = None
             self._stop_robot()
 
         result = Patrol.Result()
@@ -255,17 +286,11 @@ class PatrolNode(Node):
         if future is not None and not future.done():
             future.set_result(None)
 
-    def _origin_is_set(self):
-        lat = self.get_parameter('reference_latitude').value
-        lon = self.get_parameter('reference_longitude').value
-        return not (abs(lat) < 1e-9 and abs(lon) < 1e-9)
-
     def _origin(self):
-        return (
-            self.get_parameter('reference_latitude').value,
-            self.get_parameter('reference_longitude').value,
-            self.get_parameter('reference_altitude').value,
-        )
+        if self._active_origin is not None:
+            return self._active_origin
+        # Expose configured parameters for simulation diagnostics when idle.
+        return tuple(self.get_parameter(name).value for name in REFERENCE_PARAMETERS[:3])
 
     @staticmethod
     def _resolve_frame(frame: str, namespace: str) -> str:
@@ -421,7 +446,7 @@ class PatrolNode(Node):
             self._resolve_end()
 
     def _on_tick(self):
-        if not self._active:
+        if not self._active or self._active_origin is None:
             return
         if self._holding and self.get_clock().now().nanoseconds >= self._hold_until_ns:
             self._holding = False

@@ -328,7 +328,11 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
       bool touched = false;
       for (const auto & parameter : parameters) {
         const auto & name = parameter.get_name();
-        if (name == "rebase_gps_odom" || name == "gps_fcu_timeout_s" || name == "gps_odom_jump_m") {
+        // The published frame and the live parameter must remain identical.
+        // Changing the projection frame requires restarting navigation/TF.
+        if (name == "goal_output_frame" || name == "rebase_gps_odom" ||
+          name == "gps_fcu_timeout_s" || name == "gps_odom_jump_m")
+        {
           result.successful = false;
           result.reason = "GPS odometry settings are startup-only";
           return result;

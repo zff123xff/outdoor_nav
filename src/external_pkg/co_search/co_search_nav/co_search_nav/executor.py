@@ -30,7 +30,8 @@ from std_srvs.srv import Trigger, SetBool
 from rcl_interfaces.srv import GetParameters
 from rcl_interfaces.msg import Log
 from tf2_ros import Buffer, TransformListener
-from .task_geometry import validate_task, region_for_task
+from .task_geometry import validate_task, region_for_task, region_in_map
+from multi_goal_to_gp_goal.coordinates import origin_from_parameters, REFERENCE_NAMES, REFERENCE_PARAMETERS
 from .configuration import coverage_threshold, search_timeout_coefficient, engine_parameters, native_remappings
 from .task_logging import TaskLog
 from .imu_diagnostics import gravity_compensated_acceleration
@@ -77,6 +78,7 @@ class CoSearchExecutor(Node):
         self.entry_waiting = False
         self.primitive_handle = None
         self.primitive_future = None
+        self._reference_future = None
         self.primitive_busy = False
         self.primitive_server = ActionServer(self, AreaSearch, 'area_search', self.execute_primitive,
             goal_callback=self.primitive_goal, cancel_callback=self.primitive_cancel)
@@ -212,7 +214,8 @@ class CoSearchExecutor(Node):
             values = (a.center.latitude, a.center.longitude, a.center.altitude,
                       a.length_m, a.width_m, a.yaw_deg)
             center_valid = (abs(a.center.latitude) <= 90 and abs(a.center.longitude) <= 180)
-            origin_ready = self.origin is not None
+            origin_ready = (self.origin_client.service_is_ready() if self.gps_enu_frame
+                            else self.origin is not None)
         else:
             return reject('unsupported coordinate mode')
         if self.primitive_busy: return reject('another area search is active')
@@ -226,6 +229,8 @@ class CoSearchExecutor(Node):
         return GoalResponse.ACCEPT
 
     def primitive_cancel(self, handle):
+        if self._reference_future is not None:
+            self._reference_future.cancel()
         self.stop('cancelled', 'Action cancellation')
         return CancelResponse.ACCEPT
 
@@ -244,6 +249,29 @@ class CoSearchExecutor(Node):
             task['center_gps'] = dict(latitude=a.center.latitude, longitude=a.center.longitude,
                                       altitude=a.center.altitude)
         try:
+            if coordinate_mode == 'gps' and self.gps_enu_frame:
+                # The GPS task path always verifies the live projection frame
+                # before allocating a search region or issuing FollowPath.
+                try:
+                    if not self.origin_client.service_is_ready():
+                        raise ValueError('Active GPS reference service unavailable')
+                    self._reference_future = self.origin_client.call_async(
+                        GetParameters.Request(names=list(REFERENCE_PARAMETERS)))
+                    try:
+                        response = await self._reference_future
+                    finally:
+                        self._reference_future = None
+                    self.origin = origin_from_parameters(response.values, self.gps_enu_frame)
+                except Exception as exc:
+                    self.origin = None
+                    if handle.is_cancel_requested:
+                        handle.canceled()
+                    else:
+                        handle.abort()
+                    return AreaSearch.Result(success=False, message=str(exc))
+                if handle.is_cancel_requested:
+                    handle.canceled()
+                    return AreaSearch.Result(success=False, message='Action canceled before execution')
             self.request(String(data=json.dumps(dict(agent_id=self.ns, capability_id='area_search',
                 mission_id=handle.request.task_id, primitive_id=handle.request.task_id, params=task))))
             if handle.is_cancel_requested:
@@ -276,13 +304,19 @@ class CoSearchExecutor(Node):
         return ' '.join(parts)
 
     def update_origin(self, message):
-        if self.gps_enu_frame:
+        if self.gps_enu_frame and self.gps_enu_frame != self.frame:
             return  # GPS-road reference is fixed by the selected graph, not live FCU origin.
         values = (message.latitude, message.longitude, message.altitude)
         if (message.status.status < 0 or not all(math.isfinite(v) for v in values) or
                 abs(values[0]) > 90. or abs(values[1]) > 180.):
             return
-        self.origin = values  # Existing region/path remain ENU; used for future GPS task conversion.
+        if self.gps_enu_frame:
+            # A simulation origin notification triggers a live read, not a
+            # separate authoritative reference. Existing region/path stay fixed.
+            if values != self.origin:
+                self.origin = None
+            return
+        self.origin = values  # Standalone mapping/search compatibility.
 
     def poll_readiness(self):
         now = time.monotonic()
@@ -307,15 +341,20 @@ class CoSearchExecutor(Node):
                 self.ready[name] = (ok, time.monotonic())
             future.add_done_callback(done)
         if self.origin is None and 'origin' not in self.calls and self.origin_client.service_is_ready():
-            request = GetParameters.Request(); request.names = ['reference_latitude', 'reference_longitude', 'reference_altitude']
+            request = GetParameters.Request(names=list(REFERENCE_PARAMETERS if self.gps_enu_frame else REFERENCE_NAMES))
             future = self.origin_client.call_async(request); self.calls['origin'] = (future, now)
             def got_origin(result):
                 self.calls.pop('origin', None)
                 try:
                     values = result.result().values
-                    if self.origin is None and len(values) == 3 and all(v.type in (2, 3) for v in values):
-                        self.origin = tuple(v.double_value if v.type == 3 else float(v.integer_value) for v in values)
-                except Exception: pass
+                    if self.origin is None:
+                        if self.gps_enu_frame:
+                            self.origin = origin_from_parameters(values, self.gps_enu_frame)
+                        elif len(values) == 3 and all(v.type in (2, 3) for v in values):
+                            self.origin = tuple(v.double_value if v.type == 3 else float(v.integer_value) for v in values)
+                except Exception as exc:
+                    if self.gps_enu_frame:
+                        self.get_logger().warning(str(exc), throttle_duration_sec=5.)
             future.add_done_callback(got_origin)
 
     def request(self, message):
@@ -349,17 +388,14 @@ class CoSearchExecutor(Node):
             if task['coordinate_mode'] == 'gps' and self.origin is None:
                 raise ValueError('navigation GPS origin is not ready')
             region = region_for_task(task, self.origin)
-            if self.gps_enu_frame and task['coordinate_mode'] == 'gps':
+            if (self.gps_enu_frame and self.gps_enu_frame != self.frame
+                    and task['coordinate_mode'] == 'gps'):
                 # The geographic region is expressed in ENU; the search engine
                 # works in the original map. Use the single authoritative TF.
-                from .search_region import RectangleRegion
                 transform = self.tf.lookup_transform(self.frame, self.gps_enu_frame, Time()).transform
                 q, t = transform.rotation, transform.translation
                 yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
-                c, s = math.cos(yaw), math.sin(yaw)
-                region = RectangleRegion(t.x+c*region.center_x-s*region.center_y,
-                                         t.y+s*region.center_x+c*region.center_y,
-                                         region.length, region.width, region.yaw+yaw)
+                region = region_in_map(region, (t.x, t.y, t.z, yaw))
             self.task_log.write_json('task.json', task)
             pose = self.tf.lookup_transform(self.frame, self.base, Time())
             age, detail = self.tf_diagnostics(pose, task['options']['sensor_timeout_s'])

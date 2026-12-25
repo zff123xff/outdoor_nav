@@ -1,6 +1,6 @@
 """Protocol regressions: completion belongs to correlated navigation results."""
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from concurrent.futures import Future
 import tempfile
 from pathlib import Path
@@ -101,10 +101,17 @@ def test_patrol_selects_nearest_endpoint_and_completes_one_round_trip(robot_xy, 
                               capability_id='patrol_line', primitive_id='patrol_1',
                               max_laps=1, hold_time_at_endpoint_s=0.0, keep_moving_on_end=False)
     goal = Mock(request=request, is_cancel_requested=False)
+    values = [SimpleNamespace(type=3, double_value=v) for v in origin]
+    values.append(SimpleNamespace(type=4, string_value='robot_1/odom'))
+    reference = Mock()
+    reference.service_is_ready.return_value = True
+    reference.call_async = AsyncMock(return_value=SimpleNamespace(values=values))
     node = SimpleNamespace(_robot_position_in_global_frame=lambda: robot_xy,
-                           _origin=lambda: origin, _distance_between=Mock(return_value=11.1),
+                           _global_frame='robot_1/odom', _reference_client=reference,
+                           _distance_between=Mock(return_value=11.1),
                            _end_reason=None, _navigation=Mock(), _stop_robot=Mock(),
                            _final_pose=lambda: PoseStamped(), get_logger=Mock())
+    node._origin = lambda: PatrolNode._origin(node)
     targets = []
     node._laps = lambda: PatrolNode._laps(node)
     node._resolve_end = lambda: PatrolNode._resolve_end(node)
@@ -126,7 +133,8 @@ def test_patrol_selects_nearest_endpoint_and_completes_one_round_trip(robot_xy, 
 
 def test_patrol_rejects_goal_without_fresh_localization():
     from rclpy.action import GoalResponse
-    node = SimpleNamespace(_active=False, _origin_is_set=lambda: True,
+    node = SimpleNamespace(_active=False, _global_frame='robot_1/map',
+                           _reference_client=Mock(service_is_ready=lambda: True),
                            _robot_position_in_global_frame=lambda: None, get_logger=Mock())
     assert PatrolNode._on_goal(node, Mock()) == GoalResponse.REJECT
     assert not node._active

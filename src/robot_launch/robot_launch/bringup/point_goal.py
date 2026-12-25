@@ -24,7 +24,8 @@ from launch_ros.parameter_descriptions import ParameterValue
 def _prepare_gps_road(context):
     mode = LaunchConfiguration('global_planner_mode', default='omni').perform(context)
     if mode != 'road':
-        return []
+        ns = LaunchConfiguration('robot_namespace').perform(context).strip('/')
+        return [SetLaunchConfiguration('gps_road_area_frame', '/'.join(filter(None, (ns, 'map'))))]
     if LaunchConfiguration("use_auto_origin").perform(context).lower() != "true":
         raise RuntimeError("GPS road navigation requires the selected GPS origin alignment")
     from multi_goal_to_gp_goal.georeference import road_reference_frame

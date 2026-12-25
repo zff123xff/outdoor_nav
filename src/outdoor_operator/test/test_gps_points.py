@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'src/external_pkg/multi_goal_to_gp_goal'))
 from gps_points_store import (FILENAME, configured_origin, coordinates,
                               create_folder, create_json, list_json, decode_note, edit_points, load_points,
                               origin_from_parameters)

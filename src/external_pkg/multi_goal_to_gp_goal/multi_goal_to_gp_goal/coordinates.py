@@ -1,6 +1,30 @@
 import math
 
 WGS84_R = 6378137.0
+REFERENCE_NAMES = ('reference_latitude', 'reference_longitude', 'reference_altitude')
+REFERENCE_PARAMETERS = (*REFERENCE_NAMES, 'goal_output_frame')
+
+
+def origin_from_parameters(values, expected_frame):
+    """Validate nav2_input_bridge's live ENU reference and literal TF frame.
+
+    ROS ParameterValue types 3 and 4 are DOUBLE and STRING. Keep this helper
+    independent of rclpy so all GPS task consumers can share the same check.
+    """
+    if (len(values) != 4 or any(v.type != 3 for v in values[:3])
+            or values[3].type != 4):
+        raise ValueError('Active ENU reference/frame unavailable: expected three double parameters and a frame string')
+    actual_frame = values[3].string_value
+    if actual_frame != expected_frame:
+        raise ValueError(f'Active ENU reference/frame unavailable: expected {expected_frame}, got {actual_frame}')
+    origin = tuple(v.double_value for v in values[:3])
+    if (not all(math.isfinite(v) for v in origin)
+            or abs(origin[0]) > 90 or abs(origin[1]) > 180):
+        raise ValueError('Active ENU reference invalid: latitude, longitude or altitude')
+    # The default unset reference is (0, 0), as in the legacy point/patrol guard.
+    if abs(origin[0]) < 1e-9 and abs(origin[1]) < 1e-9:
+        raise ValueError('Active ENU reference not configured (latitude and longitude are zero)')
+    return origin
 
 
 def enu_to_lla(east, north, up, lat0_deg, lon0_deg, alt0_m):

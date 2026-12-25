@@ -14,8 +14,8 @@ def navigation_parameters(path):
     bridge = data['nav2_input_bridge']['ros__parameters']
     values = {key: float(bridge[key]) for key in
               ('reference_latitude', 'reference_longitude', 'reference_altitude')}
-    values['global_frame'] = data.get('straight_planner', {}).get('ros__parameters', {}).get(
-        'global_frame', bridge.get('goal_output_frame', 'map'))
+    # The projection's frame is not necessarily the planner's global map frame.
+    values['global_frame'] = bridge.get('goal_output_frame', 'map')
     return values
 
 

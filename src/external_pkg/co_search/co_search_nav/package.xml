@@ -15,6 +15,6 @@
   <depend>eigen</depend><depend>nlohmann_json</depend>
   <exec_depend>rclpy</exec_depend><exec_depend>sensor_msgs_py</exec_depend><exec_depend>python3-numpy</exec_depend><exec_depend>nav2_msgs</exec_depend><exec_depend>lifecycle_msgs</exec_depend>
   <exec_depend>std_srvs</exec_depend><exec_depend>rcl_interfaces</exec_depend>
-  <exec_depend>task_interfaces</exec_depend><exec_depend>python3-yaml</exec_depend>
+  <exec_depend>task_interfaces</exec_depend><exec_depend>multi_goal_to_gp_goal</exec_depend><exec_depend>python3-yaml</exec_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

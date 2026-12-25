@@ -51,6 +51,9 @@ def _rewrite_param_value(param_name, value, prefix):
         # "map" would resolve there instead of the map_server's /<robot>/map.
         return prefix + '/' + value
     if param_name.rsplit('.', 1)[-1] in FRAME_PARAM_NAMES:
+        # A prequalified projection frame must not be prefixed twice.
+        if param_name == "goal_output_frame" and value.startswith(prefix.lstrip("/") + "/"):
+            return value
         return prefix.lstrip("/") + "/" + value
     return value
 
@@ -117,6 +120,12 @@ def _rewrite_params_with_namespace(context, params_path_sub, ns_sub):
         new_key = f"{prefix}/{key}" if prefix and not key.startswith("/") else key
         value = _rewrite_params_values(value, prefix) if prefix else value
         _flatten_node_selectors(new_key, value, rewritten)
+    # Preserve the legacy default for YAMLs without an explicit goal frame.
+    # Do not override a selected GPS-road ENU (odom) frame.
+    bridge_key = f"{prefix}/nav2_input_bridge" if prefix else (
+        "/nav2_input_bridge" if "/nav2_input_bridge" in rewritten else "nav2_input_bridge")
+    bridge_params = rewritten.setdefault(bridge_key, {"ros__parameters": {}})["ros__parameters"]
+    bridge_params.setdefault("goal_output_frame", "/".join(filter(None, (ns_str.strip("/"), "map"))))
     tmp = NamedTemporaryFile(mode="w", prefix="nav2_params_", suffix=".yaml", delete=False)
     yaml.dump(rewritten, tmp, default_flow_style=False)
     tmp.close()

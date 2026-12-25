@@ -8,8 +8,9 @@ import uuid
 
 import yaml
 
+from multi_goal_to_gp_goal.coordinates import REFERENCE_NAMES, origin_from_parameters
+
 FILENAME = 'gps_points.json'
-REFERENCE_NAMES = ('reference_latitude', 'reference_longitude', 'reference_altitude')
 
 
 def coordinates(latitude, longitude, altitude):
@@ -19,14 +20,6 @@ def coordinates(latitude, longitude, altitude):
     if abs(latitude) > 90 or abs(longitude) > 180:
         raise ValueError('纬度应在 [-90,90]，经度应在 [-180,180]')
     return tuple(float(v) for v in vals)
-
-
-def origin_from_parameters(vals, frame):
-    """Same active reference contract as the navigation goal service."""
-    if (len(vals) != 4 or any(v.type != 3 for v in vals[:3])
-            or vals[3].type != 4 or vals[3].string_value != frame):
-        raise ValueError('Active ENU reference/frame unavailable')
-    return coordinates(*(v.double_value for v in vals[:3]))
 
 
 def configured_origin(path, namespace):

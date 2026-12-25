@@ -4,6 +4,8 @@ import math
 import re
 
 from .search_region import RectangleRegion, SearchRegion
+from multi_goal_to_gp_goal.coordinates import lla_to_enu
+from multi_goal_to_gp_goal.georeference import transform_point
 
 
 def number(value, name, minimum=None):
@@ -60,15 +62,14 @@ def validate_task(data):
 
 
 def gps_to_enu(lat, lon, alt, origin):
-    """Same spherical azimuthal-equidistant conversion as nav2_input_bridge."""
-    lat, lon, lat0, lon0 = map(math.radians, (lat, lon, origin[0], origin[1]))
-    d = lon - lon0
-    arg = max(-1.0, min(1.0, math.sin(lat0) * math.sin(lat) + math.cos(lat0) * math.cos(lat) * math.cos(d)))
-    c = math.acos(arg)
-    k = c / math.sin(c) if abs(c) > 1e-6 else 1.0
-    return (6378137.0 * k * math.cos(lat) * math.sin(d),
-            6378137.0 * k * (math.cos(lat0) * math.sin(lat) - math.sin(lat0) * math.cos(lat) * math.cos(d)),
-            alt - origin[2])
+    """Shared GPS projection used by all point and area primitives."""
+    return lla_to_enu(lat, lon, alt, *origin)
+
+
+def region_in_map(region, map_from_enu):
+    """Apply the map-from-ENU TF to both rectangle center and orientation."""
+    x, y, _ = transform_point(map_from_enu, (region.center_x, region.center_y, 0.))
+    return RectangleRegion(x, y, region.length, region.width, region.yaw + map_from_enu[3])
 
 
 # Backward-compatible import; geometry now lives behind SearchRegion.

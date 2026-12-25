@@ -145,6 +145,11 @@ def main():
         from patrol_node.patrol_node import PatrolNode
         from patrol_node.action import PointGoal, Patrol
         from rclpy.parameter import Parameter
+        reference = Node('nav2_input_bridge')
+        reference.declare_parameter('goal_output_frame', 'completion_fixture/map')
+        for key, value in zip(('reference_latitude', 'reference_longitude', 'reference_altitude'), (31.2, 120.3, 20.0)):
+            reference.declare_parameter(key, value)
+        executor.add_node(reference)
         point, patrol = PointGoalNode(), PatrolNode()
         task_nodes.extend([point, patrol])
         for task_node in task_nodes:
@@ -152,6 +157,8 @@ def main():
                                       Parameter('reference_longitude', value=120.3),
                                       Parameter('reference_altitude', value=20.0)])
             executor.add_node(task_node)
+        task_nodes.append(reference)
+        wait(lambda: point._reference_client.service_is_ready() and patrol._reference_client.service_is_ready(), 'reference service')
         point_action = ActionClient(node, PointGoal, 'point_goal')
         patrol_action = ActionClient(node, Patrol, 'patrol')
         wait(point_action.server_is_ready, 'point executor')

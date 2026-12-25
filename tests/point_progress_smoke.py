@@ -22,8 +22,10 @@ from task_pipeline.task_schema import to_message
 
 def main():
     rclpy.init(args=['--ros-args', '-r', '__ns:=/enu_progress_fixture'])
-    fixture, point, pipeline = Node('fixture'), PointGoalNode(), PipelineDispatcher()
+    fixture, point, pipeline = Node('nav2_input_bridge'), PointGoalNode(), PipelineDispatcher()
+    fixture.declare_parameter('goal_output_frame', 'enu_progress_fixture/map')
     for key, value in zip(('reference_latitude', 'reference_longitude', 'reference_altitude'), (31., 120., 0.)):
+        fixture.declare_parameter(key, value)
         point.set_parameters([Parameter(key, value=value)])
     executor = SingleThreadedExecutor()
     for node in (fixture, point, pipeline):
@@ -67,7 +69,7 @@ def main():
             executor.spin_once(timeout_sec=.05)
     try:
         wait(lambda: task_pub.get_subscription_count() and point._robot_xy() is not None and
-             point._navigation.client.server_is_ready(), 'readiness')
+             point._navigation.client.server_is_ready() and point._reference_client.service_is_ready(), 'readiness')
         latitude, longitude, altitude = enu_to_gps(10., 0., 0., (31., 120., 0.))
         task_pub.publish(to_message(dict(task_id='140', waypoints=[latitude, longitude, altitude])))
         wait(lambda: goals, 'ENU navigation goal')

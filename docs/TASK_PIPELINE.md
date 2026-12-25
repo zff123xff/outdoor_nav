@@ -41,6 +41,21 @@ uint8 mission_seq_id
 
 Operator 的 GPS 任务（140/141/145）同样发送到公共 `task` 话题，不再提供独立的 `gps_task` Action；Operator RPC 只负责检查和转发。
 
+## GPS 参考原点与坐标系
+
+- 140、141、145 及 GPS 区域任务 142（包括 143 的区域搜索阶段）在执行前读取
+  `nav2_input_bridge/get_parameters` 的 `reference_latitude`、`reference_longitude`、
+  `reference_altitude` 和 `goal_output_frame`，验证坐标系与参数类型，并保留旧版 (0,0) 未配置原点检查。141 的完整往返
+  使用同一任务参考原点。直接发布公共 `task` 话题也经过这些检查。
+- 普通 GPS 模式的 ENU 为 `<ns>/map`；GPS 路网模式的 ENU 为 `<ns>/odom`，
+  第一个路网参考节点为 ENU 原点，路网与 PCD 始终保留原始 map 坐标。
+  定点/巡线/多点目标在 ENU 发布，路网 navigator 根据 TF 变换到 map；
+  区域搜索将中心和方向一起变换到 map，仍使用 Co-Search 规划。
+- 143 的 `targets/assigned`、`targets/search_assigned` 目标 XYZ 以及观察到达
+  回报均使用本机器人 `<ns>/map`（米）。消息不带 frame_id；GPS 路网模式下，
+  外部发送方必须先将地理 ENU（odom）转换成点云 map，不能将 ENU 数值直接作为
+  map 坐标，也不能将已经是 map 的目标再次旋转。现有 ROS 消息格式不变。
+
 ## 状态
 
 - `/<namespace>/robot_task_status`：`task_interfaces/msg/TaskStatus`，约 1 Hz。活动任务进度 1–99，终态 100；

@@ -18,7 +18,7 @@ from rclpy.task import Future
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from multi_goal_to_gp_goal.coordinates import lla_to_enu
+from multi_goal_to_gp_goal.coordinates import lla_to_enu, origin_from_parameters, REFERENCE_PARAMETERS
 
 
 class PointGoalNode(Node):
@@ -37,6 +37,7 @@ class PointGoalNode(Node):
 
         self._navigation = NavigationClient(self, strict_ownership=True)
         self._reference_client = self.create_client(GetParameters, 'nav2_input_bridge/get_parameters')
+        self._reference_future = None
         qos = QoSProfile(depth=10, reliability=qos_profile_sensor_data.reliability)
         self._odom_sub = self.create_subscription(
             Odometry, self.get_parameter('odom_topic').value, self._on_odom, qos)
@@ -81,13 +82,7 @@ class PointGoalNode(Node):
         return frame
 
     def _origin(self):
-        return (self.get_parameter('reference_latitude').value,
-                self.get_parameter('reference_longitude').value,
-                self.get_parameter('reference_altitude').value)
-
-    def _origin_is_set(self):
-        lat, lon, _ = self._origin()
-        return abs(lat) >= 1e-9 or abs(lon) >= 1e-9
+        return tuple(self.get_parameter(name).value for name in REFERENCE_PARAMETERS[:3])
 
     def _on_goal(self, request):
         if self._active:
@@ -99,8 +94,8 @@ class PointGoalNode(Node):
                 not -180.0 <= p.longitude <= 180.0):
             self.get_logger().error('Rejecting invalid GPS target.')
             return GoalResponse.REJECT
-        if request.capability_id != 'operator_gps' and not self._origin_is_set():
-            self.get_logger().error('reference_latitude/longitude must be configured.')
+        if not self._reference_client.service_is_ready():
+            self.get_logger().error('Active GPS reference service unavailable.')
             return GoalResponse.REJECT
         self._active = True
         return GoalResponse.ACCEPT
@@ -108,6 +103,8 @@ class PointGoalNode(Node):
     def _on_cancel(self, _goal_handle):
         self._navigation.cancel()
         self._reason = 'canceled'
+        if self._reference_future is not None:
+            self._reference_future.cancel()
         return CancelResponse.ACCEPT
 
     async def _execute(self, goal_handle):
@@ -124,21 +121,17 @@ class PointGoalNode(Node):
         self._done_future = Future()
         self._active = True
         try:
-            origin = self._origin()
-            if request.capability_id == 'operator_gps':
-                # Same live reference used by the operator and nav2_input_bridge.
-                if not self._reference_client.service_is_ready():
-                    raise ValueError('active GPS reference unavailable')
-                response = await self._reference_client.call_async(GetParameters.Request(
-                    names=['reference_latitude', 'reference_longitude', 'reference_altitude', 'goal_output_frame']))
-                vals = response.values
-                if (len(vals) != 4 or any(v.type != 3 for v in vals[:3]) or
-                        vals[3].type != 4 or vals[3].string_value != self._global_frame):
-                    raise ValueError('active GPS reference/frame mismatch')
-                origin = tuple(v.double_value for v in vals[:3])
-                if (not all(math.isfinite(v) for v in origin) or
-                        abs(origin[0]) > 90 or abs(origin[1]) > 180):
-                    raise ValueError('invalid active GPS reference')
+            # Public Task 140/145 and direct point goals use the same live
+            # ENU reference as Operator. Never relabel ENU as the planner map.
+            if not self._reference_client.service_is_ready():
+                raise ValueError('Active GPS reference service unavailable')
+            self._reference_future = self._reference_client.call_async(
+                GetParameters.Request(names=list(REFERENCE_PARAMETERS)))
+            try:
+                response = await self._reference_future
+            finally:
+                self._reference_future = None
+            origin = origin_from_parameters(response.values, self._global_frame)
             self._target_enu = lla_to_enu(*self._target, *origin)
             heading = 0.0
             if request.capability_id == 'operator_gps':
