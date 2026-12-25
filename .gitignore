@@ -24,6 +24,7 @@ __pycache__/
 /deploy/nx/config.env
 /deploy/nx/hil.env
 /deploy/nx/reports/
+/deploy/nx/autostart/robot.env
 
 # Native local HIL runtime packages
 /hil_deps/
