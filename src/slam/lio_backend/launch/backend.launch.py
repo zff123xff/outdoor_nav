@@ -31,6 +31,7 @@ def _node(context):
             'mode': LaunchConfiguration('mode'),
             'map_path': LaunchConfiguration('map_path'),
             'output_dir': LaunchConfiguration('output_dir'),
+            'pcd_only': LaunchConfiguration('pcd_only'),
             'odom_topic': LaunchConfiguration('odom_topic'),
             'imu_cloud_topic': LaunchConfiguration('imu_cloud_topic'),
             'use_sim_time': LaunchConfiguration('use_sim_time'),
@@ -45,6 +46,7 @@ def generate_launch_description():
         DeclareLaunchArgument('mode', default_value='mapping', choices=['mapping', 'localization']),
         DeclareLaunchArgument('map_path', default_value=''),
         DeclareLaunchArgument('output_dir', default_value=''),
+        DeclareLaunchArgument('pcd_only', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('map_frame', default_value=''),
         DeclareLaunchArgument('odom_frame', default_value=''),
         DeclareLaunchArgument('base_frame', default_value=''),
@@ -55,3 +57,4 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         OpaqueFunction(function=_node),
     ])
+

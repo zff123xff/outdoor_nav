@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 import numpy as np
 
-MAX_PCD_BYTES = 512 * 1024 * 1024
-MAX_PCD_POINTS = 20_000_000
+MAX_PCD_BYTES = 8 * 1024 * 1024 * 1024  # same streaming limit as map_store
+MAX_PCD_POINTS = 500_000_000
 
 
 def sample_xyz(msg, limit):
@@ -91,3 +91,4 @@ def read_pcd(path, limit=100000):
         else:
             raise ValueError('PCD preview supports binary/ASCII; compressed input needs conversion')
     return xyz[np.isfinite(xyz).all(axis=1)]
+

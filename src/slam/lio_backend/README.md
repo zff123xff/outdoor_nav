@@ -252,32 +252,58 @@ binary-compressed PCD files. It needs `python3-numpy`, `python3-matplotlib`, and
 `python3-pyqt5` (`sudo apt install python3-numpy python3-matplotlib python3-pyqt5`).
 
 
-### Live incremental map updates
-In mapping mode the backend periodically snapshots accepted keyframe poses and
-immutable clouds under the state lock. A separate worker runs the shared
-two-pass static-map evidence/geometry reconstruction outside that lock, at
-most one replay in flight, with a minimum pause of `mapping_preview_period_s`
-between replays. This is a periodic reconstruction of accumulated evidence,
-not an O(new scans)-only incremental algorithm. Ray endpoints are representative
-received deskewed points (not additional voxel-filter centroids), using the
-end-of-scan LiDAR origin approximation. Exact DDA is the default; the existing
-per-keyframe hit veto, ray endpoint protection and free-vote thresholds
-remain. Neighbor reobservations are diagnostic only: a voxel with sufficient
-own free evidence is cleared independently of neighboring hits.
-`removed_old_near_hits` in the live update log counts the removed prior voxels
-that would previously have been protected by the 3x3x3 neighborhood rule. No loop closure or pose graph optimization is triggered by this worker.
+### New mapping versus incremental mapping
 
-`slam/mapping_cloud` is a map-frame, transient-local, depth-1 PointCloud2
-replacement snapshot with the newest included keyframe's observation stamp.
-It only contains retained prior and confirmed new static geometry, sampled to
-`mapping_preview_max_points`. It is not a navigation obstacle source.
-Old PCD geometry remains immutable. For continued mapping the same replay
-also constructs a separate working NDT target at incremental_map_voxel_size;
-unconfirmed new points can support map expansion, except strong free-dominated
-cells. The matching worker accepts only an epoch-matching target with at least
-100 points in the current local crop, retains the newer keyframes (maximum 32 for handoff), and
-invalidates its crop cache. Save/initialpose/graph epoch changes supersede
-in-flight replay; the next replay uses the current historical poses. Save uses
-the full unsampled static map; PCD-only and live grid export semantics are
-unchanged. The online replay cost grows with map history and needs target-device
-profiling, particularly for the 0.10 m evidence resolution and long rays.
+With no map_path, mapping retains the existing keyframe preview, loop closure,
+Ceres pose graph and optimized save workflow. With map_path, incremental mapping
+streams the parent PCD into a session-private disk block cache. It retains the
+parent map coordinate datum and never modifies the parent PCD.
+
+The incremental WorkingMap uses one global lattice. A read-only prior block
+store and copy-on-write overlay give one logical working map, without two full
+clouds in memory. The cache has an estimated resident byte budget (one third
+reference, two thirds overlay), high/low watermarks, LRU and at most one
+immutable asynchronous dirty write per cache. Empty overlay blocks are tombstones.
+Writes are atomically renamed within the cache directory; an I/O failure pauses
+mapping or export rather than reloading stale geometry. Only the occupied voxel
+geometry and block metadata persist for the session. This is not a crash-recovery
+journal; normal successful shutdown removes the session cache. Cache accounting
+does not include the block index, transient read/copy scratch, NDT structures,
+ROS messages or process RSS. Reads and pressure-induced backpressure can block
+the mapping worker. Profile latency and memory on NX before deployment.
+
+NDT targets are bounded, immutable crops of the original prior. This prevents
+fresh geometry from validating its own drifting pose. The crop is reused until
+the robot moves beyond its margin; it is not a second mutable map. New areas
+without sufficient prior support intentionally pause permanent updates. Only
+valid, fresh, geometrically observable matches permit map writes; correction
+jumps reset temporary evidence. The last valid map-to-odom is retained upon
+match rejection. New map and ordinary localization paths are unchanged.
+
+Every accepted scan at the configured update rate supplies endpoint hit vetoes
+and up to max_rays actual return rays in front of base_link. DDA protects the
+endpoint and never votes free for unobserved space. Distinct acquisition stamps,
+time-bounded evidence, opposite-vote reset and configurable hit/free thresholds
+reject single-frame transient changes. Keyframes (motion or maximum elapsed
+period) write occupied voxel representatives; free evidence may delete occupied
+voxels without selecting a keyframe. Scan-end LiDAR origin is an approximation.
+There is no historical incremental keyframe replay and no pose graph optimization.
+
+slam/mapping_cloud is a bounded view: sampled global block representatives
+and resident geometry only, without reading cold blocks or perturbing LRU.
+slam/incremental_mapping_status reports estimated resident bytes, logical blocks
+and cumulative added/removed voxel counts. The existing optimize_and_save_map
+service exports all resident and on-disk occupied voxels once into binary
+optimized_map.pcd (compatible filename; no graph optimization in incremental
+mode), plus metadata, unchanged parent road files if present, and optional live
+grid. The grid is not reconstructed static geometry. Save uses a staging
+directory and same-directory atomic rename. ASCII and uncompressed binary
+XYZ/XYZI PCD are supported; convert compressed or unsupported field layouts to
+a separate compatible PCD first. Ordinary PCD localization still uses its full
+map loader; very large exported maps require a later navigation-side change.
+The initial implementation uses demand-loading and LRU, not spatial prefetch.
+
+The incremental_mapping parameters in backend.yaml are engineering defaults,
+not target-device performance guarantees. Test incremental_map's standalone
+C++ regression (including swaps, empty-overlay tombstones, failed writeback and
+online ray evidence) and ROS runtime replay before hardware use.

@@ -73,6 +73,21 @@
     static_map_use_dda: true
     mapping_preview_period_s: 3.0  # minimum delay between completed snapshot replays
     mapping_preview_max_points: 50000  # WebSocket point limit; not a PCD/NDT limit
+    incremental_mapping:
+      voxel_size_m: 0.10
+      block_size_m: 10.0
+      cache_memory_limit_mb: 512
+      cache_high_watermark: 0.90
+      cache_low_watermark: 0.70
+      max_crop_points: 1500000
+      min_hit_frames: 3
+      min_free_frames: 5
+      clearing_range_m: 15.0
+      clearing_rate_hz: 5.0
+      max_rays: 600
+      evidence_window_s: 5.0
+      preview_period_s: 1.0
+      max_keyframe_period_s: 2.0
     online_dynamic:
       enabled: true
       voxel_size: 0.30

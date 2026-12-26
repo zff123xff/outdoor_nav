@@ -26,25 +26,25 @@ def pump(node, seconds):
         rclpy.spin_once(node, timeout_sec=0.05)
 
 
-def selected_keyframe_count(messages):
-    counts = []
+def incremental_update_for(messages, stamp):
+    key = stamp.sec * 1_000_000_000 + stamp.nanosec
     for message in messages:
         try:
             event = json.loads(message)
         except (TypeError, json.JSONDecodeError):
             continue
-        if event.get('event') == 'keyframe_candidate' and event.get('selected'):
-            counts.append(int(event.get('keyframe_count_after', 0)))
-    return max(counts, default=0)
+        if event.get('event') == 'incremental_update' and event.get('sensor_stamp_ns') == key:
+            return event
+    return None
 
 
 def send_initialpose_until_ready(node, publisher, message, statuses):
     end = time.monotonic() + 8
     while time.monotonic() < end and not any(
-            status in ('initialpose_received', 'localized') for status in statuses):
+            status in ('relocalization_in_progress', 'localization_committed') for status in statuses):
         publisher.publish(message)
         pump(node, 0.2)
-    assert any(status in ('initialpose_received', 'localized') for status in statuses), (
+    assert any(status in ('relocalization_in_progress', 'localization_committed') for status in statuses), (
         f'backend did not accept initialpose; recent statuses={statuses[-8:]}')
 
 
@@ -61,7 +61,7 @@ def assert_map_to_odom_tf(node, buffer):
 
 
 random.seed(11)
-removed_obstacle = (4.2, 0.12, 0.12, 1.0)
+removed_obstacle = (4.25, 0.12, 0.12, 1.0)
 new_structure = (6.15, 0.18, 0.18, 1.0)
 temporary_obstacle = (3.15, 3.15, 0.15, 1.0)
 repeatedly_hit_old = (4.28, 2.18, 0.12, 1.0)
@@ -73,7 +73,7 @@ special_points = (removed_obstacle, new_structure, temporary_obstacle,
                   repeatedly_hit_old, neighbor_protected_old, neighbor_witness,
                   )
 points = []
-while len(points) < 2500:
+while len(points) < 7000:
     candidate = (random.uniform(-7, 7), random.uniform(-7, 7), random.uniform(-1, 2), 1.0)
     if any(sum((candidate[k] - special[k]) ** 2 for k in range(3)) < 0.8 ** 2
            for special in special_points):
@@ -208,6 +208,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 (len(prior_points), len(prior_points)))
         for p in prior_points:
             f.write('%f %f %f %f\n' % p)
+    original_bytes = old.read_bytes()
+    (Path(tmp) / "net.yaml").write_text("map:\n0 default\n")
     cmd = [os.environ['LIO_BACKEND_BINARY'], '--ros-args', '--log-level',
            'lio_backend:=debug', '-p', 'mode:=mapping',
            '-p', 'map_path:=' + str(old), '-p', 'output_dir:=' + tmp,
@@ -215,7 +217,11 @@ with tempfile.TemporaryDirectory() as tmp:
            '-p', 'diagnostics_enabled:=true',
            '-p', 'keyframe_distance:=0.08', '-p', 'max_fitness:=5.0',
            '-p', 'initial_pose_search_xy:=0.02', '-p', 'initial_pose_search_yaw_deg:=0.5',
-           '-p', 'static_min_hit_frames:=3', '-p', 'old_clear_min_free_frames:=5']
+           '-p', 'incremental_mapping.voxel_size_m:=0.3',
+           '-p', 'incremental_mapping.block_size_m:=9.0',
+           '-p', 'incremental_mapping.max_rays:=10000',
+           '-p', 'incremental_mapping.min_hit_frames:=3',
+           '-p', 'incremental_mapping.min_free_frames:=5']
     if os.environ.get('LIO_CHECK_BRANCHES'):
         cmd.extend(['-p', 'registration_source_voxel_size:=0.4'])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -289,6 +295,7 @@ with tempfile.TemporaryDirectory() as tmp:
         initial.header.stamp = node.get_clock().now().to_msg()
         initial.pose.pose.orientation.w = 1.0
         send_initialpose_until_ready(node, initial_pub, initial, statuses)
+        updates = []
         for i in range(9):
             position = i * 0.12
             stamp = node.get_clock().now().to_msg()
@@ -302,16 +309,16 @@ with tempfile.TemporaryDirectory() as tmp:
             header = Header()
             header.stamp = stamp
             header.frame_id = 'imu_link'
-            observed = points + [new_structure]
+            sensor_origin = (position + 0.15, 0.0, 0.0)
+            observed = points + [new_structure, neighbor_witness,
+                                 free_ray_endpoint(sensor_origin, removed_obstacle[:3])]
             if i == 0:
                 observed.append(temporary_obstacle)
-            # Two endpoint hits establish self occupancy evidence. In each of
-            # the seven later keyframes, construct rays through both old voxels
-            # and return beyond them. This guarantees free-space evidence is
-            # actually measured along each candidate voxel rather than relying
-            # on incidental random background rays.
+            # Start with two occupied observations, then measure free space
+            # through each old voxel. Exact current-frame hits veto clearing,
+            # but a neighboring return does not protect another voxel.
             if i < 2:
-                observed.extend([repeatedly_hit_old, neighbor_witness])
+                observed.append(repeatedly_hit_old)
             else:
                 # base->livox is +0.15 m and imu<-livox is -0.05 m, so the
                 # shared LiDAR origin is at base x + 0.15 m in this fixture.
@@ -327,16 +334,17 @@ with tempfile.TemporaryDirectory() as tmp:
             odom_pub.publish(odom)
             cloud_pub.publish(cloud)
             end = time.monotonic() + 8
-            while selected_keyframe_count(backend_diagnostics) < i + 1 and time.monotonic() < end:
+            while incremental_update_for(backend_diagnostics, stamp) is None and time.monotonic() < end:
                 pump(node, 0.1)
-            assert selected_keyframe_count(backend_diagnostics) >= i + 1, (
-                f'backend did not select keyframe {i + 1}; diagnostics={backend_diagnostics[-8:]}')
+            update = incremental_update_for(backend_diagnostics, stamp)
+            assert update is not None, (
+                f'backend did not update scan {i + 1}; diagnostics={backend_diagnostics[-8:]}')
+            updates.append(update)
+            pump(node, 0.25)  # independent acquisitions respect the 5 Hz update budget
         if os.environ.get('LIO_CHECK_BRANCHES'):
-            events = [json.loads(message) for message in backend_diagnostics]
-            sources = [e['source_points'] for e in events if e.get('scope') == 'localization_scan']
-            stored = [e['input_point_count'] for e in events if e.get('selected')]
-            assert sources and stored and min(stored) > max(sources), (sources, stored)
-            print('PASS: NDT source counts', sources, 'stored counts', stored)
+            assert all(e['input_point_count'] > e['registration_points'] for e in updates), updates
+        assert sum(e['added'] for e in updates) > 0, updates
+        assert sum(e['removed'] for e in updates) >= 3, updates
         end = time.monotonic() + 30
         while len(corrections) < 6 and time.monotonic() < end:
             pump(node, 0.1)
@@ -377,48 +385,16 @@ with tempfile.TemporaryDirectory() as tmp:
         assert 'parent_map ' + str(old) in metadata, metadata
         static_points = read_binary_pcd(saved[0])
         assert not near(static_points, removed_obstacle), 'removed old obstacle remains in static PCD'
-        assert near(static_points, repeatedly_hit_old), (
-            'current self-neighbor protection behavior changed: the old voxel hit twice is '
-            'expected to remain until the self-offset bug is fixed')
-        assert near(static_points, neighbor_protected_old), (
-            'an old voxel with a repeatedly hit adjacent voxel must remain protected')
+        assert not near(static_points, repeatedly_hit_old, radius=0.15), 'old obstacle was not cleared'
+        assert not near(static_points, neighbor_protected_old, radius=0.15), 'neighbor hit incorrectly vetoed clear'
+        assert near(static_points, neighbor_witness, radius=0.15), 'same-frame hit was erased'
         assert near(static_points, new_structure), 'stable new structure missing from static PCD'
         assert not near(static_points, temporary_obstacle), 'temporary obstacle entered static PCD'
-        assert 'removed_old_voxels ' in metadata and 'excluded_new_voxels ' in metadata
-        counts = dict(line.split(' ', 1) for line in metadata.splitlines() if ' ' in line)
-        assert 1 <= int(counts['removed_old_voxels']) <= 5, counts
-        assert int(counts['added_new_voxels']) > 0, counts
-        assert int(counts['excluded_new_voxels']) > 0, counts
-        import csv
-        with (saved[0].parent / 'static_voxel_evidence.csv').open(newline='') as f:
-            evidence = list(csv.DictReader(f))
-
-        def evidence_at(point):
-            key = tuple(math.floor(struct.unpack('<f', struct.pack('<f', point[i]))[0] / 0.3)
-                        for i in range(3))
-            rows = [row for row in evidence if tuple(
-                int(row[name]) for name in ('voxel_x', 'voxel_y', 'voxel_z')) == key]
-            assert len(rows) == 1, (point, key, rows)
-            return rows[0]
-
-        self_evidence = evidence_at(repeatedly_hit_old)
-        assert self_evidence['hit_keyframe_count'] == '2', self_evidence
-        assert int(self_evidence['free_keyframe_count']) >= 5, self_evidence
-        assert self_evidence['nearby_reobserved'] == '1', self_evidence
-        assert self_evidence['retained'] == '1', self_evidence
-        self_hit_ids = set(self_evidence['hit_keyframe_ids'].split(';'))
-        self_free_ids = set(self_evidence['free_keyframe_ids'].split(';'))
-        assert len(self_hit_ids) == 2 and len(self_free_ids) >= 5, self_evidence
-        assert self_hit_ids.isdisjoint(self_free_ids), self_evidence
-
-        neighbor_evidence = evidence_at(neighbor_protected_old)
-        witness_evidence = evidence_at(neighbor_witness)
-        assert neighbor_evidence['hit_keyframe_count'] == '0', neighbor_evidence
-        assert int(neighbor_evidence['free_keyframe_count']) >= 5, neighbor_evidence
-        assert neighbor_evidence['nearby_reobserved'] == '1', neighbor_evidence
-        assert witness_evidence['hit_keyframe_count'] == '2', witness_evidence
-        assert neighbor_evidence['retained'] == '1', neighbor_evidence
-        assert len(set(neighbor_evidence['free_keyframe_ids'].split(';'))) >= 5, neighbor_evidence
+        assert 'pcd_geometry_source incremental_working_map' in metadata
+        assert 'pose_graph_optimized false' in metadata
+        assert not (saved[0].parent / 'optimized_poses.txt').exists()
+        assert old.read_bytes() == original_bytes, 'parent PCD was modified'
+        assert (saved[0].parent / 'net.yaml').read_bytes() == (Path(tmp) / 'net.yaml').read_bytes()
         print('PASS:', response.message, 'corrections=', len(corrections))
 
         proc.terminate()
@@ -698,3 +674,4 @@ with tempfile.TemporaryDirectory() as tmp:
             print('BACKEND OUTPUT:', output[-3000:])
         if os.environ.get('LIO_DEBUG'):
             print('TF ADAPTER OUTPUT:', adapter_output[-3000:])
+

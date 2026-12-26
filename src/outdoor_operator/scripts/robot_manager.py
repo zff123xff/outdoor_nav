@@ -38,7 +38,7 @@ from gps_points_viz import GpsPoints
 from gps_points_store import origin_from_parameters, REFERENCE_NAMES, coordinates
 from owned_launch import OwnedLaunch
 from external_navigation_cleanup import cleanup, matches, NAV_EXECUTABLES
-from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES, resolve_map_root
+from map_store import within, read_grid, map_pcd, _regular, MAX_PCD_BYTES, MAX_STREAM_PCD_BYTES, resolve_map_root
 
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -140,6 +140,8 @@ class Manager(Node):
         self.initial_seen = False
         self.initial_stamp = 0
         self.backend_state = ""
+        self.incremental_status = {}
+        self.incremental_status_at = 0.
         self.costmap = None
         self.costmap_at = 0.
         self.task_state = 'idle'
@@ -181,6 +183,8 @@ class Manager(Node):
         self.create_subscription(String, 'backend_status', self.on_backend,
                                  QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
                                             durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(String, 'slam/incremental_mapping_status',
+                                 self.on_incremental_status, LATCHED)
         self.create_subscription(PoseWithCovarianceStamped, 'amcl_pose', self.on_amcl, LATCHED)
         self.create_subscription(OccupancyGrid, 'global_costmap/costmap',
                                  self.on_costmap, qos_profile_sensor_data)
@@ -205,6 +209,19 @@ class Manager(Node):
             elif msg.data == 'localization_committed' and self.initial_seen:
                 self.initial_pending = False
                 self.ready = False
+
+    def on_incremental_status(self, msg):
+        if (self.proc is None or self.stopping_at is not None or
+                self.mode != 'lidar_mapping' or self.expected_map is None):
+            return
+        try:
+            data = json.loads(msg.data)
+            if not isinstance(data, dict):
+                return
+            self.incremental_status = data
+            self.incremental_status_at = time.monotonic()
+        except (TypeError, ValueError):
+            pass
 
     def on_amcl(self, msg):
         if (self.source == 'grid' and self.initial_pending and msg.header.frame_id == self.frame
@@ -248,6 +265,10 @@ class Manager(Node):
                     initial_pose_pending=self.initial_pending, backend_state=self.backend_state,
                     task_id=self.task_id, task_state=self.task_state, message=self.task_message,
                     progress=self.progress, save_state=self.save_state,
+                    mapping_strategy=('incremental' if self.expected_map is not None else 'new')
+                        if self.mode == 'lidar_mapping' else '',
+                    incremental_mapping=self.incremental_status if
+                        self.mode == 'lidar_mapping' and time.monotonic()-self.incremental_status_at < 5. else {},
                     save_service_ready=self.save_client.service_is_ready(),
                     stopping=self.stopping_at is not None or self.stop_requested,
                     external_nodes=self.external_navigation(),
@@ -391,10 +412,11 @@ class Manager(Node):
             if args.get('directory'):
                 directory = directory_at(self.root, args['directory'])
                 selected = args.get('pcd', '')
-                pcd = (_regular(directory, within(directory, selected), MAX_PCD_BYTES)
+                pcd = (_regular(directory, within(directory, selected), MAX_STREAM_PCD_BYTES)
                        if selected else map_pcd(directory))
                 if not pcd or pcd.suffix.lower() != '.pcd':
                     raise ValueError('Old PCD not found')
+                pcd = _regular(directory, pcd, MAX_STREAM_PCD_BYTES)
                 expected_map = pcd.resolve()
                 active_map, source = directory.relative_to(self.root).as_posix(), 'pcd'
                 cmd.append('map_path:=' + str(expected_map))
@@ -404,6 +426,7 @@ class Manager(Node):
         self.initial_seen = False
         self.initial_stamp = self.started_ns if self.initial_pending else 0
         self.backend_state = ''
+        self.incremental_status, self.incremental_status_at = {}, 0.
         self.proc = OwnedLaunch(cmd, self.workspace)
         self.mode, self.active_map, self.source, self.expected_map = mode, active_map, source, expected_map
         self.gps_road_alignment = gps_road_alignment
@@ -741,9 +764,9 @@ class Manager(Node):
 
     def save(self, stop_after):
         if self.mode != 'lidar_mapping':
-            raise ValueError('仅激光建图模式可保存优化 PCD')
+            raise ValueError('仅激光建图模式可保存 PCD')
         if self.saving:
-            raise ValueError('正在优化并保存 PCD，请等待完成')
+            raise ValueError('正在保存 PCD，请等待完成')
         if self.task_state in BUSY:
             raise ValueError(f'任务状态为 {self.task_state}，请等待任务结束或取消完成')
         if not self.save_client.service_is_ready():
@@ -877,6 +900,7 @@ class Manager(Node):
                 self.initial_stamp = 0
                 self.ready, self.ready_at = False, 0.
                 self.backend_state = ''
+                self.incremental_status, self.incremental_status_at = {}, 0.
                 self.costmap, self.costmap_at = None, 0.
                 self.stopping_at = None
                 self.stop_requested = False
@@ -927,3 +951,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

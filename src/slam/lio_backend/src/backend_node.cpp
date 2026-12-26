@@ -5,6 +5,7 @@
 #include "relocalization_quality.hpp"
 #include "voxel_ray_evidence.hpp"
 #include "static_voxel_policy.hpp"
+#include "incremental_mapper.hpp"
 #include "online_dynamic_detector.hpp"
 #include "runtime_debug_stream.hpp"
 #include <ceres/ceres.h>
@@ -409,6 +410,29 @@ class Backend : public rclcpp::Node {
     ndt_overlap_distance_ = positive("ndt_overlap_distance", 2 * legacy, "2*voxel_size");
     static_min_hit_frames_ = declare_parameter<int>("static_min_hit_frames", 3);
     old_clear_min_free_frames_ = declare_parameter<int>("old_clear_min_free_frames", 5);
+    incremental_config_.leaf = positive("incremental_mapping.voxel_size_m", 0.10);
+    incremental_config_.block_m = positive("incremental_mapping.block_size_m", 10.0);
+    incremental_config_.high = positive("incremental_mapping.cache_high_watermark", 0.90);
+    incremental_config_.low = positive("incremental_mapping.cache_low_watermark", 0.70);
+    const int cache_mb = declare_parameter<int>("incremental_mapping.cache_memory_limit_mb", 512);
+    const int crop_points = declare_parameter<int>("incremental_mapping.max_crop_points", 1500000);
+    if (cache_mb < 16 || cache_mb > 4096 || crop_points < 100 || crop_points > 5000000)
+      throw std::invalid_argument("invalid incremental cache or crop budget");
+    incremental_config_.cache_bytes = static_cast<size_t>(cache_mb) * 1024 * 1024;
+    incremental_config_.max_crop_points = static_cast<size_t>(crop_points);
+    incremental_evidence_.rate_hz = positive("incremental_mapping.clearing_rate_hz", 5.0);
+    incremental_evidence_.range_m = positive("incremental_mapping.clearing_range_m", 15.0);
+    incremental_evidence_.window_s = positive("incremental_mapping.evidence_window_s", 5.0);
+    const int max_rays = declare_parameter<int>("incremental_mapping.max_rays", 600);
+    if (max_rays<1 || max_rays>10000) throw std::invalid_argument("invalid incremental ray limit");
+    incremental_evidence_.max_rays = static_cast<size_t>(max_rays);
+    incremental_evidence_.min_hit = declare_parameter<int>("incremental_mapping.min_hit_frames", static_min_hit_frames_);
+    incremental_evidence_.min_free = declare_parameter<int>("incremental_mapping.min_free_frames", old_clear_min_free_frames_);
+    incremental_preview_period_s_ = positive("incremental_mapping.preview_period_s", 1.0);
+    incremental_keyframe_period_s_ = positive("incremental_mapping.max_keyframe_period_s", 2.0);
+    if (incremental_preview_period_s_ < 1.0 || incremental_preview_period_s_ > 60.0 ||
+        incremental_keyframe_period_s_ > 60.0)
+      throw std::invalid_argument("invalid incremental mapping periods");
     ndt_resolution_ = positive("ndt_resolution", 1.0);
     ndt_step_size_ = positive("ndt_step_size", 0.1);
     ndt_translation_epsilon_m_ = positive("ndt_translation_epsilon_m", 0.01);
@@ -609,6 +633,9 @@ class Backend : public rclcpp::Node {
         get_parameter("diagnostics_topic").as_string(), 50);
     static_map_diagnostics_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
         "slam/static_map_diagnostics", rclcpp::QoS(1).reliable());
+    if (mode_ == "mapping" && !map_path_.empty())
+      incremental_status_pub_ = create_publisher<std_msgs::msg::String>(
+          "slam/incremental_mapping_status", rclcpp::QoS(1).reliable().transient_local());
     if (mode_ == "mapping")
       mapping_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
           "slam/mapping_cloud", rclcpp::QoS(1).reliable().transient_local());
@@ -633,7 +660,7 @@ class Backend : public rclcpp::Node {
       map_convention_ = "gravity_aligned_base_origin_v1";
       coordinate_datum_ = "base_link_at_mapping_start";
     }
-    publish_status(target_ ? "waiting_initialpose" : (mode_ == "mapping" ? "mapping_new" : "waiting_map"));
+    publish_status((target_ || incremental_mapper_) ? "waiting_initialpose" : (mode_ == "mapping" ? "mapping_new" : "waiting_map"));
     // Separate latest-only diagnostic worker; no access to matcher or map state.
     debug_stream_ = std::make_unique<lio_logging::DebugStream>(*this);
     online_dynamic_ = std::make_unique<OnlineDynamicDetector>(
@@ -671,6 +698,12 @@ class Backend : public rclcpp::Node {
     if (worker_thread_.joinable()) worker_thread_.join();
     cancel_active_request("shutdown");
     cancel_trace("shutdown");
+    incremental_mapper_.reset();
+    if (!incremental_cache_root_.empty() && !incremental_cache_fault_) {
+      std::error_code error;
+      fs::remove_all(incremental_cache_root_, error);
+      if (error) RCLCPP_WARN(get_logger(), "Cannot remove incremental cache: %s", error.message().c_str());
+    }
   }
 
  private:
@@ -1726,11 +1759,15 @@ class Backend : public rclcpp::Node {
     Timer frame{stats_, "online.frame"};
     if (stats_.enabled) stats_.record("online.stamp_age_at_pair", (now().nanoseconds() - key) * 1e-6);
     if (item.request_generation != relocation_generation_.load()) return;
+    if (incremental_mapper_ && (!localization_stamp_fresh(key) || mapping_saving_.load())) return;
     std::unique_lock<std::mutex> lock(state_mutex_);
     if (item.map_generation != map_generation_.load() ||
         item.request_generation != relocation_generation_.load() || mapping_click_) return;
     LIO_DETAIL(debug_stream_.get(), get_logger(), "Consuming synchronized odometry/cloud at stamp=%lld",
         static_cast<long long>(key));
+    if (incremental_mapper_ && (odom.header.frame_id != odom_frame_ ||
+        key <= last_incremental_pair_stamp_ || mapping_saving_.load())) return;
+    if (incremental_mapper_) last_incremental_pair_stamp_ = key;
     if (cloud_msg.header.frame_id != imu_frame_ || odom.child_frame_id != imu_frame_) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Cloud/odom body frames differ: %s/%s", cloud_msg.header.frame_id.c_str(), odom.child_frame_id.c_str());
       return;
@@ -1758,7 +1795,7 @@ class Backend : public rclcpp::Node {
       if (mode_ == "mapping" && map_path_.empty() && !target_ && !map_to_odom_) {
         initialize_new_map_origin(raw, odom.header.stamp);
       }
-      if (target_ && !map_to_odom_ && !candidate_map_to_odom_) {
+      if ((target_ || incremental_mapper_) && !map_to_odom_ && !candidate_map_to_odom_) {
         publish_status("waiting_initialpose");
         return;
       }
@@ -1774,15 +1811,16 @@ class Backend : public rclcpp::Node {
       }
       const auto input = body;
       // Share an identical filter result only within this scan. Never filter a coarser branch.
-      if (target_ || registration_source_voxel_size_ == keyframe_voxel_size_) {
+      if (target_ || incremental_mapper_ || registration_source_voxel_size_ == keyframe_voxel_size_) {
         Timer filter{stats_, "online.input_filter", input->size()};
         body = downsample(input, float(registration_source_voxel_size_));
         filter.out = body->size();
       }
       std::optional<Pose> map_match;
+      bool incremental_correction_jump=false;
       search_pending_result_.reset();
-      if (target_) {
-        apply_mapping_registration(raw);
+      if (target_ || incremental_mapper_) {
+        if (!incremental_mapper_) apply_mapping_registration(raw);
         const Pose active_correction = candidate_map_to_odom_ ? *candidate_map_to_odom_ : *map_to_odom_;
         Pose prior = active_correction * raw;
         const Pose odom_base = raw * base_from_imu_.inverse();
@@ -1812,19 +1850,41 @@ class Backend : public rclcpp::Node {
         if (perform_search) search_pending_ = false;
         std::optional<Pose> pending_candidate_correction;
         lock.unlock();
-        Timer crop_time{stats_, "online.crop", registration_map_snapshot->size()};
-        pcl::CropBox<pcl::PointXYZI> crop;
-        crop.setInputCloud(registration_map_snapshot);
-        const auto center = center_map_base.translation().cast<float>();
-        const float radius = float(localization_radius_);
-        crop.setMin(Eigen::Vector4f(center.x()-radius,center.y()-radius,center.z()-radius,1));
-        crop.setMax(Eigen::Vector4f(center.x()+radius,center.y()+radius,center.z()+radius,1));
-        pcl::Indices indices;
-        crop.filter(indices);
-        if (!online_target_.cloud || indices != online_target_.indices) {
-          auto local = std::make_shared<Cloud>();
-          pcl::copyPointCloud(*registration_map_snapshot, indices, *local);
-          online_target_ = {std::move(indices), std::move(local), nullptr};
+        Timer crop_time{stats_, "online.crop", registration_map_snapshot ? registration_map_snapshot->size() : 0};
+        if (incremental_mapper_) {
+          // The immutable prior is the global position anchor. The bounded crop
+          // is a read-only snapshot, not another maintained local map.
+          const Eigen::Vector3d center = center_map_base.translation();
+          const double margin = 2.0;
+          if (!incremental_crop_center_ || !online_target_.cloud ||
+              (center - *incremental_crop_center_).cwiseAbs().maxCoeff() > margin) {
+            const double radius = localization_radius_ + search_xy_ + margin;
+            const auto points = incremental_mapper_->crop(
+                {center.x()-radius,center.y()-radius,center.z()-radius},
+                {center.x()+radius,center.y()+radius,center.z()+radius});
+            auto local = std::make_shared<Cloud>();
+            local->reserve(points.size());
+            for (const auto &p : points) {
+              pcl::PointXYZI point; point.x=p.x; point.y=p.y; point.z=p.z; point.intensity=p.intensity;
+              local->push_back(point);
+            }
+            online_target_ = {{}, downsample(local, float(registration_target_voxel_size_)), nullptr};
+            incremental_crop_center_ = center;
+          }
+        } else {
+          pcl::CropBox<pcl::PointXYZI> crop;
+          crop.setInputCloud(registration_map_snapshot);
+          const auto center = center_map_base.translation().cast<float>();
+          const float radius = float(localization_radius_);
+          crop.setMin(Eigen::Vector4f(center.x()-radius,center.y()-radius,center.z()-radius,1));
+          crop.setMax(Eigen::Vector4f(center.x()+radius,center.y()+radius,center.z()+radius,1));
+          pcl::Indices indices;
+          crop.filter(indices);
+          if (!online_target_.cloud || indices != online_target_.indices) {
+            auto local = std::make_shared<Cloud>();
+            pcl::copyPointCloud(*registration_map_snapshot, indices, *local);
+            online_target_ = {std::move(indices), std::move(local), nullptr};
+          }
         }
         const auto &local_map = online_target_.cloud;
         crop_time.out = local_map->size();
@@ -1912,7 +1972,12 @@ class Backend : public rclcpp::Node {
           publish_ndt_diagnostic("localization_scan", match_diagnostics,
                                  stamp_ns(odom.header.stamp));
         }
+        if (incremental_mapper_ && (mapping_saving_.load() || !localization_stamp_fresh(key))) return;
         if (!map_match) {
+          if (incremental_mapper_) {
+            incremental_mapper_->reset_evidence();
+            incremental_write_state_ = "paused_match_rejected";
+          }
           if (map_to_odom_) publish_map_to_odom(*map_to_odom_, odom.header.stamp);
           publish_status("localization_rejected");
           finish_attempt(trace_.reason, body->size(), local_map->size());
@@ -1920,6 +1985,10 @@ class Backend : public rclcpp::Node {
         }
         const Pose matched_base = *map_match * base_from_imu_.inverse();
         if (initialpose_clicked_base_ && !within_initialpose_range(matched_base)) {
+          if (incremental_mapper_) {
+            incremental_mapper_->reset_evidence();
+            incremental_write_state_ = "paused_initialpose_range";
+          }
           if (map_to_odom_) publish_map_to_odom(*map_to_odom_, odom.header.stamp);
           publish_status("localization_rejected_initialpose_range");
           finish_attempt("initialpose_range", body->size(), local_map->size());
@@ -1935,13 +2004,29 @@ class Backend : public rclcpp::Node {
         }
         const auto commit_start = trace_.id ? monotonic_now_ns() : 0;
         ++correction_generation_;
-        map_to_odom_ = *map_match * raw.inverse();
+        const Pose new_correction=*map_match*raw.inverse();
+        if (incremental_mapper_ && map_to_odom_) {
+          const Pose change=map_to_odom_->inverse()*new_correction;
+          incremental_correction_jump=change.translation().norm()>2.*incremental_config_.leaf ||
+              Eigen::AngleAxisd(change.rotation()).angle()>.10;
+          if (incremental_correction_jump) {
+            incremental_mapper_->reset_evidence();
+            last_incremental_keyframe_.reset();
+            incremental_write_state_="paused_correction_jump";
+          }
+        }
+        map_to_odom_ = new_correction;
         candidate_map_to_odom_.reset();
         initialpose_clicked_base_.reset();
         publish_map_to_odom(*map_to_odom_, odom.header.stamp);
         publish_status("localization_committed");
         if (trace_.id) trace_.commit = since_ms(commit_start);
         finish_attempt(nullptr, body->size(), local_map->size());
+      }
+      if (incremental_mapper_) {
+        if (!map_match || mapping_saving_.load() || incremental_cache_fault_ || incremental_correction_jump) return;
+        update_incremental_map(raw, *map_match, *input, key, body->size());
+        return;
       }
       if (mode_ == "mapping") {
         ++keyframe_candidates_;
@@ -2024,6 +2109,11 @@ class Backend : public rclcpp::Node {
         }
       }
     } catch (const std::exception &e) {
+      if (!lock.owns_lock()) lock.lock();
+      if (incremental_mapper_) {
+        incremental_mapper_->reset_evidence();
+        if (!incremental_cache_fault_) incremental_write_state_ = "paused_frame_exception";
+      }
       if (trace_.id && !trace_.idle) finish_attempt("frame_exception", 0, 0);
       RCLCPP_WARN(get_logger(), "Frame rejected: %s", e.what());
     }
@@ -2750,7 +2840,7 @@ class Backend : public rclcpp::Node {
           const Eigen::Matrix4f final_matrix = ndt.getFinalTransformation();
           const auto candidate_quality =
               evaluate_match_quality(*source, target->size(), final_matrix,
-                  *ndt.getSearchMethodTarget(), quality_limits_);
+                  *ndt.getSearchMethodTarget(), quality_limits_, incremental_mapper_ ? &ndt : nullptr);
           const double score = candidate_quality.fitness;
           if (trace_.id) {
             trace_.checks += since_ms(check);
@@ -2759,7 +2849,9 @@ class Backend : public rclcpp::Node {
                 trace_.id, trace_.attempt, evaluated, ms, ndt.getFinalNumIteration(), score);
           }
           if (!std::isfinite(score) ||
-              candidate_quality.confidence < MatchConfidence::ACCEPTABLE) continue;
+              candidate_quality.confidence < MatchConfidence::ACCEPTABLE ||
+              (incremental_mapper_ && (!quality_passes(candidate_quality, quality_limits_) ||
+                  ndt.getFinalNumIteration() >= ndt_max_iterations_))) continue;
           NdtResult result;
           result.pose.matrix() = final_matrix.cast<double>();
           result.fitness = score;
@@ -2767,6 +2859,11 @@ class Backend : public rclcpp::Node {
           result.converged = true;
           result.iterations = ndt.getFinalNumIteration();
           const Pose result_base = result.pose * base_from_imu.inverse();
+          if (incremental_mapper_) {
+            const Pose delta = guess_base.inverse() * result_base;
+            if (!valid_rigid_pose(result.pose) || delta.translation().norm() > max_alignment_translation_ ||
+                Eigen::AngleAxisd(delta.rotation()).angle() > max_alignment_angle_) continue;
+          }
           if (click_center && !within_initialpose_range(result_base, click_center)) continue;
           candidates.push_back({result, result_base});
         }
@@ -2840,7 +2937,7 @@ class Backend : public rclcpp::Node {
     Pose result = Pose::Identity(); result.matrix() = ndt.getFinalTransformation().cast<double>();
     const auto tree = ndt.getSearchMethodTarget();
     const MatchQuality quality = evaluate_match_quality(
-        *source, target->size(), result.matrix().cast<float>(), *tree, quality_limits_);
+        *source, target->size(), result.matrix().cast<float>(), *tree, quality_limits_, incremental_mapper_ ? &ndt : nullptr);
     const double fitness = quality.fitness;
     if (quality_output) *quality_output = quality;
     // Preserve the existing correction bounds in base_link semantics even
@@ -2852,6 +2949,8 @@ class Backend : public rclcpp::Node {
     const double delta_r_deg = Eigen::AngleAxisd(delta.rotation()).angle() * 180.0 / M_PI;
     const bool pose_valid = result.matrix().allFinite();
     const bool accepted = converged && pose_valid &&
+        (!incremental_mapper_ || (valid_rigid_pose(result) && quality_passes(quality, quality_limits_) &&
+           ndt.getFinalNumIteration() < ndt_max_iterations_)) &&
         quality.confidence >= MatchConfidence::ACCEPTABLE &&
         std::isfinite(fitness) && fitness <= max_fitness_ &&
         delta_t <= max_alignment_translation_ && delta_r_deg * M_PI / 180.0 <= max_alignment_angle_;
@@ -2933,7 +3032,7 @@ class Backend : public rclcpp::Node {
     bool committed_before_request = false;
     {
       std::lock_guard<std::mutex> state_lock(state_mutex_);
-      if (!target_) {
+      if (!target_ && !incremental_mapper_) {
         RCLCPP_ERROR(get_logger(), "[RELOCALIZATION_FAILED] request_id=%zu reason=no_target", id);
         return;
       }
@@ -2944,12 +3043,17 @@ class Backend : public rclcpp::Node {
     // RViz and some clients leave stamp at zero. Anchor such a request to the
     // acceptance-time ROS clock, then require a bracketing odometry sample.
     if (click_reference_stamp <= 0) click_reference_stamp = now().nanoseconds();
-    if (mode_ == "localization" && !localization_stamp_fresh(click_reference_stamp)) {
+    if ((mode_ == "localization" || incremental_mapper_) && !localization_stamp_fresh(click_reference_stamp)) {
       RCLCPP_ERROR(get_logger(), "[RELOCALIZATION_FAILED] request_id=%zu reason=click_stamp_not_fresh", id);
       return;
     }
     if (mode_ == "mapping") {
       std::lock_guard<std::mutex> state_lock(state_mutex_);
+      if (incremental_mapper_) {
+        incremental_mapper_->reset_evidence();
+        last_incremental_keyframe_.reset();
+        incremental_write_state_ = "waiting_relocalization";
+      }
       ++correction_generation_;
       ++mapping_preview_epoch_;
       pending_mapping_registration_.reset();
@@ -3087,6 +3191,15 @@ class Backend : public rclcpp::Node {
           "source frame and gravity alignment before navigation. Coordinates will be loaded "
           "unchanged, with no implicit transform or tilt correction.", map_frame_.c_str());
     }
+    if (mode_ == "mapping") {
+      if (output_dir_.empty()) throw std::invalid_argument("incremental mapping requires output_dir");
+      const auto nonce = std::chrono::system_clock::now().time_since_epoch().count();
+      incremental_cache_root_ = fs::path(output_dir_) / (".working_cache_" + std::to_string(nonce));
+      incremental_mapper_ = std::make_unique<incremental_map::IncrementalMapper>(
+          map_path_, incremental_cache_root_, incremental_config_, incremental_evidence_);
+      publish_status("waiting_initialpose");
+      return true;
+    }
     auto map = std::make_shared<Cloud>();
     if (pcl::io::loadPCDFile(map_path_, *map) != 0 || map->size() < 100) return false;
     Timer load{stats_, "load.target_filter", map->size()};
@@ -3094,12 +3207,7 @@ class Backend : public rclcpp::Node {
     load.out = target_->size();
     load.finish();
     if (target_->size() < 100) { target_.reset(); return false; }
-    registration_map_ = mode_ == "mapping" ? std::make_shared<Cloud>(*target_) : target_;
-    if (mode_ == "mapping") {
-      // Keep prior geometry independent of crop, evidence and final output widths.
-      prior_geometry_ = registration_target_voxel_size_ == prior_geometry_voxel_size_
-          ? target_ : downsample(map, float(prior_geometry_voxel_size_));
-    }
+    registration_map_ = target_;
     publish_status("waiting_initialpose");
     return true;
   }
@@ -3433,7 +3541,160 @@ class Backend : public rclcpp::Node {
   // Snapshot the immutable keyframe clouds/poses under the state lock, then replay
   // the SAME static evidence as saving on a separate, latest-only worker.
   // No loop closure, TF update or file IO is performed by this worker.
+  // The mapping worker has already verified the matching pose and exact stamp.
+  // All geometry commits are serialized with relocation/save state changes.
+  void update_incremental_map(const Pose &raw, const Pose &matched, const Cloud &input, int64_t stamp, size_t registration_points) {
+    if (input.size() > incremental_evidence_.max_points) {
+      incremental_write_state_ = "paused_oversized_scan";
+      return;
+    }
+    Pose delta = Pose::Identity();
+    if (last_incremental_keyframe_) delta = last_incremental_keyframe_->inverse()*raw;
+    const bool keyframe = !last_incremental_keyframe_ ||
+        delta.translation().norm() >= keyframe_distance_ ||
+        Eigen::AngleAxisd(delta.rotation()).angle() >= keyframe_angle_ ||
+        stamp-last_incremental_keyframe_stamp_ >= static_cast<int64_t>(incremental_keyframe_period_s_*1e9);
+    try {
+      std::vector<incremental_map::Point> points;
+      points.reserve(input.size());
+      for (const auto &point : input) {
+        if (!pcl::isFinite(point)) continue;
+        const Eigen::Vector3d p = matched * Eigen::Vector3d(point.x,point.y,point.z);
+        points.push_back({float(p.x()),float(p.y()),float(p.z()),
+                          std::isfinite(point.intensity) ? point.intensity : 0.f});
+      }
+      // End-of-scan LiDAR origin in map, matching the deskewed return frame.
+      const Eigen::Vector3d origin = matched * sensor_origin_in_imu_;
+      const Pose map_base=matched*base_from_imu_.inverse();
+      const Eigen::Vector3d forward=map_base.rotation().col(0);
+      const auto result = incremental_mapper_->update({origin.x(),origin.y(),origin.z()}, points, stamp, keyframe,
+                                                        {forward.x(),forward.y(),forward.z()});
+      if (result.applied) {
+        if (keyframe) { last_incremental_keyframe_ = raw; last_incremental_keyframe_stamp_ = stamp; }
+        if (diagnostics_enabled()) {
+          std::ostringstream event;
+          event<<"{\"event\":\"incremental_update\",\"sensor_stamp_ns\":"<<stamp
+               <<",\"keyframe\":"<<(keyframe?"true":"false")<<",\"added\":"<<result.added
+               <<",\"removed\":"<<result.removed<<",\"replaced\":"<<result.replaced
+               <<",\"input_point_count\":"<<input.size()<<",\"registration_points\":"<<registration_points<<"}";
+          publish_diagnostic(event.str());
+        }
+        incremental_write_state_ = "updating";
+      }
+    } catch (const std::exception &e) {
+      incremental_cache_fault_ = true;
+      incremental_write_state_ = "cache_fault";
+      RCLCPP_ERROR(get_logger(), "[INCREMENTAL_MAP_FAULT] %s", e.what());
+    }
+  }
+  void incremental_preview_loop() {
+    while (!mapping_preview_stopping_.load()) {
+      std::string state;
+      {
+        std::unique_lock<std::mutex> lock(state_mutex_);
+        mapping_preview_cv_.wait_for(lock, std::chrono::duration<double>(incremental_preview_period_s_),
+                                     [this]{return mapping_preview_stopping_.load();});
+        if (mapping_preview_stopping_.load()) return;
+        state = incremental_write_state_;
+        if (mapping_saving_.load()) state = "saving";
+        else if (state == "updating" && !localization_stamp_fresh(last_incremental_pair_stamp_))
+          state = "paused_no_fresh_scan";
+      }
+      try {
+        const auto preview = incremental_mapper_->try_preview(size_t(mapping_preview_max_points_));
+        if (!preview) continue;
+        std::ostringstream status;
+        status << "{\"write_state\":\"" << json_escape(state) << "\",\"blocks\":" << preview->stats.blocks
+               << ",\"resident_blocks\":" << preview->stats.resident_blocks
+               << ",\"resident_bytes\":" << preview->stats.resident_bytes
+               << ",\"occupied_voxels\":" << preview->stats.points
+               << ",\"added_voxels\":" << preview->added << ",\"removed_voxels\":" << preview->removed << "}";
+        std_msgs::msg::String status_msg; status_msg.data=status.str();
+        incremental_status_pub_->publish(status_msg);
+        if (preview->stamp<=0 || mapping_saving_.load()) continue;
+        Cloud cloud;
+        cloud.reserve(preview->points.size());
+        for (const auto &p:preview->points) {
+          pcl::PointXYZI point;point.x=p.x;point.y=p.y;point.z=p.z;point.intensity=p.intensity;cloud.push_back(point);
+        }
+        sensor_msgs::msg::PointCloud2 msg;
+        pcl::toROSMsg(cloud,msg);
+        msg.header.frame_id=map_frame_;
+        msg.header.stamp=rclcpp::Time(preview->stamp,get_clock()->get_clock_type());
+        mapping_cloud_pub_->publish(msg);
+      } catch (const std::exception &e) {
+        std_msgs::msg::String status_msg;
+        status_msg.data="{\"write_state\":\""+json_escape(state=="cache_fault"?state:"preview_failed")+"\"}";
+        incremental_status_pub_->publish(status_msg);
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "[INCREMENTAL_PREVIEW_FAILED] %s", e.what());
+      }
+    }
+  }
+  void save_incremental_map(std_srvs::srv::Trigger::Response &r) {
+    struct SaveGuard {
+      std::atomic<bool> &flag;
+      explicit SaveGuard(std::atomic<bool> &f):flag(f){flag.store(true);}
+      ~SaveGuard(){flag.store(false);}
+    } guard(mapping_saving_);
+    GridSnapshot snapshot;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      if (incremental_cache_fault_) {r.message="incremental cache fault; preserving session cache";return;}
+      if (!map_to_odom_ || mapping_click_ || candidate_map_to_odom_) {
+        r.message="waiting for committed initial localization";return;
+      }
+      snapshot={latest_grid_,live_grid_receive_sequence_,last_paired_stamp_};
+    }
+    const bool grid_ready = snapshot.grid && snapshot.grid->header.frame_id==map_frame_ &&
+        snapshot.grid->info.width>0 && snapshot.grid->info.height>0 &&
+        std::isfinite(snapshot.grid->info.resolution) && snapshot.grid->info.resolution>0 &&
+        snapshot.grid->data.size()==size_t(snapshot.grid->info.width)*snapshot.grid->info.height &&
+        std::any_of(snapshot.grid->data.begin(),snapshot.grid->data.end(),[](int8_t v){return v>=0;});
+    if (!pcd_only_ && require_grid_export_ && !grid_ready) {r.message="waiting for observed grid";return;}
+    const auto nonce=std::chrono::system_clock::now().time_since_epoch().count();
+    const auto final_dir=fs::path(output_dir_)/("map_"+std::to_string(nonce));
+    const auto staging=fs::path(final_dir.string()+".tmp");
+    bool staging_created=false;
+    try {
+      if (!fs::create_directory(staging)) throw std::runtime_error("save staging already exists");
+      staging_created=true;
+      const auto n=incremental_mapper_->export_pcd(staging/"optimized_map.pcd");
+      if (!pcd_only_ && grid_ready) save_occupancy_grid(*snapshot.grid,staging);
+      // The map reference frame is unchanged. Preserve road/GPS references
+      // verbatim, without copying a stale navigation grid from the parent.
+      for (const char *name : {"net.yaml","road_network.json"}) {
+        const auto source=fs::path(map_path_).parent_path()/name;
+        if (fs::exists(source)) {
+          if (!fs::is_regular_file(source) || fs::is_symlink(source) || fs::file_size(source)>4000000)
+            throw std::runtime_error("invalid parent road file: "+source.string());
+          fs::copy_file(source,staging/name);
+        }
+      }
+      std::ofstream metadata(staging/"metadata.txt");
+      metadata<<"frame map\nruntime_map_frame "<<map_frame_<<"\npoint_cloud_frame imu_link"
+              <<"\nruntime_imu_frame "<<imu_frame_<<"\nmap_id "<<final_dir.filename().string()
+              <<"\nparent_map "<<map_path_<<"\npcd_geometry_source incremental_working_map"
+              <<"\npose_graph_optimized false\nstatic_voxels "<<n
+              <<"\noutput_map_voxel_size_m "<<incremental_config_.leaf
+              <<"\noccupancy_grid "<<(!pcd_only_&&grid_ready?"map.yaml":"none")
+              <<"\noccupancy_grid_source live_slam_occupancy_grid\n";
+      if (map_convention_) metadata<<"map_convention "<<*map_convention_<<"\n";
+      if (coordinate_datum_) metadata<<"coordinate_datum "<<*coordinate_datum_<<"\n";
+      if (map_id_) metadata<<"parent_map_id "<<*map_id_<<"\n";
+      metadata.close();
+      if (!metadata) throw std::runtime_error("metadata write failed");
+      fs::rename(staging,final_dir);
+      r.success=true;
+      r.message="saved incremental PCD ("+std::to_string(n)+" points) to "+(final_dir/"optimized_map.pcd").string();
+      publish_status("map_saved");
+    } catch (const std::exception &e) {
+      std::error_code error;
+      if(staging_created) fs::remove_all(staging,error);
+      r.message=e.what();
+    }
+  }
   void mapping_preview_loop() {
+    if (incremental_mapper_) { incremental_preview_loop(); return; }
     size_t last_count = 0;
     uint64_t last_epoch = 0;
     const auto interval = std::chrono::duration<double>(mapping_preview_period_s_);
@@ -3537,6 +3798,7 @@ class Backend : public rclcpp::Node {
 
   void optimize_and_save(std_srvs::srv::Trigger::Response &r) {
     if (mode_ != "mapping") { r.message = "requires mapping mode"; return; }
+    if (incremental_mapper_) { save_incremental_map(r); return; }
     struct SaveGuard {
       std::atomic<bool> &saving;
       explicit SaveGuard(std::atomic<bool> &flag) : saving(flag) { saving.store(true); }
@@ -4042,6 +4304,17 @@ class Backend : public rclcpp::Node {
   MatcherContext matcher_context_;
   uint64_t correction_generation_ = 0;
   rclcpp::CallbackGroup::SharedPtr save_group_;
+  incremental_map::MapConfig incremental_config_;
+  incremental_map::EvidenceConfig incremental_evidence_;
+  std::unique_ptr<incremental_map::IncrementalMapper> incremental_mapper_;
+  fs::path incremental_cache_root_;
+  std::optional<Eigen::Vector3d> incremental_crop_center_; // worker-owned
+  std::optional<Pose> last_incremental_keyframe_;
+  int64_t last_incremental_pair_stamp_ = 0, last_incremental_keyframe_stamp_ = 0;
+  double incremental_preview_period_s_ = 1.0, incremental_keyframe_period_s_ = 2.0;
+  std::string incremental_write_state_ = "waiting_initialpose";
+  bool incremental_cache_fault_ = false;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr incremental_status_pub_;
   std::vector<Keyframe> keyframes_;
   uint64_t keyframe_candidates_ = 0;
   uint64_t keyframe_candidates_rejected_ = 0;
@@ -4095,3 +4368,4 @@ int main(int argc,char **argv) {
   catch (const std::exception &e) { RCLCPP_FATAL(rclcpp::get_logger("lio_backend"),"%s",e.what()); rclcpp::shutdown(); return 1; }
   rclcpp::shutdown(); return 0;
 }
+

@@ -15,6 +15,7 @@ import yaml
 MAX_CELLS = 1_000_000
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_PCD_BYTES = 512 * 1024 * 1024
+MAX_STREAM_PCD_BYTES = 8 * 1024 * 1024 * 1024
 MAX_MAPS = 500
 
 
@@ -230,3 +231,4 @@ def save_grid(root, directory, revision, cells, mask, name, origin=None, graph_j
         raise
     return {'directory': dest.relative_to(root).as_posix(), 'width': grid['width'], 'height': grid['height'],
             'keepout_cells': int(np.sum(keepout)), 'pcd_copied': bool(pcd)}
+

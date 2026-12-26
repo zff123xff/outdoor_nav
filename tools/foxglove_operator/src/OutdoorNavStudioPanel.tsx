@@ -488,7 +488,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     if(!response.success)throw new Error(response.message);
     setMessage(response.message);
   });
-  const saveMapping=()=>runBusy("Saving optimized PCD map",async()=>{
+  const saveMapping=()=>runBusy("Saving PCD map",async()=>{
     const response=await callService("save_map",{});
     if(!response.success)throw new Error(response.message);
     setMessage("保存请求已受理，请查看建图保存状态。");
@@ -761,9 +761,11 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const taskBusy=["checking","sending","active","canceling"].includes(String(status.task_state));
   const saveBlock=!fresh?"等待机器人状态更新":!control?"机器人未启用控制":
     !running||activeMode!=="lidar_mapping"?"请先从面板启动激光建图":
-    status.stopping?"建图正在停止":status.save_state==="saving"?"正在优化并保存，请等待完成":
+    status.stopping?"建图正在停止":status.save_state==="saving"?"正在保存地图，请等待完成":
     taskBusy?"请等待当前任务结束或取消完成":
     status.save_service_ready===false?"/"+ns+"/optimize_and_save_map 未就绪，请检查 lio_backend":"";
+  const incrementalRunning=activeMode==="lidar_mapping"&&status.mapping_strategy==="incremental";
+  const incrementalStats=(status.incremental_mapping??{}) as Record<string,unknown>;
   const dirs=useMemo(()=>directories.filter(name=>!name.startsWith(".")),[directories]);
 
   const openDirectory=(directory:string)=>void runBusy("读取项目目录",async()=>refreshDirectory(directory));
@@ -887,8 +889,15 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         {mode==="lidar_mapping"&&<>
           <div style={styles.row}>
             <label style={styles.field}>建图输出目录<input style={styles.input} value={mapOutputDir} onChange={e=>setMapOutputDir(e.target.value)}/></label>
-            <label style={styles.field}>旧 PCD（可选）<input style={styles.input} value={oldPcdPath} onChange={e=>{const path=e.target.value;setOldPcdPath(path);setPcdPath(path);if(path.includes("/"))setMapDirectory(path.slice(0,path.lastIndexOf("/")));}}/></label>
+            <label style={styles.field}>旧 PCD（不填则新建地图）<input style={styles.input} value={oldPcdPath} onChange={e=>{const path=e.target.value;setOldPcdPath(path);setPcdPath(path);if(path.includes("/"))setMapDirectory(path.slice(0,path.lastIndexOf("/")));}}/></label>
           </div>
+          <div style={styles.muted}>{running?(incrementalRunning?"增量建图 · 不进行位姿图优化":"新建地图 · 保存时优化"):(oldPcdPath?"增量建图 · 不进行位姿图优化":"新建地图 · 保存时优化")}</div>
+          {running&&incrementalRunning&&<div style={styles.panel}>
+            <div>地图写入：{String(incrementalStats.write_state??"等待状态")}</div>
+            <div>地图块 {String(incrementalStats.blocks??"—")} · 驻留块 {String(incrementalStats.resident_blocks??"—")}</div>
+            <div>缓存内存 {typeof incrementalStats.resident_bytes==="number"?(incrementalStats.resident_bytes/1048576).toFixed(1)+" MiB":"—"}</div>
+            <div>新增体素 {String(incrementalStats.added_voxels??"—")} · 删除体素 {String(incrementalStats.removed_voxels??"—")}</div>
+          </div>}
           <div style={styles.row}>
             <label><input type="checkbox" checked={enableAreaSearch} onChange={e=>setEnableAreaSearch(e.target.checked)}/> 区域搜索可用</label>
             <label><input type="checkbox" checked={pcdOnly} onChange={e=>setPcdOnly(e.target.checked)}/> 仅保存 PCD</label>
@@ -902,7 +911,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
             <label><input type="checkbox" checked={discard} onChange={e=>setDiscard(e.target.checked)}/> {activeMode==="lidar_mapping"?"确认丢弃本次建图":"确认结束管理器启动的导航"}</label>
             <button style={{...styles.button,...styles.danger}} disabled={busy||!control||!discard} onClick={()=>void stopMode(true)}>{activeMode==="lidar_mapping"?"不保存退出（非急停）":"结束导航进程（非急停）"}</button>
           </details>}
-          {mode==="lidar_mapping"&&<button style={styles.button} disabled={busy||Boolean(saveBlock)} onClick={()=>void saveMapping()}>保存优化 PCD</button>}
+          {mode==="lidar_mapping"&&<button style={styles.button} disabled={busy||Boolean(saveBlock)} onClick={()=>void saveMapping()}>{incrementalRunning?"保存更新后的 PCD":"保存优化 PCD"}</button>}
           {mode==="lidar_mapping"&&saveBlock&&<span style={styles.muted}>{saveBlock}</span>}
         </div>
       </div>
@@ -1116,3 +1125,4 @@ export function initOutdoorNavStudioPanel(context: PanelExtensionContext): () =>
   root.render(<OutdoorNavStudioPanel context={context}/>);
   return ()=>root.unmount();
 }
+

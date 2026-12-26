@@ -214,7 +214,7 @@ initialpose、目标位置和导航控制均采用 base_link 语义。
 - 回环约束。
 - 地图匹配先验。
 
-全局地图必须根据优化后的历史关键帧位姿重建。
+新建地图的全局地图必须根据优化后的历史关键帧位姿重建。已有 PCD 的增量建图维持原 map 坐标基准，实时分块更新，不累计历史关键帧、不进行位姿图优化；直接保存 WorkingMap。
 
 禁止使用当前 map → odom 无条件修正所有历史关键帧。
 
@@ -258,7 +258,7 @@ GPS 模式没有 FAST-LIO 时，必须明确原始障碍物点云的去畸变能
 
 局部避障地图追求实时真实性。
 
-现有动态物体清理优先复用 build_static_map 中的多关键帧体素命中和射线自由空间证据，不重复实现同类功能。
+新建地图动态物体清理复用 build_static_map；增量建图复用 DDA 射线遍历和同帧命中否决策略，采用有界实时证据，不重放历史关键帧。
 
 禁止：
 
@@ -772,3 +772,4 @@ map_editor 负责地图显示、地图编辑、初始位姿输入和导航交互
 - The body observation epoch is incremented at actual recovery state transitions before synchronous recovery logs, as well as invalidating the pending mailbox in the scheduler. Error/cancellation zero publication takes precedence over terminal logs/results. Timestamp testing must cover duplicate stamps, out-of-order data, future stamps, clock rollback and stop barriers; rejected old nonzero packets must not repeatedly move a stop barrier forward. `latest_worker_test` validates one in-flight/one pending semantics, replacement, clear, restart, and exception containment.
 
 - Collision horizon policy: a lethal local endpoint or hard trajectory collision with a free current footprint can extend the next cycle's guide by 0.5 m (or to the next in-map source vertex if farther), at most 3 m extra beyond the configured base. No extension past the mission endpoint, map boundary, or cap. Preserve extension across ordinary reprojection/replans, reset on a materially new mission endpoint, correction reset, deactivate or cleanup; never truncate on failures. A failed cycle still stops/throws, and the next cycle builds its guide, via points, and obstacle input using the expanded range. Go2-W checks all optimized poses and interpolated segments; extended bands always receive full feasibility checking. The command sweep checks exactly one configured nominal controller period (10 Hz = 0.1 s), including current pose and padded footprint; keep heading rotation, timestamp and stop gates. This replaces the old minimum 1.5 s constant-command/braking-time extrapolation, not a verified braking or stale-command safety mechanism. Do not deploy for normal hardware operation until command latency, watchdog and braking safety are verified. No DDS, driver, gate, frequency, geometry or optimizer weight changes. [TEB_HORIZON_EXTEND] diagnoses extension. Rebuild the affected TEB package from the same workspace dependencies; no new build directories.
+

@@ -135,6 +135,7 @@ def generate_launch_description():
         DeclareLaunchArgument('mode', default_value='mapping', choices=['mapping', 'localization']),
         DeclareLaunchArgument('map_path', default_value=''),
         DeclareLaunchArgument('output_dir', default_value=''),
+        DeclareLaunchArgument('pcd_only', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('map_frame', default_value=''),
         DeclareLaunchArgument('odom_frame', default_value=''),
         DeclareLaunchArgument('imu_frame', default_value=''),
@@ -152,3 +153,4 @@ def generate_launch_description():
                               choices=['true', 'false']),
         OpaqueFunction(function=make_nodes),
     ])
+

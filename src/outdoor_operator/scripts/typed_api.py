@@ -10,7 +10,7 @@ from nav_msgs.msg import OccupancyGrid
 from outdoor_operator import srv
 from contracts import validate_road_graph
 from gps_points_store import decode_note
-from map_store import within, read_grid, save_grid, map_pcd, _regular, MAX_PCD_BYTES
+from map_store import within, read_grid, save_grid, map_pcd, _regular, MAX_STREAM_PCD_BYTES
 
 
 def yaw_of(q):
@@ -354,11 +354,11 @@ class TypedAPI:
         d=self.directory(req.relative_directory)
         selected=self.selected_file(d,req.pcd_path)
         if selected:
-            path=_regular(d,within(d,selected),MAX_PCD_BYTES)
+            path=_regular(d,within(d,selected),MAX_STREAM_PCD_BYTES)
         elif (self.m.running() and self.m.source in ('pcd', 'gps_road') and self.m.expected_map is not None
               and self.m.expected_map.is_relative_to(d)):
             path=self.m.expected_map
-            path=_regular(d,path,MAX_PCD_BYTES)
+            path=_regular(d,path,MAX_STREAM_PCD_BYTES)
         else:
             path=map_pcd(d)
         if path is None or path.suffix.lower()!='.pcd':
@@ -381,3 +381,4 @@ class TypedAPI:
             res.message += '; ' + self.m.map_preview.anchor_message
         if ready and self.m.road_network.editor.error:
             res.message += '; 路网读取失败: ' + self.m.road_network.editor.error
+
