@@ -46,7 +46,7 @@ if [[ "$mode" == install || "$mode" == all ]]; then
     rosdep update --rosdistro humble
     sudo /opt/ros/humble/lib/mavros/install_geographiclib_datasets.sh
     sudo usermod -aG dialout "$USER"
-    [[ -f "$here/config.env" ]] || cp "$here/config.env.example" "$here/config.env"
+    [[ -f "$here/autostart/robot.env" ]] || cp "$here/autostart/robot.env.example" "$here/autostart/robot.env"
     echo 'Dependencies installed. Log out/in to apply dialout group membership.'
 fi
 if [[ "$mode" == build || "$mode" == all ]]; then
@@ -73,9 +73,9 @@ if [[ "$mode" == build || "$mode" == all ]]; then
     source install/local_setup.bash
     cd "$ws"
     rosdep install --from-paths src --ignore-src --rosdistro humble -y --dependency-types build buildtool exec
-    colcon build --base-paths src --build-base build_nx --install-base install_nx \
+    colcon build --base-paths src --build-base build --install-base install \
       --executor sequential --symlink-install \
-      --packages-up-to robot_launch go2w_driver remote_override mavros_odom_relay \
+      --packages-up-to robot_launch outdoor_operator go2w_driver remote_override mavros_odom_relay \
         task_interfaces task_pipeline multi_goal_to_gp_goal co_search_nav patrol_node \
       --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
     mkdir -p "$here/reports"
@@ -83,8 +83,8 @@ if [[ "$mode" == build || "$mode" == all ]]; then
         printf '%s ' "$repository"
         git -C "$repository" rev-parse HEAD
     done > "$here/reports/dependency_commits.txt"
-    source install_nx/local_setup.bash
+    source install/local_setup.bash
     python3 -c 'import rclpy, task_pipeline.dispatcher; from unitree_go.msg import SportModeState; from unitree_api.msg import Request; from task_interfaces.msg import Task, TaskStatus; from patrol_node.action import Patrol; print("NX imports OK")'
-    [[ -f "$here/config.env" ]] || cp "$here/config.env.example" "$here/config.env"
-    echo "Build complete. Edit $here/config.env, hardware nav YAML and MID360 JSON before startup."
+    [[ -f "$here/autostart/robot.env" ]] || cp "$here/autostart/robot.env.example" "$here/autostart/robot.env"
+    echo "Build complete. Edit $here/autostart/robot.env, hardware nav YAML and MID360 JSON before startup."
 fi

@@ -32,11 +32,16 @@ class ImuPropagation:
     MAX_HORIZON_NS = 250_000_000
 
     def __init__(self, stamp, q, velocity, covariance, ba, bg, gravity,
-                 acc, gyro, scale, variances):
+                 acc, gyro, scale, variances, position=None, pose_covariance=None):
         self.start = self.stamp = stamp
         self.q = normalize(q)
         self.R0 = rotation(self.q)
         self.v = self.R0 @ np.asarray(velocity, dtype=float)
+        self.p = np.asarray(position if position is not None else [0., 0., 0.], dtype=float).copy()
+        self.pose_cov = np.asarray(pose_covariance if pose_covariance is not None else np.eye(6)*1e6,
+                                   dtype=float).reshape(6,6).copy()
+        if self.p.shape != (3,) or not np.all(np.isfinite(self.p)) or not np.all(np.isfinite(self.pose_cov)):
+            raise ValueError('invalid propagation position/covariance')
         self.ba, self.bg, self.g = map(lambda x: np.asarray(x, dtype=float), (ba, bg, gravity))
         self.acc, self.gyro = np.asarray(acc, dtype=float), np.asarray(gyro, dtype=float)
         self.scale = float(scale)
@@ -70,7 +75,9 @@ class ImuPropagation:
         a0 = self.acc*self.scale-self.ba
         a1 = acc*self.scale-self.ba
         # Integrate acceleration in the gravity-aligned LIO world, not IMU axes.
+        prev_v = self.v.copy()
         self.v += (0.5*(rotate(self.q,a0)+rotate(q1,a1))+self.g)*dt
+        self.p += 0.5*(prev_v+self.v)*dt
         self.max_specific_force = max(self.max_specific_force, np.linalg.norm(a1))
         self.q, self.acc, self.gyro, self.stamp = q1, acc, gyro, stamp
 

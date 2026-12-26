@@ -11,27 +11,27 @@ from launch_ros.parameter_descriptions import ParameterValue
 def compose(context):
     if 'enable_lio_velocity_aiding' in context.launch_configurations:
         raise ValueError('enable_lio_velocity_aiding belongs to hardware.launch.py; '
-                         'use use_gps_lio_cloud for Operator GPS navigation')
+                         'navigation always uses the resident LIO')
     ns=LaunchConfiguration('robot_namespace').perform(context).strip('/')
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',ns):
         raise ValueError('Invalid robot namespace')
     prefix='^/'+re.escape(ns)+'/'
-    names=['backend_status','navigation/localization_ready','navigation/localization_status',
-           'manager/status','manager/log','operator/live_cloud','operator/preview_cloud','operator/road_network','operator/road_network_state','operator/gps_points','operator/gps_points_state','operator/selection','slam/mapping_cloud',
+    names=['backend_status','navigation/localization_ready','navigation/localization_status','navigation/fusion_status','lio_velocity/position_preview',
+           'manager/status','manager/log','operator/live_cloud','operator/preview_cloud','operator/road_network','operator/road_network_state','operator/gps_points','operator/gps_points_state','operator/selection','mapping/tf','mapping/slam/mapping_cloud','lio_frame_diagnostics','mapping/lio_frame_diagnostics',
            'telemetry/map','telemetry/mapping_grid','telemetry/odom','telemetry/cmd_vel',
            'telemetry/map_pose','telemetry/map_to_odom','telemetry/local_costmap',
            'telemetry/global_costmap','telemetry/global_path','telemetry/plan',
            'telemetry/teb_global_plan','telemetry/teb_local_plan','telemetry/teb_candidate_plan',
            'telemetry/teb_local_guide','telemetry/teb_endpoint_check',
            'telemetry/tf_static','telemetry/teb_poses','telemetry/teb_markers','front_camera/preview/compressed',
-           'gps_lio/odometry','lio_velocity/raw_base','lio_velocity/propagated_base',
+           'Odometry','lio_velocity/raw_base','lio_velocity/propagated_base',
            'lio_velocity/preview','lio_velocity/status','mavros/odom','mavros/odometry/out']
     services=('get_status','list_maps','start_mode','stop_mode','set_initial_pose','send_goal',
               'send_gps_goal','send_gps_task','gps_points','start_area_search','cancel_task','save_map','load_editable_map',
               'save_editable_map','load_road_network','save_road_network','edit_road_network','preview_map')
     settings={k:LaunchConfiguration(k) for k in ('workspace','map_root','params_file')}
     settings.update({k:ParameterValue(LaunchConfiguration(k),value_type=bool)
-                     for k in ('allow_control','allow_motion','allow_map_write','cleanup_external_navigation','use_gps_lio_cloud')})
+                     for k in ('allow_control','allow_motion','allow_map_write','cleanup_external_navigation','allow_fcu_parameter_writes','simulation')})
     return [
         Node(package='outdoor_operator',executable='robot_manager.py',namespace=ns,
              name='robot_manager',parameters=[settings],output='screen',
@@ -64,14 +64,14 @@ def generate_launch_description():
     workspace=os.environ.get('OUTDOOR_NAV_ROOT',os.path.expanduser('~/ww/outdoor_nav_1111'))
     return LaunchDescription([
         DeclareLaunchArgument('robot_namespace',default_value='robot_1'),
+        DeclareLaunchArgument('allow_fcu_parameter_writes',default_value='false'),
+        DeclareLaunchArgument('simulation',default_value='false'),
         DeclareLaunchArgument('workspace',default_value=workspace),
         DeclareLaunchArgument('map_root',default_value='',description='Optional narrower browsing root; empty uses workspace'),
         DeclareLaunchArgument('params_file',default_value=''),
         DeclareLaunchArgument('foxglove_address',default_value='127.0.0.1',
                               description='Bind to a trusted LAN/VPN interface IP for direct access without SSH.'),
         DeclareLaunchArgument('allow_control',default_value='false'),
-        DeclareLaunchArgument('use_gps_lio_cloud',default_value='true',choices=['true','false'],
-                              description='Select the existing auxiliary LIO cloud in GPS mode only.'),
         DeclareLaunchArgument('allow_motion',default_value='false'),
         DeclareLaunchArgument('allow_map_write',default_value='false'),
         DeclareLaunchArgument('cleanup_external_navigation',default_value='true',

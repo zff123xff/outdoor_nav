@@ -46,7 +46,7 @@ class Telemetry(Node):
         for typ,src,dst in (
             (Odometry,'odom','telemetry/odom'),
             (Twist,'cmd_vel','telemetry/cmd_vel'),
-            (PoseStamped,'slam/map_pose','telemetry/map_pose'),
+            (PoseStamped,'mapping/slam/map_pose','telemetry/map_pose'),
             (TransformStamped,'map_to_odom','telemetry/map_to_odom')):
             self.add(typ,src,dst,rates['odom'],max_age=1.)
         for src,dst in (('global_path','telemetry/global_path'),
@@ -65,7 +65,7 @@ class Telemetry(Node):
                         ('global_costmap/costmap','telemetry/global_costmap')):
             self.add(OccupancyGrid,src,dst,rates['costmap'],max_age=2.5)
         self.add(OccupancyGrid,'map','telemetry/map',1.,latched=True)
-        self.add(OccupancyGrid,'slam/occupancy_grid','telemetry/mapping_grid',
+        self.add(OccupancyGrid,'mapping/slam/occupancy_grid','telemetry/mapping_grid',
                  rates['costmap'],latched=True)
         self.create_timer(.05,self.tick)
 

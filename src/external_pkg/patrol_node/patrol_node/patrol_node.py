@@ -22,6 +22,7 @@ import time
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from multi_goal_to_gp_goal.coordinates import lla_to_enu, origin_from_parameters, REFERENCE_PARAMETERS
+from multi_goal_to_gp_goal.georeference import transform_point
 from nav_msgs.msg import Odometry
 from patrol_node.action import Patrol
 from patrol_node.live_tf_buffer import LiveRobotTransformBuffer
@@ -49,6 +50,8 @@ class PatrolNode(Node):
         self.declare_parameter('odom_topic', 'odom')
         self.declare_parameter('frame_id', 'gps')
         self.declare_parameter('global_frame', 'map')
+        self.declare_parameter('map_from_enu', [0.,0.,0.,0.])
+        self.map_from_enu = self.get_parameter('map_from_enu').value
         self.declare_parameter('robot_base_frame', 'base_link')
 
 
@@ -200,8 +203,8 @@ class PatrolNode(Node):
                            request.end_point.altitude)
         robot_xy = self._robot_position_in_global_frame()
         lat0, lon0, alt0 = self._origin()
-        endpoint_xy = [lla_to_enu(point.latitude, point.longitude, point.altitude,
-                                 lat0, lon0, alt0)[:2] for point in (point_a, point_b)]
+        endpoint_xy = [transform_point(self.map_from_enu, lla_to_enu(point.latitude, point.longitude, point.altitude,
+                                 lat0, lon0, alt0))[:2] for point in (point_a, point_b)]
         first_leg = nearest_endpoint(robot_xy, *endpoint_xy) if robot_xy is not None else 0
 
         self._goal_handle = goal_handle
@@ -382,6 +385,7 @@ class PatrolNode(Node):
             point.latitude, point.longitude, point.altitude, lat0, lon0, alt0)
 
         self._target = point
+        east, north, up = transform_point(self.map_from_enu, (east, north, up))
         self._target_enu = (east, north, up)
 
         dx, dy = east - robot_xy[0], north - robot_xy[1]

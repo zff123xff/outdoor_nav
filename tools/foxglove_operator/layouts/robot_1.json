@@ -196,7 +196,7 @@
         "/robot_1/telemetry/tf_static": {
           "visible": true
         },
-        "/robot_1/slam/mapping_cloud": {
+        "/robot_1/mapping/slam/mapping_cloud": {
           "visible": true,
           "decayTime": 0
         },

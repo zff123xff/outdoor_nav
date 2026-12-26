@@ -39,6 +39,8 @@ struct MatchQuality {
   double geometry_condition = std::numeric_limits<double>::quiet_NaN();
   double geometry_min_eigenvalue = std::numeric_limits<double>::quiet_NaN();
   double geometry_max_eigenvalue = std::numeric_limits<double>::quiet_NaN();
+  Eigen::Matrix<double, 6, 6> geometry_basis = Eigen::Matrix<double, 6, 6>::Identity();
+  Eigen::Matrix<double, 6, 1> geometry_eigenvalues = Eigen::Matrix<double, 6, 1>::Zero();
   bool support_available = false;
   bool geometry_available = false;
   MatchConfidence confidence = MatchConfidence::INVALID;
@@ -274,7 +276,7 @@ MatchQuality evaluate_match_quality(
   information /= static_cast<double>(out.source_points);
   information = (0.5 * (information + information.transpose())).eval();
   if (information.allFinite()) {
-    Eigen::SelfAdjointEigenSolver<Matrix6> eig(information, Eigen::EigenvaluesOnly);
+    Eigen::SelfAdjointEigenSolver<Matrix6> eig(information);
     if (eig.info() == Eigen::Success && eig.eigenvalues().allFinite()) {
       const double lo = eig.eigenvalues().minCoeff();
       const double hi = eig.eigenvalues().maxCoeff();
@@ -282,6 +284,8 @@ MatchQuality evaluate_match_quality(
         out.geometry_min_eigenvalue = std::max(0.0, lo);
         out.geometry_max_eigenvalue = hi;
         out.geometry_condition = out.geometry_min_eigenvalue / hi;
+        out.geometry_basis = eig.eigenvectors();
+        out.geometry_eigenvalues = eig.eigenvalues().cwiseMax(0.);
         out.geometry_available = true;
       }
     }

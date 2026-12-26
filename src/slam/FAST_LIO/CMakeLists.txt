@@ -135,6 +135,12 @@ install(
 )
 
 if(BUILD_TESTING)
+  add_executable(geometry_observability test/geometry_observability.cpp)
+  target_include_directories(geometry_observability PRIVATE include)
+  target_link_libraries(geometry_observability Eigen3::Eigen)
+  target_compile_options(geometry_observability PRIVATE -UNDEBUG)
+  add_test(NAME geometry_observability COMMAND geometry_observability)
+
   enable_testing()
   add_executable(initial_odom_frame_test test/initial_odom_frame.cpp)
   target_include_directories(initial_odom_frame_test PRIVATE include)

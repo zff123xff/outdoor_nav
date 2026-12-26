@@ -124,7 +124,7 @@ class TypedAPI:
     def start(self, req, res):
         args = dict(mode=req.mode, source=req.map_source or 'auto', area_search=req.enable_area_search,
                     pcd_only=req.pcd_only)
-        if req.mode == 'network_nav' or (req.mode == 'gps_navigation' and req.global_planner_mode == 'road'):
+        if req.mode in ('network_nav','gps_navigation'):
             d = self.directory(req.map_directory)
             args.update(directory=self.rel(d), global_planner_mode=req.global_planner_mode or 'omni',
                         pcd=self.selected_file(d, req.pcd_path),
@@ -368,9 +368,7 @@ class TypedAPI:
         road = self.m.road_network.editor
         if road.directory != d and road.dirty:
             raise ValueError('路网尚未保存；请保存或放弃后切换地图')
-        gps_reference_origin = ((self.m.source == 'gps_road' or
-                                 (self.m.mode == 'network_nav' and self.m.source == 'pcd'))
-                                if self.m.running() else req.gps_reference_origin)
+        gps_reference_origin = False if self.m.running() else req.gps_reference_origin
         ready,points=self.m.map_preview.request(d,path,gps_reference_origin)
         res.ready=ready
         res.points=points

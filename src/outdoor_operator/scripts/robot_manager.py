@@ -30,6 +30,7 @@ from std_srvs.srv import Trigger
 from task_interfaces.action import AreaSearch
 from task_interfaces.msg import Task, TaskStatus
 from tf2_ros import Buffer, TransformListener
+from tf2_msgs.msg import TFMessage
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from typed_api import TypedAPI
 from map_preview import MapPreview
@@ -44,9 +45,9 @@ LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
 MODES = ('gps_navigation', 'lidar_mapping', 'network_nav')
 NAV_NODES = {'controller_server', 'planner_server', 'net_navigator',
-             'straight_planner', 'lio_backend', 'fast_lio', 'nav2_input_bridge',
+             'straight_planner', 'lio_backend', 'fast_lio_mapping', 'lio_backend_mapping', 'nav2_input_bridge',
              'navigation_velocity_gate', 'twist_mux', 'area_search_co_search',
-             'auto_set_gp_origin', 'mavros_odom_relay', 'localization_readiness'} | set(NAV_EXECUTABLES)
+             'continuous_localization', 'auto_set_gp_origin', 'mavros_odom_relay', 'localization_readiness'} | set(NAV_EXECUTABLES)
 BUSY = {'checking', 'sending', 'active', 'canceling'}
 
 
@@ -104,7 +105,8 @@ class Manager(Node):
                            ('map_root', ''),
                            ('params_file', ''), ('allow_control', False),
                            ('allow_motion', False), ('allow_map_write', False),
-                           ('cleanup_external_navigation', True), ('use_gps_lio_cloud', True)):
+                           ('cleanup_external_navigation', True),
+                           ('allow_fcu_parameter_writes', False), ('simulation', False)):
             self.declare_parameter(key, value)
         self.workspace = Path(self.get_parameter('workspace').value).resolve(strict=True)
         self.root = resolve_map_root(self.workspace, self.get_parameter('map_root').value)
@@ -167,14 +169,16 @@ class Manager(Node):
         self.area = ActionClient(self, AreaSearch, 'area_search')
         self.planner = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.follow = ActionClient(self, FollowPath, 'follow_path')
-        self.save_client = self.create_client(Trigger, 'optimize_and_save_map')
+        self.save_client = self.create_client(Trigger, 'mapping/optimize_and_save_map')
         self.clear_localization_client = self.create_client(Trigger, 'clear_localization')
         self.localization_clear_future = None
         self.localization_clear_deadline = None
         self.map_param = self.create_client(GetParameters, 'lio_backend/get_parameters')
+        self.mapping_map_param = self.create_client(GetParameters, 'lio_backend_mapping/get_parameters')
         self.grid_param = self.create_client(GetParameters, 'map_server/get_parameters')
         self.gps_param = self.create_client(GetParameters, 'nav2_input_bridge/get_parameters')
         self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, 'initialpose', 10)
+        self.mapping_initial_pub = self.create_publisher(PoseWithCovarianceStamped, 'mapping/initialpose', 10)
         self.preview_pub = self.create_publisher(PointCloud2, 'operator/preview_cloud', LATCHED)
         self.status_pub = self.create_publisher(String, 'manager/status', LATCHED)
         self.log_pub = self.create_publisher(String, 'manager/log', 10)
@@ -183,19 +187,29 @@ class Manager(Node):
         self.create_subscription(String, 'backend_status', self.on_backend,
                                  QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
                                             durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.create_subscription(String, 'slam/incremental_mapping_status',
+        self.create_subscription(String, 'mapping/backend_status', self.on_backend, LATCHED)
+        self.create_subscription(String, 'mapping/slam/incremental_mapping_status',
                                  self.on_incremental_status, LATCHED)
         self.create_subscription(PoseWithCovarianceStamped, 'amcl_pose', self.on_amcl, LATCHED)
         self.create_subscription(OccupancyGrid, 'global_costmap/costmap',
                                  self.on_costmap, qos_profile_sensor_data)
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
+        self.mapping_tf = Buffer()
+        self.create_subscription(TFMessage, 'mapping/tf', self.on_mapping_tf, 100)
+        self.create_subscription(TFMessage, '/tf_static', self.on_mapping_static, LATCHED)
         self.map_preview = MapPreview(self)
         self.road_network = RoadNetwork(self)
         self.gps_points = GpsPoints(self)
         self.api = TypedAPI(self)
         self.create_timer(.2, self.tick)
 
+    def on_mapping_tf(self,msg):
+        for transform in msg.transforms:
+            self.mapping_tf.set_transform(transform, 'mapping')
+    def on_mapping_static(self,msg):
+        for transform in msg.transforms:
+            self.mapping_tf.set_transform_static(transform, 'static')
     def on_ready(self, msg):
         self.ready, self.ready_at = bool(msg.data), time.monotonic()
 
@@ -206,7 +220,7 @@ class Manager(Node):
         if self.source == 'pcd' and self.initial_pending:
             if msg.data == 'relocalization_in_progress':
                 self.initial_seen = True
-            elif msg.data == 'localization_committed' and self.initial_seen:
+            elif msg.data == 'localization_committed' and (self.initial_seen or self.mode in ('network_nav','gps_navigation')):
                 self.initial_pending = False
                 self.ready = False
 
@@ -234,7 +248,7 @@ class Manager(Node):
 
     @property
     def gps_goal_frame(self):
-        return self.ns + "/odom" if self.mode == "gps_navigation" and self.source == "gps_road" else self.frame
+        return self.frame
 
     def running(self):
         return self.proc is not None and not self.proc.leader_exited()
@@ -244,7 +258,7 @@ class Manager(Node):
                 or time.monotonic() - self.ready_at > .5):
             return None
         try:
-            transform = self.tf.lookup_transform(self.frame, self.ns + '/base_link', Time())
+            transform = (self.mapping_tf if self.mode=='lidar_mapping' else self.tf).lookup_transform(self.frame, self.ns + '/base_link', Time())
             stamp = Time.from_msg(transform.header.stamp).nanoseconds
             age = (self.get_clock().now().nanoseconds - stamp) / 1e9
             if stamp >= max(self.started_ns, self.initial_stamp) and -.2 <= age <= 1.0:
@@ -278,16 +292,17 @@ class Manager(Node):
                                 if self.source in ('pcd', 'gps_road') and self.expected_map is not None else ''))
 
     def initial_pose_ready_for_publish(self):
-        endpoints = self.get_subscriptions_info_by_topic('/' + self.ns + '/initialpose')
+        mapping = self.mode == 'lidar_mapping'
+        endpoints = self.get_subscriptions_info_by_topic('/' + self.ns + ('/mapping/initialpose' if mapping else '/initialpose'))
         if self.source == 'pcd':
-            return any(e.node_name == 'lio_backend' for e in endpoints) and self.backend_state in (
+            return any(e.node_name == ('lio_backend_mapping' if mapping else 'lio_backend') for e in endpoints) and self.backend_state in (
                 'waiting_initialpose', 'localization_committed', 'localization_failed',
                 'localization_rejected', 'localization_rejected_initialpose_range',
                 'localization_cleared')
         return any(e.node_name == 'amcl' for e in endpoints)
 
     def initial_pose_ready(self):
-        return (self.mode != 'gps_navigation' and self.running() and self.stopping_at is None and not self.stop_requested and self.expected_map is not None and self.task_state not in BUSY
+        return (self.running() and self.stopping_at is None and not self.stop_requested and self.expected_map is not None and self.task_state not in BUSY
                 and self.initial_pose_ready_for_publish())
 
     def external_navigation(self):
@@ -317,7 +332,7 @@ class Manager(Node):
         if self.count_publishers('/' + self.ns + '/livox/lidar') != 1:
             raise ValueError('Expected exactly one live MID360 publisher; start hardware separately')
         nodes = self.get_node_names_and_namespaces()
-        if sum(name == 'go2w_driver' and ns == '/' + self.ns for name, ns in nodes) != 1:
+        if not self.get_parameter('simulation').value and sum(name == 'go2w_driver' and ns == '/' + self.ns for name, ns in nodes) != 1:
             raise ValueError('Expected exactly one Go2-W driver in robot namespace')
         mode = args.get('mode')
         if mode not in MODES:
@@ -326,16 +341,14 @@ class Manager(Node):
         cmd = ['ros2', 'launch', 'robot_launch', 'real.launch.py',
                'nav_mode:=' + mode, 'robot_namespace:=' + self.ns,
                'navigation_only:=true', 'use_sim_time:=false', 'mqtt:=false']
-        if mode == 'gps_navigation':
+        if mode in ('gps_navigation','network_nav'):
             if self.count_publishers('/' + self.ns + '/mavros/odom') != 1:
                 raise ValueError('GPS mode requires exactly one external MAVROS odometry publisher')
-            cmd.append('use_auto_origin:=true')
-            use_gps_lio_cloud = self.get_parameter('use_gps_lio_cloud').value
-            if use_gps_lio_cloud:
-                if (sum(name == 'fast_lio_gps' and ns == '/' + self.ns for name, ns in nodes) != 1
-                        or self.count_publishers('/' + self.ns + '/gps_lio/cloud_registered_body') != 1):
-                    raise ValueError('GPS mode requires one hardware auxiliary FAST-LIO cloud publisher; restart hardware')
-            cmd.append('use_gps_lio_cloud:=' + str(use_gps_lio_cloud).lower())
+            cmd.append('allow_fcu_parameter_writes:='+str(self.get_parameter('allow_fcu_parameter_writes').value).lower())
+            if (sum(name == 'fast_lio' and ns == '/' + self.ns for name, ns in nodes) != 1
+                    or self.count_publishers('/' + self.ns + '/cloud_registered_body') != 1):
+                raise ValueError('Continuous navigation requires one resident FAST-LIO; start hardware or simulator')
+
         configured = self.get_parameter('params_file').value
         if configured:
             config = Path(configured).resolve(strict=True)
@@ -344,17 +357,21 @@ class Manager(Node):
             cmd.append('params_file:=' + str(config))
         active_map, source, expected_map = '', '', None
         gps_road_alignment = None
-        if mode == 'network_nav':
+        if mode in ('network_nav','gps_navigation'):
             directory = directory_at(self.root, args.get('directory'))
             source = args.get('source', 'auto')
-            if source not in ('auto', 'pcd', 'grid'):
+            if source not in ('auto', 'pcd'):
                 raise ValueError('Invalid map source')
             selected = args.get('pcd', '')
             pcd = (_regular(directory, within(directory, selected), MAX_PCD_BYTES)
                    if selected else map_pcd(directory))
             if pcd and pcd.suffix.lower() != '.pcd':
                 raise ValueError('Invalid PCD selection')
-            source = ('pcd' if pcd else 'grid') if source == 'auto' else source
+            source = 'pcd'
+            from multi_goal_to_gp_goal.georeference import road_reference_frame
+            gps_road_alignment = road_reference_frame(_regular(directory, directory / 'net.yaml', 4_000_000).read_text())
+            if self.road_network.editor.directory == directory and self.road_network.editor.dirty:
+                raise ValueError('Save the road network and GPS anchors first')
             planner_mode = args.get('global_planner_mode', 'omni')
             if planner_mode not in ('omni', 'road'):
                 raise ValueError('Invalid global planner mode')
@@ -373,33 +390,8 @@ class Manager(Node):
                 expected_map = pcd.resolve()
                 cmd.append('map_path:=' + str(expected_map))
                 if args.get('tomogram'):
-                    tomogram = _regular(directory, within(directory, args['tomogram']), MAX_PCD_BYTES)
-                    if tomogram.suffix != '.pickle':
-                        raise ValueError('Invalid tomogram selection')
-                    cmd.append('tomogram_path:=' + str(tomogram))
-            else:
-                expected_map = _regular(directory, directory / 'map.yaml', 65536)
-                read_grid(self.root, directory.relative_to(self.root).as_posix())
+                    raise ValueError('Unified navigation supports Omni A* and road planning')
             active_map = directory.relative_to(self.root).as_posix()
-        elif mode == 'gps_navigation' and args.get('global_planner_mode') == 'road':
-            from road_network_io import parse_net
-            from multi_goal_to_gp_goal.georeference import road_reference_frame
-            directory = directory_at(self.root, args.get('directory'))
-            selected = args.get('pcd', '')
-            pcd = (_regular(directory, within(directory, selected), MAX_PCD_BYTES)
-                   if selected else map_pcd(directory))
-            if not pcd or pcd.suffix.lower() != '.pcd':
-                raise ValueError('GPS road navigation requires a PCD')
-            raw = _regular(directory, directory / 'net.yaml', 4_000_000).read_text()
-            if not parse_net(raw).edges:
-                raise ValueError('net.yaml contains no roads')
-            editor = self.road_network.editor
-            if editor.directory == directory and editor.dirty:
-                raise ValueError('Save or discard the GPS road draft before starting navigation')
-            gps_road_alignment = road_reference_frame(raw)
-            active_map, source, expected_map = directory.relative_to(self.root).as_posix(), 'gps_road', pcd.resolve()
-            cmd += ['map_directory:=' + str(directory), 'map_source:=pcd',
-                    'map_path:=' + str(expected_map), 'global_planner_mode:=road']
         elif mode == 'lidar_mapping':
             name = args.get('output', '')
             if (not isinstance(name, str) or not name or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', p) for p in Path(name).parts)):
@@ -421,8 +413,9 @@ class Manager(Node):
                 active_map, source = directory.relative_to(self.root).as_posix(), 'pcd'
                 cmd.append('map_path:=' + str(expected_map))
         self.ready, self.ready_at, self.costmap = False, 0., None
+
         self.started_ns = self.get_clock().now().nanoseconds
-        self.initial_pending = expected_map is not None and mode != 'gps_navigation'
+        self.initial_pending = expected_map is not None
         self.initial_seen = False
         self.initial_stamp = self.started_ns if self.initial_pending else 0
         self.backend_state = ''
@@ -432,8 +425,7 @@ class Manager(Node):
         self.gps_road_alignment = gps_road_alignment
         if self.map_preview.file and expected_map and self.workspace / self.map_preview.file != expected_map:
             self.map_preview.clear()
-        self.map_preview.set_gps_reference_origin(source == 'gps_road' or
-                                                  (mode == 'network_nav' and source == 'pcd'))
+        self.map_preview.set_gps_reference_origin(False)
         self.gps_task_key = self.gps_task_deadline = self.gps_task_status = None
         self.gps_task_status_at = 0.
         self.task_state, self.task_id, self.task_message = 'idle', '', 'Launch requested; waiting for readiness'
@@ -469,7 +461,7 @@ class Manager(Node):
     def check_map(self, args, callback):
         if self.expected_map is None or args.get('directory') != self.active_map:
             raise ValueError('Selected map does not match manager-owned map')
-        client, key = ((self.map_param, 'map_path') if self.source == 'pcd'
+        client, key = (((self.mapping_map_param if self.mode == 'lidar_mapping' else self.map_param), 'map_path') if self.source == 'pcd'
                        else (self.grid_param, 'yaml_filename'))
         if not client.service_is_ready():
             raise ValueError('Localization map parameter service is not ready')
@@ -496,7 +488,7 @@ class Manager(Node):
         self.require_control(movement=not initial)
         self.require_running()
         self.require_idle()
-        if initial and (self.mode not in ('network_nav', 'lidar_mapping') or self.expected_map is None or not self.initial_pose_ready()):
+        if initial and (self.mode not in ('network_nav', 'gps_navigation', 'lidar_mapping') or self.expected_map is None or not self.initial_pose_ready()):
             raise ValueError('Initial pose is only for an existing localization map')
         if not initial and self.mode not in ('network_nav', 'gps_navigation'):
             raise ValueError('NavigateToPose unavailable in mapping mode')
@@ -518,7 +510,7 @@ class Manager(Node):
                 self.initial_pending = True
                 self.initial_seen = False
                 self.initial_stamp = Time.from_msg(msg.header.stamp).nanoseconds
-                self.initial_pub.publish(msg)
+                (self.mapping_initial_pub if self.mode == 'lidar_mapping' else self.initial_pub).publish(msg)
                 self.finish('idle', 'Initial pose published; wait for localization readiness')
             self.check_map(args, publish)
         else:
@@ -527,7 +519,7 @@ class Manager(Node):
             self.make_pose(goal.pose.pose, args)
             def send():
                 self.send_nav(goal)
-            if self.mode == 'network_nav':
+            if self.mode in ('network_nav','gps_navigation'):
                 self.check_map(args, send)
             else:
                 send()
@@ -536,7 +528,7 @@ class Manager(Node):
     def send_nav(self, goal):
         if self.fresh_pose() is None or not self.nav.server_is_ready() or not self.follow.server_is_ready():
             raise ValueError('Fresh localization or navigation Action is not ready')
-        if self.mode == 'network_nav':
+        if self.mode in ('network_nav','gps_navigation'):
             if not self.planner.server_is_ready():
                 raise ValueError('Global planner Action is not ready')
             self.validate_cell(goal.pose.pose.position.x, goal.pose.pose.position.y)
@@ -554,7 +546,7 @@ class Manager(Node):
                 time.monotonic() - self.gps_task_status_at < 3.)
 
     def on_gps_task_status(self, msg):
-        if not self.running() or self.mode != 'gps_navigation':
+        if not self.running() or self.mode not in ('gps_navigation','network_nav'):
             return
         self.gps_task_status, self.gps_task_status_at = msg, time.monotonic()
         if self.gps_task_key and msg.task_id == str(self.gps_task_key[1]) and msg.progress > 0:
@@ -597,7 +589,7 @@ class Manager(Node):
         self.require_control(movement=True)
         self.require_running()
         self.require_idle()
-        if self.mode != 'gps_navigation' or self.fresh_pose() is None or not self.gps_param.service_is_ready():
+        if self.mode not in ('gps_navigation','network_nav') or self.fresh_pose() is None or not self.gps_param.service_is_ready():
             raise ValueError('GPS mode/localization/reference not ready')
         if not self.gps_topic_ready() or not self.nav.server_is_ready() or not self.follow.server_is_ready():
             raise ValueError('GPS task pipeline not ready')
@@ -770,7 +762,7 @@ class Manager(Node):
         if self.task_state in BUSY:
             raise ValueError(f'任务状态为 {self.task_state}，请等待任务结束或取消完成')
         if not self.save_client.service_is_ready():
-            raise ValueError(f'保存服务 /{self.ns}/optimize_and_save_map 未就绪，请检查 lio_backend')
+            raise ValueError(f'保存服务 /{self.ns}/mapping/optimize_and_save_map 未就绪，请检查 lio_backend')
         self.saving, self.save_state = True, 'saving'
         def saved(response):
             self.saving = False
@@ -819,7 +811,7 @@ class Manager(Node):
             return
         # Revoke the PCD correction if possible, but never make shutdown
         # depend on an optional service owned by the very stack being stopped.
-        if self.mode == 'network_nav' and self.source == 'pcd':
+        if self.mode in ('network_nav','gps_navigation') and self.source == 'pcd':
             self.stop_requested = True
             self.ready = False
             if self.localization_clear_future is not None:

@@ -1,4 +1,4 @@
-"""Hardware-owned auxiliary LIO; no TF or navigation pose ownership."""
+"""Hardware-owned navigation LIO; no public TF ownership."""
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -17,7 +17,7 @@ def auxiliary_lio_exited(event, context):
     # Humble LaunchService catches event-handler exceptions, shuts down all
     # children and returns 1. Emitting Shutdown alone can return success.
     raise RuntimeError(
-        f'fast_lio_gps exited with code {event.returncode}; hardware restart required')
+        f'fast_lio exited with code {event.returncode}; hardware restart required')
 
 
 def compose(context):
@@ -32,11 +32,11 @@ def compose(context):
         raise RuntimeError(f'Hardware mount YAML does not exist: {yaml!r}')
     mounts = read_mounts(yaml, ns)
     # This private algorithm coordinate label is not broadcast in the TF tree.
-    # No consumer of the navigation Odometry topic can see this estimate.
-    auxiliary_lio = Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio_gps',
+    # Navigation localization and the velocity bridge consume this estimate.
+    auxiliary_lio = Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio',
              namespace=ns, output='screen',
              parameters=[PathJoinSubstitution([FindPackageShare('fast_lio'), 'config', 'mid360.yaml']), {
-                 'common.odom_frame': ns + '/gps_lio_internal',
+                 'common.odom_frame': ns + '/lio_internal',
                  'common.body_frame': ns + '/imu_link',
                  'common.lid_topic': 'livox/lidar',
                  'common.imu_topic': 'livox/imu',
@@ -46,6 +46,8 @@ def compose(context):
                  'initialization.base_imu_T': mounts['base_imu_T'],
                  'initialization.base_imu_R': mounts['base_imu_R'],
                  'pcd_save.pcd_save_en': False,
+                 'pcd_save.enable_service': False,
+                 'diagnostics_enabled': True,
                  'publish.path_en': False,
                  'publish.imu_propagation_seed': True,
                  'publish.scan_publish_en': False,
@@ -56,10 +58,7 @@ def compose(context):
                  'scheduler.async_preview_publish': False,
                  'scheduler.async_body_publish': True,
                  'runtime_pos_log_enable': False,
-             }], remappings=[('Odometry', 'gps_lio/odometry')] + [
-                 (topic, 'gps_lio/' + topic) for topic in (
-                     'imu_propagation_seed', 'cloud_registered', 'cloud_registered_body', 'cloud_effected',
-                     'Laser_map', 'path', 'lio_frame_diagnostics', 'map_save')])
+             }])
     return [
         RegisterEventHandler(OnProcessExit(target_action=auxiliary_lio, on_exit=auxiliary_lio_exited)),
         auxiliary_lio,

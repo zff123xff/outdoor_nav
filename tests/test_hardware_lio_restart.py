@@ -37,7 +37,8 @@ class HardwareLioRestartTest(unittest.TestCase):
 
     def test_systemd_restart_budget(self):
         unit = configparser.ConfigParser()
-        unit.read(ROOT / 'deploy/nx/autostart/outdoor-real.service')
+        template = (ROOT / 'deploy/nx/autostart/install.sh').read_text().split('<<UNIT\n', 1)[1].split('\nUNIT', 1)[0]
+        unit.read_string(template.replace('$linkage\n', ''))
         self.assertEqual(unit['Unit'].getint('StartLimitIntervalSec'), 120)
         self.assertEqual(unit['Unit'].getint('StartLimitBurst'), 3)
         self.assertEqual(unit['Service']['Restart'], 'on-failure')
@@ -50,13 +51,6 @@ class HardwareLioRestartTest(unittest.TestCase):
             base = Path(tmp)
             deployment = base / 'deploy/nx/autostart'
             deployment.mkdir(parents=True)
-            # Some source-only CI containers do not mount /sys/class/net.
-            # Redirect only the interface existence probe to a fake sysfs.
-            fake_net = base / 'sys/class/net'
-            (fake_net / 'lo').mkdir(parents=True)
-            (deployment / 'start.sh').write_text(
-                (ROOT / 'deploy/nx/autostart/start.sh').read_text().replace(
-                    '/sys/class/net/', str(fake_net) + '/'))
             shutil.copy(ROOT / 'launch_real.sh', base)
             (base / 'install').mkdir()
             for setup in ('setup_go2w.sh', 'ros.bash', 'unitree.bash', 'install/local_setup.bash'):
@@ -75,7 +69,7 @@ class HardwareLioRestartTest(unittest.TestCase):
                        ROS_SETUP=str(base / 'ros.bash'), UNITREE_SETUP=str(base / 'unitree.bash'),
                        GO2W_NET_IFACE='lo', ENABLE_LIO_VELOCITY_AUTOSTART='false')
             for code in (0, 1, 7):
-                result = subprocess.run(['bash', str(deployment / 'start.sh')],
+                result = subprocess.run(['bash', str(base / 'launch_real.sh'), 'hardware'],
                                         env=dict(env, TEST_LAUNCH_RC=str(code)),
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, code, result.stderr)

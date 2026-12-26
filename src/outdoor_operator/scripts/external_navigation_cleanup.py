@@ -10,11 +10,13 @@ import time
 
 # Exact ROS node name -> package/executable pairs. A name alone is not proof.
 NAV_EXECUTABLES = {
+    'continuous_localization': ('robot_launch', 'continuous_localization'),
     'controller_server': ('nav2_controller', 'controller_server'),
     'planner_server': ('nav2_planner', 'planner_server'),
     'straight_planner': ('nav2_straight_planner', 'straight_planner_node'),
     'net_navigator': ('nav2_net_system', 'net_navigator_node'),
-    'fast_lio': ('fast_lio', 'fastlio_mapping'),
+    'fast_lio_mapping': ('fast_lio', 'fastlio_mapping'),
+    'lio_backend_mapping': ('lio_backend', 'lio_backend_node'),
     'lio_backend': ('lio_backend', 'lio_backend_node'),
     'slam_occupancy_grid': ('lio_backend', 'slam_occupancy_grid_node'),
     'nav2_input_bridge': ('nav2_input_bridge', 'input_bridge_node'),

@@ -3,6 +3,7 @@
 #include "correction_timing.hpp"
 #include "exact_crop_index.hpp"
 #include "relocalization_quality.hpp"
+#include "geometry_correction.hpp"
 #include "voxel_ray_evidence.hpp"
 #include "static_voxel_policy.hpp"
 #include "incremental_mapper.hpp"
@@ -1675,7 +1676,25 @@ class Backend : public rclcpp::Node {
     std::optional<Pose> correction;
     if (!reject) {
       const Pose paired_odom_imu = pose_from_msg(input.paired_odometry.pose.pose);
-      correction = *result.matched_map_imu * paired_odom_imu.inverse();
+      Pose matched = *result.matched_map_imu;
+      const auto &quality = result.quality;
+      const auto &limits = input.quality_config;
+      if (quality.geometry_condition < limits.high_geometry_eigenvalue_ratio) {
+        if (input.relocalization_request || !map_to_odom_) {
+          // An initial absolute pose cannot safely borrow unobservable axes
+          // from a GPS/click guess. Require fully observable initial geometry.
+          reject = "initial_geometry_weak";
+        } else {
+          matched = attenuate_geometry_correction(
+              *map_to_odom_ * paired_odom_imu, matched,
+              quality.geometry_basis, quality.geometry_eigenvalues,
+              limits.geometry_rotation_scale_m, limits.high_geometry_eigenvalue_ratio);
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+              "[NDT_GEOMETRY_DOWNWEIGHT] ratio=%.6g full_weight_ratio=%.6g",
+              quality.geometry_condition, limits.high_geometry_eigenvalue_ratio);
+        }
+      }
+      correction = matched * paired_odom_imu.inverse();
       if (!valid_rigid_pose(*correction)) reject = "invalid_correction";
     }
     if (reject) {
@@ -1898,6 +1917,7 @@ class Backend : public rclcpp::Node {
               local_map->size(), bool(online_target_.matcher));
         }
         NdtDiagnostics match_diagnostics;
+        MatchQuality tracked_quality;
         if (perform_search) {
           RCLCPP_INFO(get_logger(), "[RELOCALIZATION_DIRECT_STARTED] request_id=%zu attempt_id=%zu",
               trace_.id, trace_.attempt);
@@ -1953,7 +1973,6 @@ class Backend : public rclcpp::Node {
             }
           }
         } else {
-          MatchQuality tracked_quality;
           map_match = align(body, online_target_, prior, base_from_imu_,
                             diagnostics_enabled() ? &match_diagnostics : nullptr, &tracked_quality);
         }
@@ -1963,7 +1982,7 @@ class Backend : public rclcpp::Node {
             correction_generation_snapshot != correction_generation_) return;
         if (pending_candidate_correction)
           candidate_map_to_odom_ = *pending_candidate_correction;
-        MatchQuality selected_quality;
+        MatchQuality selected_quality = tracked_quality;
         if (search_pending_result_) {
           selected_quality = search_pending_result_->quality;
           search_pending_result_.reset();
@@ -1973,6 +1992,13 @@ class Backend : public rclcpp::Node {
                                  stamp_ns(odom.header.stamp));
         }
         if (incremental_mapper_ && (mapping_saving_.load() || !localization_stamp_fresh(key))) return;
+        if (map_match && incremental_mapper_ &&
+            (!selected_quality.geometry_available ||
+             selected_quality.geometry_condition < quality_limits_.high_geometry_eigenvalue_ratio)) {
+          map_match.reset();
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+              "[INCREMENTAL_GEOMETRY_REJECTED] ratio=%.6g", selected_quality.geometry_condition);
+        }
         if (!map_match) {
           if (incremental_mapper_) {
             incremental_mapper_->reset_evidence();

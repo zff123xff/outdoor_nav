@@ -1,4 +1,4 @@
-"""Map navigation: PCD or AMCL localization, grid planning, live cloud avoidance."""
+"""Shared PCD navigation for LiDAR-only and GPS+LiDAR fusion."""
 import os
 import shutil
 import subprocess
@@ -7,14 +7,15 @@ import yaml
 from ament_index_python.packages import get_package_prefix
 
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, OpaqueFunction
+from launch.actions import IncludeLaunchDescription, OpaqueFunction, RegisterEventHandler
+from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
-from robot_launch.bringup import nav2, real_common
+from robot_launch.bringup import nav2, real_common, pipeline
 from robot_launch.bringup.source import ComponentSource
 from robot_launch.bringup.tf_extrinsics import read_mounts
 
@@ -35,154 +36,108 @@ def _generate_grid_from_pcd(pcd, resolution):
 
 
 def _compose(context):
-    ns = LaunchConfiguration('robot_namespace').perform(context).strip('/')
-    directory = LaunchConfiguration('map_directory').perform(context).strip()
-    requested = LaunchConfiguration('map_source').perform(context).strip().lower()
-    if not ns or not os.path.isdir(directory):
-        raise RuntimeError('network_nav requires a valid map_directory')
-    pcd = LaunchConfiguration('map_path').perform(context).strip()
+    from multi_goal_to_gp_goal.georeference import road_reference_frame
+    from pathlib import Path
+    from launch.substitutions import TextSubstitution
+    ns=LaunchConfiguration('robot_namespace').perform(context).strip('/')
+    directory=Path(LaunchConfiguration('map_directory').perform(context))
+    pcd=LaunchConfiguration('map_path').perform(context).strip()
     if not pcd:
-        pcd = next((os.path.join(directory, name) for name in ('optimized_map.pcd', 'map.pcd')
-                    if os.path.isfile(os.path.join(directory, name))), '')
-    grid_yaml = os.path.join(directory, 'map.yaml')
-    if requested not in ('auto', 'pcd', 'grid'):
-        raise RuntimeError('map_source must be auto, pcd, or grid')
-    source = ('pcd' if pcd else 'grid') if requested == 'auto' else requested
-    if source == 'pcd' and not os.path.isfile(pcd):
-        raise RuntimeError('PCD mode requires a PCD path')
-    tomogram = LaunchConfiguration('tomogram_path').perform(context).strip()
-    if tomogram and not os.path.isabs(tomogram):
-        tomogram = os.path.join(directory, tomogram)
-    if tomogram and (source != 'pcd' or not os.path.isfile(tomogram)):
-        raise RuntimeError('tomogram_path requires PCD localization and an existing .pickle file')
-    planner_mode = LaunchConfiguration('global_planner_mode', default='omni').perform(context)
-    road_graph = os.path.abspath(os.path.join(directory, 'net.yaml'))
-    if planner_mode == 'road':
-        if tomogram:
-            raise RuntimeError('Road planning requires grid planning, not Tomogram')
-        if not os.path.isfile(road_graph):
-            raise RuntimeError('Road planning requires net.yaml in map_directory')
+        pcd=next((str(directory/name) for name in ('optimized_map.pcd','map.pcd') if (directory/name).is_file()),'')
+    if not directory.is_dir() or not pcd or not Path(pcd).is_file():
+        raise RuntimeError('Continuous navigation requires a saved PCD map')
+    if LaunchConfiguration('map_source').perform(context)=='grid':
+        raise RuntimeError('Continuous navigation uses PCD localization; grid-only AMCL is retired')
+    graph=directory/'net.yaml'
+    alignment=road_reference_frame(graph.read_text(encoding='utf-8'))
+    if alignment['rms']>.5 or alignment['max_error']>1.:
+        raise RuntimeError('Map geographic reference residual too high; optimize GPS anchors first')
+    original=LaunchConfiguration('params_file').perform(context)
+    data=yaml.safe_load(Path(original).read_text(encoding='utf-8'))
+    bridge=data['nav2_input_bridge']['ros__parameters']
+    bridge.update(dict(zip(('reference_latitude','reference_longitude','reference_altitude'),alignment['origin'])))
+    bridge['goal_output_frame']='map'
+    bridge['map_from_enu']=list(map(float,alignment['map_from_enu']))
+    cloud=data['local_costmap']['local_costmap']['ros__parameters']['obstacle_layer']['pointcloud']
+    cloud['topic']='/'+ns+'/cloud_registered_body'
+    cloud['sensor_frame']='livox_frame'
+    with tempfile.NamedTemporaryFile(mode='w',suffix='.yaml',prefix='continuous_nav_',delete=False) as f:
+        yaml.safe_dump(data,f,sort_keys=False)
+        config=f.name
+    sim=ParameterValue(LaunchConfiguration('use_sim_time'),value_type=bool)
+    frame=ns+'/map'
+    planner_mode=LaunchConfiguration('global_planner_mode').perform(context)
+    tomogram=LaunchConfiguration('tomogram_path').perform(context)
     if tomogram:
-        grid_yaml = ''
-    elif source == 'pcd':
-        if not os.path.isfile(grid_yaml):
-            resolution = LaunchConfiguration('pcd_grid_resolution').perform(context)
-            grid_yaml = _generate_grid_from_pcd(pcd, resolution)
-    elif not os.path.isfile(grid_yaml):
-        raise RuntimeError('Grid localization requires map.yaml in map_directory')
-    if grid_yaml:
-        with open(grid_yaml, encoding='utf-8') as stream:
-            metadata = yaml.safe_load(stream) or {}
-        image = metadata.get('image', '')
-        image_path = image if os.path.isabs(image) else os.path.join(os.path.dirname(grid_yaml), image)
-        if not image or not os.path.isfile(image_path):
-            raise RuntimeError('2D map.yaml image file is missing: ' + str(image))
-
-    ns_map, ns_odom, ns_base = ns + '/map', ns + '/odom', ns + '/base_link'
-    sim_time = ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)
-    planner_params = nav2._rewrite_params_with_namespace(
-        context, LaunchConfiguration('params_file'), LaunchConfiguration('robot_namespace'))
-    actions = [
+        raise RuntimeError('This unified navigation composition uses Omni A* or road topology')
+    grid=directory/'map.yaml'
+    temporary_grid=False
+    if not grid.is_file():
+        grid=Path(_generate_grid_from_pcd(pcd,LaunchConfiguration('pcd_grid_resolution').perform(context)))
+        temporary_grid=True
+    metadata=yaml.safe_load(grid.read_text(encoding='utf-8')) or {}
+    if not metadata.get('image') or not (grid.parent/metadata['image']).is_file():
+        raise RuntimeError('Invalid map.yaml image')
+    planner_params=nav2._rewrite_params_with_namespace(context,TextSubstitution(text=config),LaunchConfiguration('robot_namespace'))
+    def cleanup(_):
+        for f in (config,planner_params):
+            try: os.unlink(f)
+            except FileNotFoundError: pass
+        if temporary_grid: shutil.rmtree(grid.parent,ignore_errors=True)
+        return []
+    fuse_gps=LaunchConfiguration('nav_mode').perform(context)=='gps_navigation'
+    actions=[
+        RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=cleanup)])),
+        IncludeLaunchDescription(PythonLaunchDescriptionSource(PathJoinSubstitution([
+            FindPackageShare('lio_backend'),'launch','backend.launch.py'])),
+            launch_arguments={'robot_namespace':ns,'mode':'localization','map_path':pcd,
+                              'map_frame':frame,'odom_frame':ns+'/lio_internal',
+                              'imu_frame':ns+'/imu_link','use_sim_time':LaunchConfiguration('use_sim_time')}.items()),
+        Node(package='robot_launch',executable='continuous_localization',name='continuous_localization',
+             namespace=ns,output='screen',sigterm_timeout='15',sigkill_timeout='5',parameters=[{
+                'reference_origin':list(map(float,alignment['origin'])),
+                'map_from_enu':list(map(float,alignment['map_from_enu'])),
+                'fuse_gps':fuse_gps,'use_sim_time':sim,
+                'allow_fcu_parameter_writes':ParameterValue(LaunchConfiguration('allow_fcu_parameter_writes'),value_type=bool)}]),
         IncludeLaunchDescription(ComponentSource(nav2.generate_launch_description),
-            launch_arguments={
-                'robot_namespace': ns, 'params_file': LaunchConfiguration('params_file'),
-                'use_foxglove': 'false',
-                'nav_cmd_vel_topic': 'cmd_vel_nav_raw', 'odom_topic': 'odom',
-                'use_static_map_odom': 'false', 'use_nav2_input_bridge': 'true',
-                'use_independent_localization_correction': 'true' if source == 'pcd' else 'false',
-                'input_odom_topic': 'Odometry', 'input_odom_fallback_topic': '',
-                'publish_base_odometry': 'true',
-                'use_straight_planner': 'false', 'use_sim_time': LaunchConfiguration('use_sim_time'),
-            }.items())]
-    if grid_yaml:
-        actions.extend([
-            Node(package='nav2_map_server', executable='map_server', name='map_server',
-                 namespace=ns, output='screen',
-                 parameters=[{'yaml_filename': grid_yaml, 'frame_id': ns_map,
-                              'use_sim_time': sim_time}]),
-            Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
-                 name='map_lifecycle_manager', namespace=ns, output='screen',
-                 parameters=[{'autostart': True, 'node_names': ['map_server'],
-                              'use_sim_time': sim_time}]),
-        ])
-    if source == 'pcd':
-        actions.extend([
-            IncludeLaunchDescription(PythonLaunchDescriptionSource(PathJoinSubstitution([
-                FindPackageShare('lio_backend'), 'launch', 'slam.launch.py'])),
-                launch_arguments={'robot_namespace': ns, 'mode': 'localization',
-                                  'map_path': pcd, 'map_frame': ns_map,
-                                  'odom_frame': ns_odom, 'imu_frame': ns + '/imu_link',
-                                  'params_file': LaunchConfiguration('params_file'),
-                                  'use_sim_time': LaunchConfiguration('use_sim_time')}.items()),
-            Node(package='robot_launch', executable='map_to_odom_tf_adapter',
-                 name='map_to_odom_tf_adapter', namespace=ns, output='screen',
-                 parameters=[{'map_frame': ns_map, 'odom_frame': ns_odom,
-                              'correction_topic': 'map_to_odom',
-                              'identity_until_correction': False,
-                              'use_sim_time': sim_time}]),
-        ])
-    else:
-        config = PathJoinSubstitution([FindPackageShare('fast_lio'), 'config', 'mid360.yaml'])
-        mounts = read_mounts(LaunchConfiguration('params_file').perform(context), ns)
-        actions.extend([
-            Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio',
-                 namespace=ns, output='screen', parameters=[config, {
-                     'use_sim_time': sim_time,
-                     'common.odom_frame': ns_odom, 'common.body_frame': ns + '/imu_link',
-                     'common.lid_topic': 'livox/lidar', 'common.imu_topic': 'livox/imu',
-                     'mapping.extrinsic_est_en': False,
-                     'mapping.extrinsic_T': mounts['fastlio_extrinsic_T'],
-                     'mapping.extrinsic_R': mounts['fastlio_extrinsic_R'],
-                     'pcd_save.pcd_save_en': False}]),
-            Node(package='robot_launch', executable='cloud_to_scan', name='cloud_to_scan',
-                 namespace=ns, output='screen',
-                 parameters=[{'cloud_topic': 'livox/lidar', 'scan_topic': 'scan',
-                              'use_sim_time': sim_time}]),
-            Node(package='nav2_amcl', executable='amcl', name='amcl',
-                 namespace=ns, output='screen',
-                 parameters=[{'global_frame_id': ns_map, 'odom_frame_id': ns_odom,
-                              'base_frame_id': ns_base, 'scan_topic': 'scan',
-                              'tf_broadcast': True, 'set_initial_pose': False,
-                              'use_sim_time': sim_time}]),
-            Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
-                 name='localization_lifecycle_manager', namespace=ns, output='screen',
-                 parameters=[{'autostart': True, 'node_names': ['amcl'],
-                              'use_sim_time': sim_time}]),
-        ])
-    if tomogram:
-        actions.append(Node(package='robot_launch', executable='tomogram_planner',
-                            name='tomogram_planner', namespace=ns, output='screen',
-                            parameters=[{'tomogram_path': tomogram, 'global_frame': ns_map,
-                                         'robot_base_frame': ns_base, 'use_sim_time': sim_time}]))
-    else:
-        overrides = {'use_sim_time': sim_time}
-        if planner_mode == 'road':
-            overrides.update({'planner_plugins': ['GridBased'],
-                              'GridBased.plugin': 'nav2_road_network_planner/RoadNetworkPlanner',
-                              'GridBased.graph_file': road_graph})
-        actions.append(Node(package='nav2_planner', executable='planner_server',
-                            name='planner_server', namespace=ns, output='screen',
-                            parameters=[planner_params, overrides]))
+            launch_arguments={'robot_namespace':ns,'params_file':config,'use_foxglove':'false',
+                'nav_cmd_vel_topic':'cmd_vel_nav_raw','odom_topic':'odom',
+                'use_static_map_odom':'true','use_nav2_input_bridge':'true',
+                'use_independent_localization_correction':'false',
+                'input_odom_topic':'navigation/fused_odom','input_odom_fallback_topic':'',
+                'publish_base_odometry':'true','use_straight_planner':'false',
+                'use_sim_time':LaunchConfiguration('use_sim_time')}.items()),
+        Node(package='nav2_map_server',executable='map_server',name='map_server',namespace=ns,
+             parameters=[{'yaml_filename':str(grid),'frame_id':frame,'use_sim_time':sim}],output='screen'),
+        Node(package='nav2_lifecycle_manager',executable='lifecycle_manager',name='map_lifecycle_manager',namespace=ns,
+             parameters=[{'autostart':True,'node_names':['map_server'],'use_sim_time':sim}],output='screen'),
+    ]
+    overrides={'use_sim_time':sim}
+    if planner_mode=='road':
+        overrides.update({'planner_plugins':['GridBased'],'GridBased.plugin':'nav2_road_network_planner/RoadNetworkPlanner',
+                          'GridBased.graph_file':str(graph.resolve())})
     actions.extend([
-        Node(package='nav2_net_system', executable='net_navigator_node',
-             name='net_navigator', namespace=ns, output='screen',
-             parameters=[{'global_frame': ns_map, 'robot_base_frame': ns_base,
-                          'follow_path_action': 'follow_path',
-                          'compute_path_action': 'compute_path_to_pose',
-                          'controller_id': 'FollowPath',
-                          'goal_checker_id': 'general_goal_checker',
-                          'require_localization_ready': source == 'pcd',
-                          'use_sim_time': sim_time}]),
-        Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
-             name='net_lifecycle_manager', namespace=ns, output='screen',
-             parameters=[{'autostart': True, 'node_names':
-                          ['net_navigator'] if tomogram else ['planner_server', 'net_navigator'],
-                          'use_sim_time': sim_time}]),
-        real_common.coordination(require_task_lease=False, require_localization_state=False),
-        real_common.twist_mux(), real_common.remote_override(),
+        Node(package='nav2_planner',executable='planner_server',name='planner_server',namespace=ns,
+             parameters=[planner_params,overrides],output='screen'),
+        Node(package='nav2_net_system',executable='net_navigator_node',name='net_navigator',namespace=ns,
+             parameters=[{'global_frame':frame,'robot_base_frame':ns+'/base_link',
+                'follow_path_action':'follow_path','compute_path_action':'compute_path_to_pose',
+                'controller_id':'FollowPath','goal_checker_id':'general_goal_checker',
+                'require_localization_ready':True,'localization_ready_source':'navigation','use_sim_time':sim}],output='screen'),
+        Node(package='nav2_lifecycle_manager',executable='lifecycle_manager',name='net_lifecycle_manager',namespace=ns,
+             parameters=[{'autostart':True,'node_names':['planner_server','net_navigator'],'use_sim_time':sim}],output='screen'),
+        IncludeLaunchDescription(ComponentSource(pipeline.generate_launch_description),
+            launch_arguments={'robot_namespace':ns,'patrol_nav2_params_yaml':config,
+                'use_sim_time':LaunchConfiguration('use_sim_time'),'mqtt':LaunchConfiguration('mqtt'),
+                'address':LaunchConfiguration('address'),'mqtt_username':LaunchConfiguration('mqtt_username'),
+                'mqtt_passwd':LaunchConfiguration('mqtt_passwd'),
+                'inspection_search_mode':LaunchConfiguration('inspection_search_mode'),
+                'gps_area_enu_frame':frame}.items()),
+        real_common.coordination(require_task_lease=False,require_localization_state=True,
+                                 cloud_topic='cloud_registered_body'),
+        real_common.twist_mux(),real_common.remote_override(),
     ])
     return actions
-
 
 def generate_launch_description():
     return LaunchDescription([OpaqueFunction(function=_compose)])

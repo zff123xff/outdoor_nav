@@ -120,6 +120,7 @@
 
     # Minimum geometry observability for ACCEPTABLE
     quality_min_geometry_eigenvalue_ratio: 0.001
+    quality_high_geometry_eigenvalue_ratio: 0.01 # full correction weight above this ratio
 
     # High-confidence early exit
     relocalization_allow_high_confidence_early_exit: true

@@ -19,6 +19,7 @@ from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from multi_goal_to_gp_goal.coordinates import lla_to_enu, origin_from_parameters, REFERENCE_PARAMETERS
+from multi_goal_to_gp_goal.georeference import transform_point
 
 
 class PointGoalNode(Node):
@@ -29,6 +30,8 @@ class PointGoalNode(Node):
         self.declare_parameter('action_name', 'point_goal')
         self.declare_parameter('odom_topic', 'odom')
         self.declare_parameter('global_frame', 'map')
+        self.declare_parameter('map_from_enu', [0.,0.,0.,0.])
+        self.map_from_enu = self.get_parameter('map_from_enu').value
         self.declare_parameter('robot_base_frame', 'base_link')
         self.declare_parameter('reference_latitude', 0.0)
         self.declare_parameter('reference_longitude', 0.0)
@@ -132,7 +135,7 @@ class PointGoalNode(Node):
             finally:
                 self._reference_future = None
             origin = origin_from_parameters(response.values, self._global_frame)
-            self._target_enu = lla_to_enu(*self._target, *origin)
+            self._target_enu = transform_point(self.map_from_enu, lla_to_enu(*self._target, *origin))
             heading = 0.0
             if request.capability_id == 'operator_gps':
                 xy = self._robot_xy()

@@ -2,6 +2,7 @@
 #ifndef NAV2_INPUT_BRIDGE__INPUT_BRIDGE_NODE_HPP_
 #define NAV2_INPUT_BRIDGE__INPUT_BRIDGE_NODE_HPP_
 
+#include <vector>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -92,6 +93,7 @@ private:
   // with "unconnected trees".)
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   std::string tf_frame_id_;
+  std::string source_odom_frame_;
   std::string tf_child_frame_id_;
   std::string odom_output_topic_;
   bool publish_base_odometry_{false};
@@ -130,6 +132,7 @@ private:
   double origin_lon_{0.0};
   double origin_alt_{0.0};
 
+  std::vector<double> map_from_enu_;
   bool rebase_gps_odom_{false};
   bool fcu_connected_{false};
   bool fcu_origin_valid_{false};

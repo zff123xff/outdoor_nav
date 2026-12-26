@@ -1,127 +1,47 @@
 #!/usr/bin/env bash
-# Hardware-only entry. This is the single owner of hardware environment setup.
 set -euo pipefail
-
-workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+role="${1:-hardware}"
+case "$role" in hardware|operator) [[ $# == 0 ]] || shift;; -h|--help)
+    echo 'Usage: bash launch_real.sh [hardware|operator] [ROS launch arguments]'
+    echo 'Default hardware; operator is the independent control panel. Configure deploy/nx/autostart/robot.env.'
+    exit 0;; *) role=hardware;; esac
+# systemd already loads robot.env. Manual invocation uses the same settings.
+if [[ -r "$root/deploy/nx/autostart/robot.env" ]]; then
+    set -a
+    source "$root/deploy/nx/autostart/robot.env"
+    set +a
+fi
 namespace="${NAMESPACE:-robot_1}"
-describe=false
-launch_args=()
-hardware_args=()
-nav_only_args=()
-hardware_only_args=()
-cli_args=()
-
-for argument in "$@"; do
-    case "$argument" in
-        -h|--help)
-            cat <<'HELP'
-Usage: bash launch_real.sh [robot_namespace:=robot_1]
-       bash launch_real.sh [use_mavros:=true|false] [fcu_url:=/dev/ttyACM0:230400]
-       bash launch_real.sh [use_rtsp_camera:=true|false] [use_camera_preview:=true|false]
-                           [camera_params_file:=/path/to/camera.yaml]
-       bash launch_real.sh [--debug]
-       bash launch_real.sh --describe-mode [nav_mode:=...]
-
-Default startup runs Go2-W, MID360, MAVROS, auxiliary FAST-LIO and RTSP camera.
-Use enable_lio_velocity_aiding:=false to disable auxiliary LIO.
-params_file:=... supplies shared physical mounts.
-The hardware-only launcher never starts navigation or Operator.
---debug is forwarded to the ROS 2 launch CLI.
-HELP
-            exit 0
-            ;;
-        --describe-mode) describe=true ;;
-        --debug) cli_args+=("$argument") ;;
-        --full-stack) echo 'The full-stack option has been removed. Start hardware and navigation separately.' >&2; exit 2 ;;
-        nav_mode:=*) nav_only_args+=("$argument"); launch_args+=("$argument") ;;
-        robot_namespace:=*) namespace="${argument#robot_namespace:=}"; launch_args+=("$argument") ;;
-        use_go2w_driver:=*|use_mid360:=*|use_mavros:=*|fcu_url:=*) hardware_args+=("$argument"); hardware_only_args+=("$argument") ;;
-        use_rtsp_camera:=*|use_camera_preview:=*|camera_params_file:=*) hardware_args+=("$argument"); hardware_only_args+=("$argument") ;;
-        enable_lio_velocity_aiding:=*) hardware_only_args+=("$argument"); hardware_args+=("$argument") ;;
-        use_gps_lio_cloud:=*) nav_only_args+=("$argument"); launch_args+=("$argument") ;;
-        params_file:=*) hardware_args+=("$argument"); launch_args+=("$argument") ;;
-        describe_mode:=true) describe=true; launch_args+=("$argument") ;;
-        *) nav_only_args+=("$argument"); launch_args+=("$argument") ;;
-    esac
-done
-
-if [[ "$describe" == true ]]; then
-    if (( ${#hardware_only_args[@]} || ${#cli_args[@]} )); then
-        echo "Hardware/CLI arguments are not accepted for navigation description." >&2
-        exit 2
-    fi
-    exec python3 "$workspace/src/robot_launch/robot_launch/bringup/real_modes.py" \
-        "${launch_args[@]}" "robot_namespace:=$namespace"
-fi
-if (( ${#nav_only_args[@]} )); then
-    echo "Navigation-only arguments must go to real.launch.py or Operator: ${nav_only_args[*]}" >&2
-    exit 2
-fi
-
-# Resolve environment paths in one place so manual and systemd startup are identical.
+for arg in "$@"; do [[ "$arg" != robot_namespace:=* ]] || namespace="${arg#robot_namespace:=}"; done
 ros_setup="${ROS_SETUP:-/opt/ros/humble/setup.bash}"
 unitree_setup="${UNITREE_SETUP:-$HOME/ww/3rd/unitree_ros2/cyclonedds_ws/install/local_setup.bash}"
-for setup_file in "$ros_setup" "$unitree_setup"; do
-    if [[ ! -r "$setup_file" ]]; then
-        echo "Required setup file is missing or unreadable: $setup_file" >&2
-        exit 1
-    fi
-done
-
-# ROS/colcon setup scripts may reference optional variables under nounset.
+livox_setup="${LIVOX_SETUP:-$root/nx_deps/livox_ws/install/local_setup.bash}"
 set +u
 source "$ros_setup"
 source "$unitree_setup"
-source "$workspace/setup_go2w.sh"
-if [[ ! -r "$workspace/install/local_setup.bash" ]]; then
-    echo "Missing workspace install; build outdoor_nav first." >&2
+[[ ! -r "$livox_setup" ]] || source "$livox_setup"
+source "$root/setup_go2w.sh"
+source "$root/install/local_setup.bash"
+set -u
+cd "$root"
+if [[ "$role" == operator ]]; then
+    exec ros2 launch outdoor_operator operator.launch.py \
+        robot_namespace:="$namespace" workspace:="$root" \
+        foxglove_address:="${OPERATOR_FOXGLOVE_ADDRESS:-127.0.0.1}" \
+        allow_control:="${OPERATOR_ALLOW_CONTROL:-false}" allow_motion:="${OPERATOR_ALLOW_MOTION:-false}" \
+        allow_map_write:="${OPERATOR_ALLOW_MAP_WRITE:-false}" \
+        allow_fcu_parameter_writes:="${OPERATOR_ALLOW_FCU_PARAMETER_WRITES:-false}" "$@"
+fi
+if ! ip -4 -o addr show dev "$GO2W_NET_IFACE" scope global | grep -q 'inet '; then
+    echo "Waiting for IPv4 on $GO2W_NET_IFACE" >&2
     exit 1
 fi
-source "$workspace/install/local_setup.bash"
-set -u
-
-echo "[real hardware] outdoor_nav=$workspace namespace=$namespace domain=${ROS_DOMAIN_ID:-0}"
-echo "[real hardware] ROS_SETUP=$ros_setup"
-echo "[real hardware] UNITREE_SETUP=$unitree_setup"
-echo "[real hardware] DDS interface=${GO2W_NET_IFACE:-unset}"
-
-# Keep the LIO velocity output armed in hardware mode. The bridge service
-# is retried while hardware runs; it only arms publication and does not bypass
-# per-sample LIO validation. A later watchdog disarm is therefore retried too.
-if [[ "${ENABLE_LIO_VELOCITY_AUTOSTART:-true}" == "true" ]]; then
-    (
-        while true; do
-            if ros2 service call "/${namespace}/lio_velocity/enable" std_srvs/srv/SetBool "{data: true}" 2>&1 | grep -q 'success=True'; then
-                sleep 2
-            else
-                sleep 2
-            fi
-        done
-    ) &
-    echo "[real hardware] LIO velocity output auto-arm retry enabled"
+if pgrep -f '(^|/)(ros2 launch robot_launch hardware\.launch\.py|go2w_driver_node|livox_ros_driver2_node|mavros_node)( |$)' >/dev/null; then
+    echo 'Existing hardware processes detected; refusing duplicate start.' >&2
+    exit 1
 fi
-
-if [[ -n "${CAMERA_PARAMS_FILE:-}" ]]; then
-    camera_arg_present=false
-    for argument in "${hardware_args[@]}"; do
-        if [[ "$argument" == camera_params_file:=* ]]; then camera_arg_present=true; fi
-    done
-    if [[ "$camera_arg_present" == false ]]; then hardware_args+=("camera_params_file:=$CAMERA_PARAMS_FILE"); fi
-fi
-if [[ -n "${USE_RTSP_CAMERA:-}" ]]; then
-    camera_switch_present=false
-    for argument in "${hardware_args[@]}"; do
-        if [[ "$argument" == use_rtsp_camera:=* ]]; then camera_switch_present=true; fi
-    done
-    if [[ "$camera_switch_present" == false ]]; then hardware_args+=("use_rtsp_camera:=$USE_RTSP_CAMERA"); fi
-fi
-if [[ -n "${MAVROS_FCU_URL:-}" ]]; then
-    fcu_arg_present=false
-    for argument in "${hardware_args[@]}"; do
-        if [[ "$argument" == fcu_url:=* ]]; then fcu_arg_present=true; fi
-    done
-    if [[ "$fcu_arg_present" == false ]]; then hardware_args+=("fcu_url:=$MAVROS_FCU_URL"); fi
-fi
-
-exec ros2 launch robot_launch hardware.launch.py \
-    "robot_namespace:=$namespace" "${hardware_args[@]}" "${cli_args[@]}"
+args=(robot_namespace:="$namespace" use_rtsp_camera:="${USE_RTSP_CAMERA:-true}" fcu_url:="${MAVROS_FCU_URL:-/dev/ttyACM0:230400}")
+[[ -z "${CAMERA_PARAMS_FILE:-}" ]] || args+=(camera_params_file:="$CAMERA_PARAMS_FILE")
+# Run auto-arming inside the hardware bridge timer rather than an orphan shell loop.
+exec ros2 launch robot_launch hardware.launch.py "${args[@]}" "$@"

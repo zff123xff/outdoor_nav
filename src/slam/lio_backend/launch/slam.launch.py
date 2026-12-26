@@ -1,4 +1,4 @@
-"""LiDAR-IMU mapping or saved-map localization without robot motion or TF."""
+"""Dedicated mapping LIO; saved-map navigation uses backend.launch.py."""
 from datetime import datetime, timezone
 import signal
 
@@ -50,8 +50,8 @@ def make_nodes(context):
     output_dir = LaunchConfiguration('output_dir').perform(context)
     if mode == 'mapping' and not output_dir:
         raise ValueError('mapping requires output_dir')
-    if mode == 'localization' and not map_path:
-        raise ValueError('localization requires map_path')
+    if mode != 'mapping':
+        raise ValueError('Use backend.launch.py for localization with hardware FAST-LIO')
     odom_frame = LaunchConfiguration('odom_frame').perform(context) or f'{ns}/odom'
     imu_frame = LaunchConfiguration('imu_frame').perform(context) or f'{ns}/imu_link'
     map_frame = LaunchConfiguration('map_frame').perform(context) or f'{ns}/map'
@@ -62,7 +62,10 @@ def make_nodes(context):
     backend_config = LaunchConfiguration('backend_config').perform(context)
     if not os.path.isfile(backend_config):
         raise RuntimeError(f'Backend configuration not found: {backend_config}')
-    fast_lio_node = Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio',
+    mapping = mode == 'mapping'
+    def remap(topics):
+        return [(topic, 'mapping/' + topic) for topic in topics] if mapping else []
+    fast_lio_node = Node(package='fast_lio', executable='fastlio_mapping', name='fast_lio_mapping' if mapping else 'fast_lio',
              namespace=ns, output='screen', arguments=['--ros-args', '--disable-stdout-logs'],
              parameters=[config, {
                  'use_sim_time': sim_time,
@@ -77,8 +80,9 @@ def make_nodes(context):
                  'initialization.base_imu_T': mounts['base_imu_T'],
                  'initialization.base_imu_R': mounts['base_imu_R'],
                  'pcd_save.pcd_save_en': False,
-             }])
-    backend_node = Node(package='lio_backend', executable='lio_backend_node', name='lio_backend',
+                 'publish.imu_propagation_seed': False,
+             }], remappings=remap(('Odometry','cloud_registered','cloud_registered_body','cloud_effected','Laser_map','path','lio_frame_diagnostics','map_save')))
+    backend_node = Node(package='lio_backend', executable='lio_backend_node', name='lio_backend_mapping' if mapping else 'lio_backend',
              namespace=ns, output='screen', parameters=[backend_config, {
                  'use_sim_time': sim_time,
                  'diagnostics_enabled': LaunchConfiguration('diagnostics_enabled'),
@@ -93,8 +97,12 @@ def make_nodes(context):
                  'imu_frame': imu_frame,
                  'lidar_frame': f'{ns}/livox_frame',
                  'odom_topic': 'Odometry',
-                 'imu_cloud_topic': 'cloud_registered_body',
-             }])
+                  'imu_cloud_topic': 'cloud_registered_body',
+             }], remappings=remap(('Odometry','cloud_registered_body','initialpose','map_to_odom',
+                 'localization_correction','localization_correction_status','backend_status',
+                 'optimize_and_save_map','reload_map','clear_localization','slam/occupancy_grid',
+                 'slam/mapping_cloud','slam/incremental_mapping_status','dynamic_new_voxels',
+                 'dynamic_removed_voxels','slam/static_map_diagnostics','slam/backend_diagnostics')))
     occupancy_grid_node = Node(package='lio_backend', executable='slam_occupancy_grid_node', name='slam_occupancy_grid',
              namespace=ns, output='screen', parameters=[{
                  'use_sim_time': sim_time,
@@ -103,7 +111,7 @@ def make_nodes(context):
                  'map_topic': 'slam/occupancy_grid',
                  'pose_topic': 'slam/map_pose',
                  'map_frame': map_frame,
-                 'odom_frame': odom_frame,
+                 'odom_frame': f'{ns}/odom' if mapping else odom_frame,
                  'odom_topic': 'Odometry',
                  'base_frame': f'{ns}/base_link',
                  'lidar_frame': f'{ns}/livox_frame',
@@ -116,7 +124,7 @@ def make_nodes(context):
                  'origin_y': LaunchConfiguration('grid_origin_y'),
                  'z_min': LaunchConfiguration('grid_z_min'),
                  'z_max': LaunchConfiguration('grid_z_max'),
-             }])
+             }], remappings=remap(('Odometry','cloud_registered_body','slam/occupancy_grid','slam/map_pose')))
     return [
         _exit_event_handler(fast_lio_node, 'fastlio_mapping'),
         _exit_event_handler(backend_node, 'lio_backend_node'),
@@ -132,7 +140,7 @@ def generate_launch_description():
         DeclareLaunchArgument('backend_config', default_value=PathJoinSubstitution([
             FindPackageShare('lio_backend'), 'config', 'backend.yaml'])),
         DeclareLaunchArgument('robot_namespace', default_value='robot_1'),
-        DeclareLaunchArgument('mode', default_value='mapping', choices=['mapping', 'localization']),
+        DeclareLaunchArgument('mode', default_value='mapping', choices=['mapping']),
         DeclareLaunchArgument('map_path', default_value=''),
         DeclareLaunchArgument('output_dir', default_value=''),
         DeclareLaunchArgument('pcd_only', default_value='false', choices=['true', 'false']),

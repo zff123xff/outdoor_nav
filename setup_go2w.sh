@@ -2,7 +2,6 @@
 # Real robot DDS is wired-only; Wi-Fi is reserved for SSH/WebSocket.
 set -eo pipefail
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}"
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup_hardware.sh"
 if [[ "$RMW_IMPLEMENTATION" != rmw_cyclonedds_cpp ]]; then
     echo '[setup_go2w] Real robot requires CycloneDDS' >&2
     return 1 2>/dev/null || exit 1

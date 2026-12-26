@@ -58,6 +58,7 @@
 #include "latest_worker.hpp"
 #include <Eigen/Core>
 #include <Eigen/Eigenvalues>
+#include "geometry_observability.hpp"
 #include "IMU_Processing.hpp"
 #include "fast_lio_state_validation.hpp"
 #include "recovery_data.hpp"
@@ -2029,6 +2030,12 @@ void publish_path(rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pubPath)
     }
 }
 
+// Estimator-thread-owned configuration and diagnostics.
+static double geometry_rotation_scale_m = 5.0;
+static double geometry_min_ratio = 0.01;
+static bool geometry_downweight_enabled = true;
+static fast_lio_geometry::Result geometry_observability;
+
 void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_data)
 {
     double match_start = omp_get_wtime();
@@ -2219,6 +2226,11 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
         /*** Measuremnt: distance to the closest surface/corner ***/
         ekfom_data.h(i) = -norm_p.intensity;
     }
+    if (geometry_downweight_enabled && !extrinsic_est_en) {
+        geometry_observability = fast_lio_geometry::downweight(
+            ekfom_data.h_x, ekfom_data.h, geometry_rotation_scale_m, geometry_min_ratio);
+        if (!geometry_observability.valid) ekfom_data.valid = false;
+    }
     solve_time += omp_get_wtime() - solve_start_;
 }
 
@@ -2325,6 +2337,12 @@ public:
         this->declare_parameter<double>("imu_gap.max_degraded_duration_s", 1.0);
         this->declare_parameter<int>("imu_gap.max_degraded_frames", 10);
         this->declare_parameter<bool>("mapping.extrinsic_est_en", true);
+        geometry_downweight_enabled = this->declare_parameter<bool>("mapping.geometry_downweight", true);
+        geometry_min_ratio = this->declare_parameter<double>("mapping.geometry_min_ratio", 0.01);
+        geometry_rotation_scale_m = this->declare_parameter<double>("mapping.geometry_rotation_scale_m", 5.0);
+        if (!std::isfinite(geometry_min_ratio) || geometry_min_ratio <= 0 || geometry_min_ratio > 1 ||
+            !std::isfinite(geometry_rotation_scale_m) || geometry_rotation_scale_m <= 0)
+            throw std::invalid_argument("Invalid FAST-LIO geometry thresholds");
         this->declare_parameter<bool>("pcd_save.pcd_save_en", false);
         this->declare_parameter<int>("pcd_save.interval", -1);
         this->declare_parameter<vector<double>>("mapping.extrinsic_T", vector<double>());
@@ -2588,6 +2606,7 @@ public:
         auto map_period_ms = std::chrono::milliseconds(static_cast<int64_t>(1000.0));
         map_pub_timer_ = rclcpp::create_timer(this, this->get_clock(), map_period_ms, std::bind(&LaserMappingNode::map_publish_callback, this));
 
+        if (this->declare_parameter<bool>("pcd_save.enable_service", true))
         map_save_srv_ = this->create_service<std_srvs::srv::Trigger>("map_save", std::bind(&LaserMappingNode::map_save_callback, this, std::placeholders::_1, std::placeholders::_2));
 
         (void)nav_async::Diagnostics::instance();
@@ -2720,6 +2739,9 @@ private:
              << ",\"map_size\":" << lidar_frame_diagnostics.map_size
              << ",\"match_candidate_count\":" << lidar_frame_diagnostics.match_candidate_count
              << ",\"valid_plane_count\":" << lidar_frame_diagnostics.valid_plane_count
+             << ",\"geometry_available\":" << (geometry_observability.valid ? "true" : "false")
+             << ",\"geometry_eigenvalue_ratio\":" << geometry_observability.ratio
+             << ",\"geometry_weak_directions\":" << geometry_observability.weak_directions
              << ",\"effective_measurement_count\":" << lidar_frame_diagnostics.effective_measurement_count
              << ",\"ekf_update_applied\":" << (lidar_frame_diagnostics.ekf_update_applied ? "true" : "false")
              << ",\"state_finite_before\":" << (lidar_frame_diagnostics.state_finite_before ? "true" : "false")
@@ -3160,6 +3182,7 @@ private:
             probe.arm(Measures.lidar_beg_time_ns);
             probe.mark("watchdog_backlog_sync");
             lidar_frame_diagnostics = LidarFrameDiagnostics{};
+            geometry_observability = {};
             lidar_frame_diagnostics.frame_id = current_raw_lidar_timing.frame_id != 0 ?
                 current_raw_lidar_timing.frame_id : last_counted_frame_id_ + 1;
             if (lidar_frame_diagnostics.frame_id != last_counted_frame_id_) {

@@ -21,10 +21,14 @@ def _area_search_executor(context):
         controller = (yaml.safe_load(stream) or {}).get("search_controller", "co_search")
     if controller != "co_search":
         raise ValueError("area_search only supports search_controller: co_search")
+    with open(LaunchConfiguration("patrol_nav2_params_yaml").perform(context), encoding="utf-8") as stream:
+        bridge = (yaml.safe_load(stream) or {}).get("nav2_input_bridge", {}).get("ros__parameters", {})
+    map_from_enu = list(map(float, bridge.get("map_from_enu", [0.,0.,0.,0.])))
     return [Node(package="co_search_nav", executable="co_search_executor", name="area_search_co_search",
                  namespace=LaunchConfiguration("robot_namespace"), output="screen",
                  parameters=[{"config_file": config, "use_sim_time": sim_time,
-                              "gps_enu_frame": LaunchConfiguration("gps_area_enu_frame").perform(context)}])]
+                              "gps_enu_frame": LaunchConfiguration("gps_area_enu_frame").perform(context),
+                              "map_from_enu": map_from_enu}])]
 
 
 def generate_launch_description():

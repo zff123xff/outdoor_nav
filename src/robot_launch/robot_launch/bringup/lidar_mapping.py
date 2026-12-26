@@ -3,10 +3,10 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, GroupAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
-from launch_ros.actions import Node
+from launch_ros.actions import Node, SetRemap
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
@@ -20,7 +20,8 @@ def _map_to_odom_adapter(context):
         package='robot_launch', executable='map_to_odom_tf_adapter', name='map_to_odom_tf_adapter',
         namespace=namespace, output='screen', parameters=[{
             'map_frame': namespace + '/map', 'odom_frame': namespace + '/odom',
-            'correction_topic': 'map_to_odom',
+            'correction_topic': 'mapping/map_to_odom',
+            'source_odom_frame': namespace + '/mapping_internal',
             'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
             # New and existing maps both wait for a backend timestamped
             # relation. New-map mode initializes it from the first valid
@@ -42,7 +43,7 @@ def _co_search_executor(context):
                      'config_file': config,
                      'navigation_params_file': LaunchConfiguration('params_file'),
                      'publish_odom_relay': False,
-                     'odom_input_topic': 'Odometry',
+                     'odom_input_topic': 'mapping/Odometry',
                      'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
                  }])]
 
@@ -80,7 +81,7 @@ def generate_launch_description():
             'output_dir': LaunchConfiguration('map_output_dir'),
             'pcd_only': LaunchConfiguration('pcd_only'),
             'map_frame': [ns, '/map'],
-            'odom_frame': [ns, '/odom'],
+            'odom_frame': [ns, '/mapping_internal'],
             'imu_frame': [ns, '/imu_link'],
             'params_file': params,
             'use_sim_time': LaunchConfiguration('use_sim_time'),
@@ -90,10 +91,11 @@ def generate_launch_description():
         ComponentSource(nav2.generate_launch_description),
         launch_arguments={
             'robot_namespace': ns, 'params_file': params,
-            'use_foxglove': 'false',
+            'use_foxglove': 'false', 'mapping_cloud': 'true',
             'nav_cmd_vel_topic': 'cmd_vel_nav_raw', 'odom_topic': 'odom',
             'use_static_map_odom': 'false', 'use_nav2_input_bridge': 'true',
-            'input_odom_topic': 'Odometry', 'input_odom_fallback_topic': '',
+            'input_odom_topic': 'mapping/Odometry', 'input_odom_fallback_topic': '',
+            'source_odom_frame': [ns, '/mapping_internal'],
             'publish_base_odometry': 'true',
             'use_straight_planner': 'false', 'use_sim_time': LaunchConfiguration('use_sim_time'),
         }.items())
@@ -114,11 +116,10 @@ def generate_launch_description():
         DeclareLaunchArgument('area_search_config', default_value=os.path.join(
             get_package_share_directory('co_search_nav'), 'config', 'area_search.yaml')),
         OpaqueFunction(function=_validate_inputs),
-        nav2_launch,
-        lio_launch,
-        OpaqueFunction(function=_map_to_odom_adapter),
-        coordination,
-        real_common.twist_mux(),
-        real_common.remote_override(),
-        OpaqueFunction(function=_co_search_executor),
+        GroupAction(scoped=True, actions=[
+            SetRemap(src='/tf', dst=['/', ns, '/mapping/tf']),
+            nav2_launch, lio_launch, OpaqueFunction(function=_map_to_odom_adapter),
+            coordination, real_common.twist_mux(), real_common.remote_override(),
+            OpaqueFunction(function=_co_search_executor),
+        ]),
     ])

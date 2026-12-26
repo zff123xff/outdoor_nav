@@ -107,7 +107,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const [mode,setMode]=useState("network_nav");
   const [mapSource,setMapSource]=useState("pcd");
   const [globalPlannerMode,setGlobalPlannerMode]=useState("omni");
-  const [gpsPlannerMode,setGpsPlannerMode]=useState("omni");
+  const [gpsPlannerMode,setGpsPlannerMode]=useState("road");
   const [browseDir,setBrowseDir]=useState(".");
   const [mapDirectory,setMapDirectory]=useState(".");
   const browserInitialized=useRef(false);
@@ -210,7 +210,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const acceptGpsState=(value:GpsPointsState)=>{
     latestGpsPoints.current=value;setGpsPoints(value);
   };
-  useLayoutEffect(()=>{gpsView.current=tab==="navigation"&&mode==="gps_navigation";},[tab,mode]);
+  useLayoutEffect(()=>{gpsView.current=tab==="navigation"&&mode!=="lidar_mapping";},[tab,mode]);
   useEffect(()=>{
     if(gpsSelected&&!gpsPoints?.points.some(p=>p.id===gpsSelected))resetGpsPoint();
   },[gpsPoints,gpsSelected]);
@@ -377,7 +377,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     const deadline=Date.now()+90000;
     while(Date.now()<deadline){
       const result=await callService("preview_map",{relative_directory:directory,pcd_path:file,
-        gps_reference_origin:mode==="network_nav"||(mode==="gps_navigation"&&gpsPlannerMode==="road")});
+        gps_reference_origin:false});
       if(!result.success)throw new Error(result.message);
       if(result.ready){setMessage(result.message+" · "+result.points+" 点");return;}
       await new Promise<void>(resolve=>setTimeout(resolve,300));
@@ -401,8 +401,8 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
   const startMode=()=>runBusy("Starting robot mode",async()=>{
     if(mode==="gps_navigation"&&gpsPlannerMode==="road"&&roadState?.directory===mapDirectory&&roadState.dirty)
       throw new Error("请先保存路网拓扑与 GPS 参考节点");
-    const response=await callService("start_mode",{mode,map_directory:mapDirectory,map_source:mode==="gps_navigation"?"pcd":mapSource,
-      global_planner_mode:mode==="gps_navigation"?gpsPlannerMode:globalPlannerMode,pcd_path:pcdPath,tomogram_path:mode==="gps_navigation"?"":tomogramPath,map_output_dir:mapOutputDir,old_map_path:oldPcdPath,
+    const response=await callService("start_mode",{mode,map_directory:mapDirectory,map_source:"pcd",
+      global_planner_mode:mode==="gps_navigation"?gpsPlannerMode:globalPlannerMode,pcd_path:pcdPath,tomogram_path:"",map_output_dir:mapOutputDir,old_map_path:oldPcdPath,
       enable_area_search:enableAreaSearch,pcd_only:pcdOnly});
     if(!response.success)throw new Error(response.message);
     setMessage("Started "+response.active_mode+"; launch PID "+response.launch_pid+". Wait for localization and action readiness.");
@@ -442,7 +442,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
     setMessage(response.message);
   });
   useEffect(()=>{
-    if(mode==="gps_navigation"&&fresh&&!busy&&!gpsPoints?.directory&&!gpsBrowserInitialized.current){
+    if(mode!=="lidar_mapping"&&fresh&&!busy&&!gpsPoints?.directory&&!gpsBrowserInitialized.current){
       gpsBrowserInitialized.current=true;void gpsPointAction("load",browseRoot,"");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -783,10 +783,6 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>openDirectory(joinPath(browseDir,dir))}>📁 {dir} /</button>)}
       {pcdFiles.map(file=><button key={"pcd/"+file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
         disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>selectPcd(file)}>{pcdPath===joinPath(browseDir,file)?"✓ ":""}{file}</button>)}
-      {(mode!=="gps_navigation"||tab!=="navigation")&&yamlFiles.filter(file=>file==="map.yaml").map(file=><button key={file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
-        disabled={busy||(tab!=="road"&&!fresh)} onClick={()=>{selectDirectory(browseDir);if(tab==="navigation"&&mode==="network_nav")setMapSource("grid");}}>{file} · 栅格地图</button>)}
-      {tab==="navigation"&&mode==="network_nav"&&tomogramFiles.map(file=><button key={"tomo/"+file} style={{...styles.button,display:"block",width:"100%",textAlign:"left",marginBottom:3}}
-        disabled={busy||!fresh} onClick={()=>{if(browseDir!==mapDirectory){setMapDirectory(browseDir);setPcdPath("");}setMapSource("pcd");setTomogramPath(joinPath(browseDir,file));}}>{tomogramPath===joinPath(browseDir,file)?"✓ ":""}{file} · Tomogram</button>)}
       {!dirs.length&&!pcdFiles.length&&!yamlFiles.includes("map.yaml")&&!(tab==="navigation"&&mode==="network_nav"&&tomogramFiles.length)&&<div style={styles.muted}>当前目录暂无可选地图文件或子目录</div>}
     </div>
     <div style={styles.row}>
@@ -839,22 +835,19 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         </div>}
         <div style={styles.row}>
           <label style={styles.field}>运行模式<select style={styles.input} value={mode} disabled={busy||running} onChange={e=>setMode(e.target.value)}>
-            <option value="network_nav">PCD / 栅格地图导航</option><option value="gps_navigation">GPS 导航</option><option value="lidar_mapping">LiDAR 建图</option>
+            <option value="network_nav">纯雷达融合导航</option><option value="gps_navigation">GPS + 雷达融合导航</option><option value="lidar_mapping">LiDAR 建图</option>
           </select></label>
-          {mode==="network_nav"&&<label style={styles.field}>地图来源<select style={styles.input} value={mapSource} disabled={busy} onChange={e=>setMapSource(e.target.value)}>
-            <option value="pcd">PCD</option><option value="grid">栅格地图</option><option value="auto">自动</option>
-          </select></label>}
           {mode==="network_nav"&&<label style={styles.field}>全局规划方式<select style={styles.input} value={globalPlannerMode} disabled={busy||running} onChange={e=>setGlobalPlannerMode(e.target.value)}>
             <option value="omni">现有全局规划器</option><option value="road">路网规划 + Omni A*</option>
           </select></label>}
         </div>
         {mode==="gps_navigation"&&<label style={styles.field}>全局规划方式<select style={styles.input} value={gpsPlannerMode} disabled={busy||running} onChange={e=>setGpsPlannerMode(e.target.value)}>
-          <option value="omni">原 GPS 直线规划</option><option value="road">点云地图 / 路网 + Omni A*</option>
+          <option value="omni">Omni A* 全局规划</option><option value="road">点云地图 / 路网 + Omni A*</option>
         </select></label>}
-        {(mode==="network_nav"||mode==="lidar_mapping"||(mode==="gps_navigation"&&gpsPlannerMode==="road"))&&fileBrowser}
-        {mode==="gps_navigation"&&gpsPlannerMode==="road"&&<div style={styles.panel}>
-          <strong>GPS 路网标定</strong>
-          <div style={styles.muted}>选用 PCD 所在目录的 net.yaml。第一参考节点为 ENU 和 PCD 预览原点，所有参考节点共同拟合地图偏转角。3D 固定坐标系选择 operator_preview。</div>
+        {fileBrowser}
+        {mode!=="lidar_mapping"&&<div style={styles.panel}>
+          <strong>地图地理标定</strong>
+          <div style={styles.muted}>选用 PCD 所在目录的 net.yaml。第一参考节点为 ENU 原点，保留原始 PCD 坐标，所有参考节点共同拟合地图偏转角。3D 固定坐标系选择 operator_preview。</div>
           {roadState?.directory===mapDirectory&&roadState.gps_references&&<div>
             参考节点 {roadState.gps_references.length} 个
             {roadState.gps_references[0]&&" · 原点节点 "+roadState.gps_references[0].node_id}
@@ -915,7 +908,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           {mode==="lidar_mapping"&&saveBlock&&<span style={styles.muted}>{saveBlock}</span>}
         </div>
       </div>
-      {mode==="gps_navigation"&&<div style={styles.panel}>
+      {mode!=="lidar_mapping"&&<div style={styles.panel}>
         <strong>GPS 点管理</strong>
         <div style={styles.muted}>项目目录 / {gpsPoints?.directory||browseRoot}</div>
         <div style={styles.row}>
@@ -959,7 +952,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
         </div>
         <div style={styles.muted}>可在地图与路径 3D 面板用 Select 点击绿色 GPS 点或备注；选中只填充坐标，不发送导航目标。</div>
       </div>}
-      {mode==="gps_navigation"&&<div style={styles.panel}>
+      {mode!=="lidar_mapping"&&<div style={styles.panel}>
         <strong>任务执行</strong>
         <label style={styles.field}>任务类型<select style={styles.input} value={gpsTaskType} disabled={taskBusy||busy} onChange={e=>{
           setGpsTaskType(e.target.value);setGpsChecked([]);setTaskPoints(old=>e.target.value==="single"?old.slice(0,1):e.target.value==="patrol_line"?old.slice(0,2):old);setConfirmed(false);
@@ -985,7 +978,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           <button style={styles.button} disabled={busy||taskBusy} onClick={()=>{setTaskPoints(old=>old.filter((_,i)=>i!==index));setConfirmed(false);}}>删除</button>
         </div>)}
         <div style={styles.row}>
-          <button style={{...styles.button,...styles.primary}} disabled={busy||!running||activeMode!=="gps_navigation"||!movement||!confirmed||!taskPoints.length||(gpsTaskType==="single"&&taskPoints.length!==1)||(gpsTaskType==="patrol_line"&&taskPoints.length!==2)} onClick={()=>void sendGpsTask()}>发送任务</button>
+          <button style={{...styles.button,...styles.primary}} disabled={busy||!running||activeMode==="lidar_mapping"||!movement||!confirmed||!taskPoints.length||(gpsTaskType==="single"&&taskPoints.length!==1)||(gpsTaskType==="patrol_line"&&taskPoints.length!==2)} onClick={()=>void sendGpsTask()}>发送任务</button>
           <button style={styles.button} disabled={busy||!control||!taskBusy} onClick={()=>void cancelTask()}>取消任务</button>
         </div>
         <div>任务状态：{String(status.task_state||"idle")} · {String(status.message||"")}</div>
@@ -996,19 +989,19 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
           <input style={styles.input} value={area[key]} onChange={e=>setArea(old=>({...old,[key]:e.target.value}))}/></label>)}
         <button style={{...styles.button,...styles.primary}} disabled={busy||!running||!movement||!confirmed} onClick={()=>void startAreaSearch()}>开始区域搜索</button>
       </div></div>}
-      {(mode==="network_nav"||mode==="lidar_mapping")&&<div style={styles.panel}><strong>{mode==="lidar_mapping"?"旧图重定位":"定位与导航目标"}</strong><div style={styles.row}>
+      {<div style={styles.panel}><strong>{mode==="lidar_mapping"?"旧图重定位":"定位与导航目标"}</strong><div style={styles.row}>
         <button style={styles.button} disabled={busy||!initialPose||!control||!status.initial_pose_ready||!confirmed} onClick={()=>void sendInitialPose()}>发送初始位姿</button>
-        {mode==="network_nav"&&<button style={{...styles.button,...styles.primary}} disabled={busy||!goalPose||!movement||!confirmed||activeMode!=="network_nav"} onClick={()=>void sendGoal()}>发送导航目标</button>}
+        {mode!=="lidar_mapping"&&<button style={{...styles.button,...styles.primary}} disabled={busy||!goalPose||!movement||!confirmed||activeMode==="lidar_mapping"} onClick={()=>void sendGoal()}>发送导航目标</button>}
       </div>
       <div>初始位姿：{initialPose?"x="+initialPose.x.toFixed(3)+", y="+initialPose.y.toFixed(3)+", yaw="+(initialPose.yaw*180/Math.PI).toFixed(1)+"°":"未选择"}</div>
-      {mode==="network_nav"&&<div>导航目标：{goalPose?"x="+goalPose.x.toFixed(3)+", y="+goalPose.y.toFixed(3)+", yaw="+(goalPose.yaw*180/Math.PI).toFixed(1)+"°":"未选择"}</div>}
+      {mode!=="lidar_mapping"&&<div>导航目标：{goalPose?"x="+goalPose.x.toFixed(3)+", y="+goalPose.y.toFixed(3)+", yaw="+(goalPose.yaw*180/Math.PI).toFixed(1)+"°":"未选择"}</div>}
       <details><summary>手动坐标与高度</summary>
       <div style={styles.row}>
         {(["x","y","z","yaw"] as const).map(key=><label key={"initial-"+key} style={styles.field}>初始位姿 {key}{key==="yaw"?" (°)":""}
           <input style={styles.input} value={initialFields[key]} onChange={e=>setInitialFields(old=>({...old,[key]:e.target.value}))}/></label>)}
         <button style={styles.button} onClick={applyInitialFields}>应用初始坐标</button>
       </div>
-      {mode==="network_nav"&&<div style={styles.row}>
+      {mode!=="lidar_mapping"&&<div style={styles.row}>
         {(["x","y","z","yaw"] as const).map(key=><label key={"goal-"+key} style={styles.field}>目标 {key}{key==="yaw"?" (°)":""}
           <input style={styles.input} value={goalFields[key]} onChange={e=>setGoalFields(old=>({...old,[key]:e.target.value}))}/></label>)}
         <button style={styles.button} onClick={applyGoalFields}>应用目标坐标</button>
@@ -1053,7 +1046,7 @@ function OutdoorNavStudioPanel({ context }: { context: PanelExtensionContext }):
       </div>
       <div style={styles.row}>
         <button style={styles.button} disabled={busy||!initialPose||!control||!status.initial_pose_ready||!confirmed} onClick={()=>void sendInitialPose()}>发送初始位姿</button>
-        <button style={{...styles.button,...styles.primary}} disabled={busy||!goalPose||!movement||!confirmed||activeMode!=="network_nav"} onClick={()=>void sendGoal()}>发送导航目标</button>
+        <button style={{...styles.button,...styles.primary}} disabled={busy||!goalPose||!movement||!confirmed||activeMode==="lidar_mapping"} onClick={()=>void sendGoal()}>发送导航目标</button>
       </div>
     </div>}
 

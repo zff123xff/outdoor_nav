@@ -73,6 +73,9 @@
             scan_rate: 10
 
         mapping:
+            geometry_downweight: true
+            geometry_min_ratio: 0.01
+            geometry_rotation_scale_m: 5.0
             acc_cov: 0.1
             gyr_cov: 0.1
             b_acc_cov: 0.0001

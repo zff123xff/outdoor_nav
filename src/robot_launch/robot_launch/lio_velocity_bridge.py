@@ -6,14 +6,14 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from geometry_msgs.msg import TwistStamped, TwistWithCovarianceStamped
+from geometry_msgs.msg import TwistStamped, TwistWithCovarianceStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
 from builtin_interfaces.msg import Time
 from fast_lio.msg import ImuPropagationSeed
 from tf2_ros import Buffer, TransformListener
 from rclpy.time import Time as RosTime
-from robot_launch.lio_imu_propagation import ImuPropagation
+from robot_launch.lio_imu_propagation import ImuPropagation, rotation, matrix_quat
 from mavros_msgs.msg import State
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
@@ -45,7 +45,7 @@ class LioVelocityBridge(Node):
         if not np.allclose(self.R.T @ self.R, np.eye(3), atol=1e-6) or np.linalg.det(self.R) < 0 or not np.all(np.isfinite(self.t)):
             raise ValueError('invalid shared IMU mount')
         self.imu_frame = ns + '/imu_link'
-        self.lio_frame = ns + '/gps_lio_internal'
+        self.lio_frame = ns + '/lio_internal'
         self.enu_frame = ns + '/map'
         self.connected = False
         self.last_state = self.last_odom = self.last_good = -math.inf
@@ -72,16 +72,38 @@ class LioVelocityBridge(Node):
         self.last_output_ns = -1
         self.last_output_mono = -math.inf
         self.status = self.create_publisher(String, 'lio_velocity/status', 1)
-        self.create_subscription(ImuPropagationSeed, 'gps_lio/imu_propagation_seed', self.on_seed, qos_profile_sensor_data)
+        self.position_lease = None
+        self.position_lease_at = -math.inf
+        self.create_subscription(TransformStamped, 'navigation/enu_from_lio',
+                                 self.on_position_lease, 1)
+        self.position_preview = self.create_publisher(Odometry, 'lio_velocity/position_preview', 1)
+        self.create_subscription(ImuPropagationSeed, 'imu_propagation_seed', self.on_seed, qos_profile_sensor_data)
         self.create_subscription(Imu, 'livox/imu', self.on_imu, qos_profile_sensor_data)
         self.create_subscription(State, 'mavros/state', self.on_state, qos_profile_sensor_data)
         self.create_service(SetBool, 'lio_velocity/enable', self.enable)
+        self.auto_arm = self.declare_parameter('auto_arm', True).value
         self.create_timer(0.1, self.watchdog)
+
+    def on_position_lease(self, msg):
+        # Session heartbeat includes the composed NDT/internal frame correction.
+        # An invalid transform or disappearing session immediately loses authority.
+        q = msg.transform.rotation
+        t = np.array(xyz(msg.transform.translation))
+        age = (self.get_clock().now().nanoseconds-stamp_ns(msg))*1e-9
+        quat = np.array([q.x,q.y,q.z,q.w])
+        if (msg.header.frame_id != self.enu_frame or msg.child_frame_id != self.lio_frame
+                or not 0 <= age <= .5 or not np.all(np.isfinite(t))
+                or not np.all(np.isfinite(quat)) or abs(np.linalg.norm(quat)-1.) > .01):
+            self.position_lease = None
+            return
+        self.position_lease = (rotation(quat), t)
+        self.position_lease_at = time.monotonic()
 
     def invalid(self, reason):
         if self.enabled:
             self.get_logger().warning('External velocity disabled: ' + reason)
         self.enabled = self.ready = False
+        self.position_lease = None
         self.valid_stamps.clear()
         self.reason = reason
 
@@ -120,6 +142,9 @@ class LioVelocityBridge(Node):
             self.invalid('MAVROS heartbeat timeout')
         elif now - self.last_good > 0.10:
             self.invalid('no fresh accepted speed')
+        if (self.auto_arm and not self.enabled and self.connected and now-self.last_state <= 3.
+                and self.output.get_subscription_count()==1 and self.frames_ready()):
+            self.enabled = True
         if self.enabled and (self.output.get_subscription_count() != 1 or not self.frames_ready()):
             self.invalid('MAVROS subscriber absent or duplicated')
         self.status.publish(String(data=f'{ "streaming" if self.enabled else "monitor" }; ready={self.ready}; {self.reason}'))
@@ -173,7 +198,8 @@ class LioVelocityBridge(Node):
                                xyz(msg.gyroscope_bias), xyz(msg.gravity),
                                xyz(msg.boundary_acceleration), xyz(msg.boundary_angular_velocity),
                                msg.acceleration_scale, [msg.attitude_variance,
-                               msg.accelerometer_bias_variance,msg.gyroscope_bias_variance,msg.gravity_variance])
+                               msg.accelerometer_bias_variance,msg.gyroscope_bias_variance,msg.gravity_variance],
+                               position=xyz(odom.pose.pose.position), pose_covariance=odom.pose.covariance)
             self.publish_base_monitor(self.raw_base, odom.header.stamp,
                                       xyz(odom.twist.twist.linear),
                                       xyz(odom.twist.twist.angular))
@@ -293,6 +319,33 @@ class LioVelocityBridge(Node):
                 odom.twist.twist.angular.x, odom.twist.twist.angular.y, odom.twist.twist.angular.z = map(float, self.R @ omega)
                 full[:3, :3] = body_cov
                 odom.twist.covariance = full.ravel().tolist()
+                if self.position_lease is not None and mono-self.position_lease_at <= .5 and self.propagation is not None:
+                    R_E_L, t_E_L = self.position_lease
+                    R_L_I = rotation(self.propagation.q)
+                    # The existing configured FCU measurement point is in base axes.
+                    lever_I = self.R.T @ (self.ref-self.t)
+                    p_E = R_E_L @ (self.propagation.p + R_L_I @ lever_I) + t_E_L
+                    R_E_B = R_E_L @ R_L_I @ self.R.T
+                    if np.all(np.isfinite(p_E)):
+                        odom.pose.pose.position.x, odom.pose.pose.position.y, odom.pose.pose.position.z = map(float,p_E)
+                        q = matrix_quat(R_E_B)
+                        odom.pose.pose.orientation.x, odom.pose.pose.orientation.y, odom.pose.pose.orientation.z, odom.pose.pose.orientation.w = map(float,q)
+                        # Conservative covariance propagation, including rotating
+                        # the posterior's position uncertainty and lever arm.
+                        lever = R_L_I @ lever_I
+                        skew = np.array([[0.,-lever[2],lever[1]],[lever[2],0.,-lever[0]],[-lever[1],lever[0],0.]])
+                        J = np.zeros((6,6))
+                        J[:3,:3] = R_E_L
+                        J[:3,3:] = -R_E_L @ skew
+                        J[3:,3:] = R_E_L
+                        pose_cov = J @ self.propagation.pose_cov @ J.T
+                        pose_cov = .5*(pose_cov+pose_cov.T)
+                        if np.linalg.eigvalsh(pose_cov).min() >= -1e-8:
+                            pose_cov += np.diag([.25,.25,1.,1e3,1e3,1e3])
+                            odom.pose.covariance = pose_cov.ravel().tolist()
+                            self.position_preview.publish(odom)
+                        else:
+                            odom.pose.pose.position.x = odom.pose.pose.position.y = odom.pose.pose.position.z = float('nan')
                 self.output.publish(odom)
 
 

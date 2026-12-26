@@ -49,6 +49,8 @@ class CoSearchExecutor(Node):
             raise ValueError('area_search_co_search requires a single robot namespace')
         self.declare_parameter('config_file', '')
         self.declare_parameter('gps_enu_frame', '')
+        self.declare_parameter('map_from_enu', [0.,0.,0.,0.])
+        self.map_from_enu = self.get_parameter('map_from_enu').value
         self.gps_enu_frame = self.get_parameter('gps_enu_frame').value
         self.declare_parameter('navigation_params_file', '')
         self.declare_parameter('publish_odom_relay', False)
@@ -396,6 +398,8 @@ class CoSearchExecutor(Node):
                 q, t = transform.rotation, transform.translation
                 yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
                 region = region_in_map(region, (t.x, t.y, t.z, yaw))
+            elif task['coordinate_mode']=='gps':
+                region = region_in_map(region,self.map_from_enu)
             self.task_log.write_json('task.json', task)
             pose = self.tf.lookup_transform(self.frame, self.base, Time())
             age, detail = self.tf_diagnostics(pose, task['options']['sensor_timeout_s'])

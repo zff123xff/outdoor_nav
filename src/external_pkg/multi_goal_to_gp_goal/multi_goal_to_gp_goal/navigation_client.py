@@ -16,6 +16,7 @@ def navigation_parameters(path):
               ('reference_latitude', 'reference_longitude', 'reference_altitude')}
     # The projection's frame is not necessarily the planner's global map frame.
     values['global_frame'] = bridge.get('goal_output_frame', 'map')
+    values['map_from_enu'] = list(map(float,bridge.get('map_from_enu',[0.,0.,0.,0.])))
     return values
 
 

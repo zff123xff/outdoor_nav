@@ -297,6 +297,9 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
     throw std::invalid_argument("Invalid GPS odometry safety thresholds");
   }
 
+  map_from_enu_ = declare_parameter<std::vector<double>>("map_from_enu", {0.,0.,0.,0.});
+  if (map_from_enu_.size() != 4 || !std::all_of(map_from_enu_.begin(), map_from_enu_.end(),
+      [](double x) {return std::isfinite(x);})) throw std::invalid_argument("invalid map_from_enu");
   const double ref_lat = declare_parameter("reference_latitude", 0.0);
   const double ref_lon = declare_parameter("reference_longitude", 0.0);
   const double ref_alt = declare_parameter("reference_altitude", 0.0);
@@ -330,7 +333,7 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
         const auto & name = parameter.get_name();
         // The published frame and the live parameter must remain identical.
         // Changing the projection frame requires restarting navigation/TF.
-        if (name == "goal_output_frame" || name == "rebase_gps_odom" ||
+        if (name == "goal_output_frame" || name == "map_from_enu" || name == "rebase_gps_odom" ||
           name == "gps_fcu_timeout_s" || name == "gps_odom_jump_m")
         {
           result.successful = false;
@@ -464,6 +467,8 @@ InputBridgeNode::InputBridgeNode(const rclcpp::NodeOptions & options)
   const std::string prefix =
     (ns.empty() || ns == "/") ? "" : ns.substr(1);  // strip leading '/'
   tf_frame_id_ = prefix.empty() ? "odom" : prefix + "/odom";
+  source_odom_frame_ = declare_parameter("source_odom_frame", tf_frame_id_);
+  if (source_odom_frame_.empty()) source_odom_frame_ = tf_frame_id_;
   tf_child_frame_id_ = prefix.empty() ? "base_link" : prefix + "/base_link";
   tf_imu_frame_id_ = prefix.empty() ? "imu_link" : prefix + "/imu_link";
   robot_base_frame_ = declare_parameter("robot_base_frame", tf_child_frame_id_);
@@ -553,10 +558,10 @@ void InputBridgeNode::onOdom(
     while (!frame.empty() && frame.front() == '/') frame.erase(frame.begin());
     return frame;
   };
-  if (normalize_frame(msg->header.frame_id) != tf_frame_id_) {
+  if (normalize_frame(msg->header.frame_id) != source_odom_frame_) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
       "Rejecting odometry parent frame '%s'; expected '%s'",
-      msg->header.frame_id.c_str(), tf_frame_id_.c_str());
+      msg->header.frame_id.c_str(), source_odom_frame_.c_str());
     return;
   }
   const std::string source_frame = normalize_frame(msg->child_frame_id);
@@ -1091,9 +1096,12 @@ void InputBridgeNode::processGoalFix(
   geometry_msgs::msg::PoseStamped out;
   out.header.stamp = msg->header.stamp;
   out.header.frame_id = goal_output_frame_;
-  out.pose.position.x = east;
-  out.pose.position.y = north;
-  out.pose.position.z = up;
+  const double c = std::cos(map_from_enu_[3]), s = std::sin(map_from_enu_[3]);
+  const double map_x = map_from_enu_[0] + c * east - s * north;
+  const double map_y = map_from_enu_[1] + s * east + c * north;
+  out.pose.position.x = map_x;
+  out.pose.position.y = map_y;
+  out.pose.position.z = map_from_enu_[2] + up;
 
   if (goal_yaw_from_bearing_) {
     // Resolve the robot in the SAME frame as the projected goal. Odometry
@@ -1113,8 +1121,8 @@ void InputBridgeNode::processGoalFix(
       RCLCPP_WARN(get_logger(), "Cannot determine goal heading from stale TF; goal rejected");
       return;
     }
-    const double dx = east - robot.transform.translation.x;
-    const double dy = north - robot.transform.translation.y;
+    const double dx = map_x - robot.transform.translation.x;
+    const double dy = map_y - robot.transform.translation.y;
     // ROS ENU yaw: zero along +X/east, positive toward +Y/north.
     // A coincident target has no bearing; keep the current heading.
     const double yaw = std::hypot(dx, dy) > 1e-6 ?
