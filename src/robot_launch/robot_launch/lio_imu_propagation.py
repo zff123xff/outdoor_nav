@@ -81,6 +81,22 @@ class ImuPropagation:
         self.max_specific_force = max(self.max_specific_force, np.linalg.norm(a1))
         self.q, self.acc, self.gyro, self.stamp = q1, acc, gyro, stamp
 
+    def _acceleration_sigma(self, t):
+        attitude, acc_bias, gyro_bias, gravity = self.variances
+        return (math.sqrt(acc_bias) + math.sqrt(gravity)
+                + self.max_specific_force * (math.sqrt(attitude) + t*math.sqrt(gyro_bias))
+                + .5)
+
+    def propagated_pose_covariance(self):
+        # Recompute from the immutable scan posterior. Replaying buffered IMU
+        # or polling this function twice must not integrate uncertainty twice.
+        t = (self.stamp - self.start)*1e-9
+        C = self.pose_cov.copy()
+        C[:3, :3] += t*t * (self.R0 @ self.C[:3, :3] @ self.R0.T)
+        C[:3, :3] += np.eye(3) * (.5*t*t*self._acceleration_sigma(t))**2
+        C[3:, 3:] += np.eye(3) * (self.variances[2]*t*t + .01*t)
+        return C
+
     def observation(self):
         R = rotation(self.q)
         T = R.T @ self.R0
@@ -88,13 +104,8 @@ class ImuPropagation:
         J[:3,:3] = T
         C = J @ self.C @ J.T
         t = (self.stamp-self.start)*1e-9
-        attitude, acc_bias, gyro_bias, gravity = self.variances
-        # Conservative engineering inflation, not an exact 23-state posterior.
-        # Include bias/gravity/attitude uncertainty and a sensor-noise floor.
-        # Use summed standard deviations to allow unknown correlations.
-        sigma_a = (math.sqrt(acc_bias)+math.sqrt(gravity)
-                   + self.max_specific_force*(math.sqrt(attitude)+t*math.sqrt(gyro_bias))
-                   + .5)
+        gyro_bias = self.variances[2]
+        sigma_a = self._acceleration_sigma(t)
         sigma_v = t*sigma_a + np.linalg.norm(self.v)*t*math.sqrt(gyro_bias)
         C[:3,:3] += np.eye(3)*(sigma_v*sigma_v + .01*t)
         C[3:,3:] += np.eye(3)*(.01*t)

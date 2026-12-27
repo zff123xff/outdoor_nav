@@ -75,9 +75,14 @@ def read_lio_velocity_parameters(path, namespace):
     reference = _vector(
         parameters.get('base_reference_xyz', [0.0, 0.0, 0.0]),
         'lio_velocity_bridge.base_reference_xyz', 3)
-    return {
-        'base_reference_xyz': reference,
-    }
+    result = {'base_reference_xyz': reference}
+    if 'ev_pose_stddev' in parameters:
+        result['ev_pose_stddev'] = _vector(
+            parameters['ev_pose_stddev'], 'lio_velocity_bridge.ev_pose_stddev', 6)
+    for key in ('ev_drift_mps', 'ev_recovery_s'):
+        if key in parameters:
+            result[key] = _vector([parameters[key]], 'lio_velocity_bridge.' + key, 1)[0]
+    return result
 
 def read_mounts(path, namespace):
     """Return TF mounts and FAST-LIO's inverse-convention LiDAR extrinsic.

@@ -6,3 +6,8 @@ geometry_msgs/TransformStamped correction
 builtin_interfaces/Time valid_until
 uint64 epoch
 bool valid
+# Anchor = IMU position at the accepted observation, expressed in child_frame_id.
+# Covariance at that anchor, in parent axes [dx,dy,dz,rx,ry,rz] (m, rad),
+# row-major. Includes NDT uncertainty only, not the local LIO posterior.
+geometry_msgs/Point anchor
+float64[36] covariance

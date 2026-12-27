@@ -885,7 +885,8 @@ class Backend : public rclcpp::Node {
     localization_correction_pub_->publish(msg);
   }
 
-  void publish_committed_localization_correction() {
+  void publish_committed_localization_correction(
+      const Eigen::Vector3d &anchor, const Eigen::Matrix<double, 6, 6> &covariance) {
     if (!localization_correction_pub_ || !map_to_odom_ || !target_ ||
         active_request_ || relocation_blocked_ || worker_stopping_.load()) return;
     const int64_t obs = correction_timing_.observation_ns;
@@ -901,6 +902,14 @@ class Backend : public rclcpp::Node {
     msg.valid = true;
     msg.epoch = localization_correction_epoch_;
     msg.valid_until = deadline;
+    msg.anchor.x = anchor.x();
+    msg.anchor.y = anchor.y();
+    msg.anchor.z = anchor.z();
+    for (int row = 0; row < 6; ++row) {
+      for (int col = 0; col < 6; ++col) {
+        msg.covariance[row * 6 + col] = covariance(row, col);
+      }
+    }
     msg.correction.header.stamp = stamp;
     msg.correction.header.frame_id = map_frame_;
     msg.correction.child_frame_id = odom_frame_;
@@ -1674,11 +1683,20 @@ class Backend : public rclcpp::Node {
       reject = "tracking_result_stale";
 
     std::optional<Pose> correction;
+    Eigen::Matrix<double, 6, 6> covariance;
+    Eigen::Vector3d anchor;
     if (!reject) {
       const Pose paired_odom_imu = pose_from_msg(input.paired_odometry.pose.pose);
       Pose matched = *result.matched_map_imu;
       const auto &quality = result.quality;
       const auto &limits = input.quality_config;
+      anchor = paired_odom_imu.translation();
+      covariance = ndt_anchor_covariance(
+          quality.geometry_basis, quality.geometry_eigenvalues,
+          limits.geometry_rotation_scale_m, limits.high_geometry_eigenvalue_ratio,
+          quality.robust_rmse, quality.support_ratio);
+      if (!covariance.allFinite() || covariance.diagonal().minCoeff() <= 0.0)
+        reject = "invalid_ndt_covariance";
       if (quality.geometry_condition < limits.high_geometry_eigenvalue_ratio) {
         if (input.relocalization_request || !map_to_odom_) {
           // An initial absolute pose cannot safely borrow unobservable axes
@@ -1761,7 +1779,7 @@ class Backend : public rclcpp::Node {
       LIO_DETAIL(debug_stream_.get(), get_logger(), "[RELOCALIZATION_COMMIT_TIMING] request_id=%zu commit_ms=%.3f",
           completed.id, commit_ms);
     }
-    publish_committed_localization_correction();
+    publish_committed_localization_correction(anchor, covariance);
     return true;
   }
   void process_pair(WorkItem item) {

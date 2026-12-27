@@ -363,7 +363,11 @@ lidar_deskew:
     max_odom_speed_mps: 5.0
     max_odom_angular_speed_radps: 12.0
 
-# GPS-only experimental LIO speed aiding; not used in mapping/PCD navigation.
+# Hardware LIO bridge for velocity and leased external position.
 /**/lio_velocity_bridge:
   ros__parameters:
     base_reference_xyz: [0.0, 0.0, 0.0]  # metres FLU; verify FCU velocity reference before enabling
+    # EV observation noise floors [x,y,z,roll,pitch,yaw], standard deviations (m, rad).
+    ev_pose_stddev: [0.5, 0.5, 1.0, 0.1, 0.1, 0.1]
+    ev_drift_mps: 0.05  # additional position sigma per second since NDT observation
+    ev_recovery_s: 1.0  # time constant for restoring position trust after degradation

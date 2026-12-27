@@ -27,3 +27,23 @@ inline Eigen::Isometry3d attenuate_geometry_correction(
     result.linear() = Eigen::AngleAxisd(angle.norm(), angle.normalized()).toRotationMatrix() * prior.rotation();
   return result;
 }
+
+// Engineering covariance proxy at the matched IMU, in map axes. The spectrum
+// describes relative observability, not a calibrated inverse covariance.
+// Invert the same relative information weights used for the correction.
+// The caller has already gated support, residual and geometry at commit.
+inline Eigen::Matrix<double, 6, 6> ndt_anchor_covariance(
+    const Eigen::Matrix<double, 6, 6> &basis,
+    const Eigen::Matrix<double, 6, 1> &eigenvalues,
+    double rotation_scale, double full_weight_ratio,
+    double robust_rmse, double support_ratio)
+{
+  const double variance = std::pow(std::max(robust_rmse, 0.01), 2) / support_ratio;
+  const double threshold = eigenvalues.maxCoeff() * full_weight_ratio;
+  const Eigen::Matrix<double, 6, 1> variances =
+      (eigenvalues.cwiseMin(threshold).cwiseInverse() * (threshold * variance)).eval();
+  // Undo the metric rotation scaling, including translation/rotation cross terms.
+  Eigen::Matrix<double, 6, 6> axes = basis;
+  axes.bottomRows<3>() /= rotation_scale;
+  return axes * variances.asDiagonal() * axes.transpose();
+}

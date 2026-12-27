@@ -14,7 +14,7 @@ from rclpy.signals import SignalHandlerOptions
 from rcl_interfaces.msg import ParameterValue
 from rcl_interfaces.srv import GetParameters
 from geographic_msgs.msg import GeoPointStamped
-from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped
 from mavros_msgs.msg import State, EstimatorStatus
 from mavros_msgs.srv import ParamSetV2
 from nav_msgs.msg import Odometry
@@ -24,6 +24,8 @@ from std_msgs.msg import Int32, String
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from robot_launch.continuous_localization_math import (
     map_from_enu, compose, inverse, pose_transform, write_pose)
+from builtin_interfaces.msg import Time
+from robot_launch.ev_covariance import rotate_anchor_covariance
 from robot_launch.lio_imu_propagation import matrix_quat, rotation
 
 NAMES = ['EKF2_EV_CTRL', 'EKF2_GPS_CTRL']
@@ -82,7 +84,7 @@ class ContinuousLocalization(Node):
         self.set_param = self.create_client(ParamSetV2, 'mavros/param/set')
         self.origin_pub = self.create_publisher(GeoPointStamped,'mavros/set_gp_origin',1)
         self.initial_pub = self.create_publisher(PoseWithCovarianceStamped,'initialpose',10)
-        self.lease_pub = self.create_publisher(TransformStamped,'navigation/enu_from_lio',1)
+        self.lease_pub = self.create_publisher(LocalizationCorrection,'navigation/enu_from_lio',1)
         self.odom_pub = self.create_publisher(Odometry,'navigation/fused_odom',10)
         self.health_pub = self.create_publisher(Int32,'localization_state',10)
         self.status_pub = self.create_publisher(String,'navigation/fusion_status',LATCHED)
@@ -161,14 +163,23 @@ class ContinuousLocalization(Node):
                 or (self.epoch==m.epoch and stamp<=self.last_correction_stamp)):
             return
         until=stamp_ns(m.valid_until)
-        if until and until<self.get_clock().now().nanoseconds:
+        now_ns = self.get_clock().now().nanoseconds
+        if stamp > now_ns or (until and until <= now_ns):
             return
         t,q=c.transform.translation,c.transform.rotation
         p=np.array([t.x,t.y,t.z])
         quat=np.array([q.x,q.y,q.z,q.w])
         if not np.all(np.isfinite(p)) or not np.all(np.isfinite(quat)) or abs(np.linalg.norm(quat)-1)>.01:
             return
-        self.correction=(rotation(quat),p)
+        if not np.isfinite([m.anchor.x, m.anchor.y, m.anchor.z]).all():
+            return
+        try:
+            cov = rotate_anchor_covariance(m.covariance, self.M_E[0].T)
+        except (ValueError, np.linalg.LinAlgError):
+            return
+        # Keep quality, pivot and transform from the same accepted scan.
+        self.correction=(compose(inverse(*self.M_E), (rotation(quat), p)),
+                         m.anchor, cov.ravel().tolist(), c.header.stamp)
         self.epoch=m.epoch
         self.last_correction_stamp=stamp
         self.correction_until=until
@@ -300,13 +311,24 @@ class ContinuousLocalization(Node):
         return True
 
     def publish_lease(self):
-        R,t=compose(inverse(*self.M_E),self.correction)
-        m=TransformStamped()
-        m.header.frame_id=self.map # MAVROS' ENU convention frame name
-        m.header.stamp=self.get_clock().now().to_msg()
-        m.child_frame_id=self.internal
-        m.transform.translation.x,m.transform.translation.y,m.transform.translation.z=map(float,t)
-        m.transform.rotation.x,m.transform.rotation.y,m.transform.rotation.z,m.transform.rotation.w=map(float,matrix_quat(R))
+        (R,t), anchor, covariance, stamp = self.correction
+        now_ns = self.get_clock().now().nanoseconds
+        deadline = now_ns + 500_000_000
+        if self.correction_until:
+            deadline = min(deadline, self.correction_until)
+        m = LocalizationCorrection()
+        m.epoch = self.epoch
+        m.valid = self.last_correction_stamp <= now_ns < deadline
+        m.valid_until = Time(sec=deadline//1_000_000_000, nanosec=deadline%1_000_000_000)
+        m.anchor = anchor
+        m.covariance = covariance
+        c = m.correction
+        c.header.frame_id = self.map  # MAVROS ENU convention
+        c.header.stamp = stamp  # renew only the deadline, never the observation
+        c.child_frame_id = self.internal
+        c.transform.translation.x,c.transform.translation.y,c.transform.translation.z=map(float,t)
+        q = c.transform.rotation
+        q.x,q.y,q.z,q.w = map(float,matrix_quat(R))
         self.lease_pub.publish(m)
 
     def tick(self):
@@ -375,7 +397,7 @@ class ContinuousLocalization(Node):
         self.timer.cancel()
         self.ready=False
         self.health_pub.publish(Int32(data=0))
-        self.lease_pub.publish(TransformStamped())
+        self.lease_pub.publish(LocalizationCorrection())
         if self.original is None or not self.allow_writes:
             return
         if self.pending is not None and not self.pending.done():
