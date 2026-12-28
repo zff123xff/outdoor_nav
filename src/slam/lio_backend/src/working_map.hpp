@@ -55,9 +55,9 @@ class WorkingMap {
     if(!contains(k))return;
     mutate([&]{auto b=lattice_.block(k);overlay_.clone_from(base_,b);overlay_.erase(b,lattice_.slot(k));});
   }
-  // Immutable prior targets anchor permanent writes to pre-existing geometry,
-  // so newly inserted points cannot independently validate their own drift.
-  // Working targets are also supported for read-only queries.
+  // Relocalization uses immutable prior geometry. Tracking can crop the merged
+  // working map (including overlay tombstones and new blocks). The returned
+  // value is an independent snapshot, never mutable geometry shared with NDT.
   std::vector<Point> crop(const Vec3 &lo,const Vec3 &hi,bool prior_only){
     check();
     Key a{},b{};

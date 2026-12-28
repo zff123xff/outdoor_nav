@@ -88,6 +88,7 @@
       evidence_window_s: 5.0
       preview_period_s: 1.0
       max_keyframe_period_s: 2.0
+      ndt_target_refresh_period_s: 1.0  # minimum interval for revision-only target refresh
     online_dynamic:
       enabled: true
       voxel_size: 0.30

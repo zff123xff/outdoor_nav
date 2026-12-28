@@ -49,6 +49,13 @@ flowchart TD
 | 全局规划 | Omni A*，或双向路网拓扑 + Omni A* 接入/退出 |
 | 局部规划 | TEB、机器人轮廓、二值障碍代价地图、硬碰撞检查及时间戳速度门控 |
 
+### 增量建图匹配目标
+
+- 初始及手动重新定位只匹配原始 PCD；全局校正成功提交后，正常跟踪改为匹配已确认的合并 WorkingMap（包含新增、覆盖及删除结果）。
+- 匹配 worker 在本帧写入前裁剪独立目标快照；地图写入批次更新版本号。仅版本变化触发的快照重建默认每 1 秒最多一次（`incremental_mapping.ndt_target_refresh_period_s`），移动超过原有 2 m 裁剪裕量、目标来源切换或新重定位请求立即刷新。
+- `mapping/slam/incremental_mapping_status` 提供 `map_revision`、`ndt_target_source`（最近一次已评估的 prior/working，尚未评估为 none）及 `ndt_target_revision`；预览与最近一次匹配快照异步，版本允许滞后。
+- 保留现有匹配、时间戳及强几何写入门控，匹配失败不写入、重置临时证据，保留上次有效校正；新增体素仍需至少三次有效观测。可在连续有足够几何重叠的条件下扩展未知区域，完全失去重叠时仍暂停写入；WorkingMap 自身并不是独立的全局漂移约束，不做全局位姿图优化，也不引入无条件 LIO 写入或降低质量门限。
+
 ## 安装与启动
 
 Ubuntu 22.04、ROS Humble。使用同一个 colcon `build/`、`install/`，不混用不同版本的 nav2、MAVROS 消息 ABI。

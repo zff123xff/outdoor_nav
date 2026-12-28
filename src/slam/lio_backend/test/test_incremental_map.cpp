@@ -64,6 +64,98 @@ int main(){
     n=mapper.export_pcd(root/"evidence.pcd");assert(n==2002);
     old_hits=0;import_pcd(root/"evidence.pcd",[&](Point p){Key cell{};assert(lattice.key(p.xyz(),cell));old_hits+=cell==old;});
     assert(!old_hits);
+    // Simulate accepted poses extending into a completely new block.
+    // Immutable snapshots must not acquire the current scan's new points.
+    IncrementalMapper growth(input,root/"growth",cfg,ec);
+    const Vec3 lo{-40.,-1.,-1.}, hi{5.,1.,1.};
+    const Point fresh_region{-10.05f,.05f,.05f,4};
+    const Point next_region{-20.05f,.05f,.05f,5};
+    auto has_point=[](const IncrementalMapper::TargetSnapshot &snap,Point p){
+      return std::any_of(snap.points.begin(),snap.points.end(),[&](const Point &q){
+        return p.x==q.x&&p.y==q.y&&p.z==q.z&&p.intensity==q.intensity;
+      });
+    };
+    assert(target_source(false,true,true)==TargetSource::Prior);
+    assert(target_source(false,false,false)==TargetSource::Prior);
+    assert(target_source(true,false,false)==TargetSource::Working);
+    assert(target_source(true,true,false)==TargetSource::Prior);
+    assert(target_source(true,false,true)==TargetSource::Prior);
+    auto prior=growth.crop(lo,hi,TargetSource::Prior);
+    auto frozen=growth.crop(lo,hi,TargetSource::Working);
+    assert(prior.revision==0&&frozen.revision==0);
+    assert(!has_point(frozen,fresh_region)&&has_point(prior,hit));
+    // Two observations are not sufficient; a failed match clears temporary
+    // evidence without touching committed geometry or advancing the revision.
+    stamp=1000000000;
+    for(int i=0;i<2;++i){
+      auto r=growth.update(origin,{fresh_region},stamp,true);
+      assert(r.applied&&r.added==0&&growth.revision()==0);
+      stamp+=200000000;
+    }
+    growth.reset_evidence();
+    assert(growth.revision()==0);
+    for(int i=0;i<3;++i){
+      auto r=growth.update(origin,{fresh_region},stamp,i==2);
+      assert(r.applied&&r.added==size_t(i==2));
+      stamp+=200000000;
+    }
+    assert(growth.revision()==1);
+    auto expanded=growth.crop(lo,hi,TargetSource::Working);
+    assert(expanded.revision==1&&has_point(expanded,fresh_region));
+    assert(!has_point(frozen,fresh_region)); // no self-matching via a mutable target
+    assert(!has_point(growth.crop(lo,hi,TargetSource::Prior),fresh_region));
+    // A further extension can use already-committed new geometry as an anchor.
+    // The real NDT solver is not exercised by this dependency-free test.
+    for(int i=0;i<3;++i){
+      auto r=growth.update(origin,{next_region},stamp,i==2);
+      assert(r.applied&&r.added==size_t(i==2));
+      stamp+=200000000;
+    }
+    assert(growth.revision()==2);
+    assert(has_point(growth.crop(lo,hi,TargetSource::Working),next_region));
+    assert(!has_point(expanded,next_region));
+    assert(!has_point(growth.crop(lo,hi,TargetSource::Prior),next_region));
+    // Overwrite an existing voxel and clear a prior obstacle using real free
+    // observations. Normal tracking sees the merged geometry, relocation the prior.
+    Point replacement=fresh_region;replacement.intensity=9;
+    auto changed=growth.update(origin,{replacement},stamp,true);stamp+=200000000;
+    assert(changed.replaced==1&&growth.revision()==3);
+    auto before_clear=growth.crop(lo,hi,TargetSource::Working);
+    for(int i=0;i<5;++i){
+      auto r=growth.update(origin,{end},stamp,false);
+      assert(r.applied&&r.removed==size_t(i==4));stamp+=200000000;
+    }
+    auto merged=growth.crop(lo,hi,TargetSource::Working);
+    assert(merged.revision==4&&has_point(merged,replacement)&&!has_point(merged,hit));
+    assert(has_point(before_clear,hit));
+    assert(has_point(growth.crop(lo,hi,TargetSource::Prior),hit));
+    assert(!growth.update(origin,{end},stamp-200000000,true).applied);
+    assert(growth.revision()==4);
+    const auto preview=growth.try_preview(23);
+    assert(preview&&preview->revision==4&&preview->added==2&&preview->removed==1);
+    assert(growth.export_pcd(root/"growth.pcd")==2003);
+    size_t extensions=0;
+    import_pcd(root/"growth.pcd",[&](Point p){
+      extensions+=p.x==replacement.x||p.x==next_region.x;
+    });
+    assert(extensions==2);
+
+    // Revision-only refresh is rate limited; movement and a new relocation
+    // generation or target source switch force immediate invalidation.
+    TargetSnapshotState cache;
+    constexpr int64_t period=1000000000, t=10000000000;
+    assert(cache.needs_refresh(TargetSource::Prior,0,1,false,t,period));
+    cache={TargetSource::Prior,0,1,t,true};
+    assert(!cache.needs_refresh(TargetSource::Prior,4,1,false,t+period,period));
+    assert(cache.needs_refresh(TargetSource::Working,4,1,false,t+1,period));
+    cache={TargetSource::Working,4,1,t,true};
+    assert(!cache.needs_refresh(TargetSource::Working,4,1,false,t+period,period));
+    assert(!cache.needs_refresh(TargetSource::Working,5,1,false,t+period-1,period));
+    assert(cache.needs_refresh(TargetSource::Working,5,1,false,t+period,period));
+    assert(cache.needs_refresh(TargetSource::Working,4,1,true,t+1,period));
+    assert(cache.needs_refresh(TargetSource::Prior,4,2,false,t+1,period));
+    assert(cache.needs_refresh(TargetSource::Working,4,2,false,t+1,period));
+
     // Simulate an asynchronously failed atomic rename: never mark dirty data
     // as persisted and never silently reload the stale file.
     {

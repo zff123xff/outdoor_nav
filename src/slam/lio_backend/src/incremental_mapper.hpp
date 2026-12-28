@@ -14,6 +14,24 @@ struct UpdateResult {
   bool applied=false;
   size_t added=0,replaced=0,removed=0,tracked=0;
 };
+// A single worker owns the NDT snapshot. A relocation always uses the immutable
+// prior; tracking uses a copy of the merged map from before the current scan.
+enum class TargetSource { Prior, Working };
+inline TargetSource target_source(bool committed, bool candidate_pending, bool search_pending) {
+  return !committed || candidate_pending || search_pending ? TargetSource::Prior : TargetSource::Working;
+}
+struct TargetSnapshotState {
+  TargetSource source = TargetSource::Prior;
+  uint64_t revision = 0, request_generation = 0;
+  int64_t refreshed_ns = 0;
+  bool valid = false;
+  bool needs_refresh(TargetSource next, uint64_t map_revision, uint64_t generation,
+                     bool moved, int64_t now_ns, int64_t period_ns) const {
+    return !valid || source != next || request_generation != generation || moved ||
+        (next == TargetSource::Working && revision != map_revision &&
+         now_ns - refreshed_ns >= period_ns);
+  }
+};
 class IncrementalMapper {
   struct Evidence {int hits=0,frees=0;int64_t stamp=0;};
   std::mutex mutex_;
@@ -23,6 +41,7 @@ class IncrementalMapper {
   std::unordered_map<Key,Evidence,voxel_ray_evidence::Hash> evidence_;
   int64_t last_=0;
   size_t added_=0,removed_=0;
+  uint64_t revision_=0; // one revision per applied geometry-changing acquisition
  public:
   IncrementalMapper(const fs::path &prior,const fs::path &root,MapConfig map_cfg,EvidenceConfig cfg):
     map_(prior,root,map_cfg),cfg_(cfg){
@@ -43,8 +62,14 @@ class IncrementalMapper {
   // map changes are not retracted and historical scans are not kept.
   void reset_evidence(){std::lock_guard<std::mutex> lock(mutex_);evidence_.clear();}
   double leaf() const {return map_.lattice().leaf();}
-  std::vector<Point> crop(const Vec3 &lo,const Vec3 &hi){
-    std::lock_guard<std::mutex> lock(mutex_);return map_.crop(lo,hi,true);
+  uint64_t revision(){
+    std::lock_guard<std::mutex> lock(mutex_);return revision_;
+  }
+  struct TargetSnapshot {std::vector<Point> points;uint64_t revision;};
+  TargetSnapshot crop(const Vec3 &lo,const Vec3 &hi,TargetSource source){
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool prior_only=source==TargetSource::Prior;
+    return {map_.crop(lo,hi,prior_only),prior_only?0:revision_};
   }
   // Input endpoints and sensor origin are in the same map frame at scan stamp.
   // All accepted scans supply hit vetoes and free votes; only keyframes write
@@ -100,13 +125,14 @@ class IncrementalMapper {
       }
     }
     last_=stamp;added_+=result.added;removed_+=result.removed;
+    if(result.added||result.replaced||result.removed)++revision_;
     result.applied=true;result.tracked=evidence_.size();return result;
   }
-  struct Preview {std::vector<Point> points;MapStats stats;size_t added=0,removed=0;int64_t stamp=0;};
+  struct Preview {std::vector<Point> points;MapStats stats;size_t added=0,removed=0;int64_t stamp=0;uint64_t revision=0;};
   std::optional<Preview> try_preview(size_t limit){
     std::unique_lock<std::mutex> lock(mutex_,std::try_to_lock);
     if(!lock.owns_lock())return std::nullopt;
-    return Preview{map_.preview(limit),map_.stats(),added_,removed_,last_};
+    return Preview{map_.preview(limit),map_.stats(),added_,removed_,last_,revision_};
   }
   size_t export_pcd(const fs::path &path){
     std::lock_guard<std::mutex> lock(mutex_);return map_.export_pcd(path);
