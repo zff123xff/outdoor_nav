@@ -1,4 +1,5 @@
 #include "incremental_mapper.hpp"
+#include "tentative_uncertainty.hpp"
 #include <cassert>
 #include <iostream>
 #include <unistd.h>
@@ -192,6 +193,57 @@ int main(){
     }
     assert(pending.promote(stamp+6000000000LL,identity)==0); // expired evidence
 
+    // High-quality continuous LIO can continue well beyond the former 5 s/3 m
+    // limit. The budget is a monotone path/time/quality drift proxy, not a sum
+    // of correlated absolute posterior covariances.
+    DriftConfig drift_cfg;
+    assert(drift_cfg.valid());
+    DriftBudget drift;
+    const LioUncertainty good{.02,.01}, degraded{.20,.10};
+    drift.reset(1000000000LL,good);
+    for(int i=1;i<=20;++i)
+      assert(drift.advance(1000000000LL+i*500000000LL,.25,0.,good,drift_cfg)==DriftResult::Accepted);
+    assert(drift.elapsed_s==10.&&drift.path_m==5.&&drift.can_promote(drift_cfg));
+    const auto initial_risk=drift.position();
+    const auto watermark=drift.stamp;
+    assert(drift.advance(watermark,10.,0.,good,drift_cfg)==DriftResult::NonMonotonic);
+    assert(drift.position()==initial_risk&&drift.stamp==watermark);
+    assert(drift.advance(watermark+500000000LL,0.,0.,degraded,drift_cfg)==DriftResult::Accepted);
+    const auto elevated=drift.position();
+    assert(elevated>initial_risk);
+    assert(drift.advance(watermark+1000000000LL,0.,0.,good,drift_cfg)==DriftResult::Accepted);
+    assert(drift.position()>=elevated); // covariance reduction cannot refund drift
+    assert(drift.advance(watermark+4000000000LL,0.,0.,good,drift_cfg)==DriftResult::InputGap);
+    assert(!drift.can_promote(drift_cfg));
+    drift.reset(1000000000LL,good);
+    // Turning in place still consumes drift; good geometry doesn't imply zero risk.
+    for(int i=1;i<1000&&drift.usable;++i)
+      drift.advance(1000000000LL+i*500000000LL,0.,.5,good,drift_cfg);
+    assert(!drift.within(drift_cfg)&&!drift.can_promote(drift_cfg));
+    drift.reset(1000000000LL,good);
+    assert(drift.advance(1500000000LL,0.,0.,{1.,.1},drift_cfg)==DriftResult::Invalid);
+    assert(!drift.can_promote(drift_cfg));
+    drift.reset(1000000000LL,good);
+    assert(drift.advance(1500000000LL,0.,0.,good,drift_cfg)==DriftResult::Accepted);
+
+    // Retain three-hit geometry across the vote window, but never let one/two
+    // old votes complete a confirmation after a long absence. A validated
+    // session can promote older confirmed cells without using future hits.
+    IncrementalMapper retained(input,root/"retained",cfg,ec);
+    for(int i=1;i<=3;++i)
+      assert(retained.stage(origin,{extension},1000000000LL+i*100000000LL));
+    assert(retained.stage(origin,{future},2000000000LL));
+    assert(retained.stage(origin,{future},8000000000LL));
+    assert(retained.stage(origin,{future},8100000000LL));
+    auto retained_preview=retained.tentative_preview(100);
+    assert(retained_preview.confirmed==1&&retained_preview.cells==2);
+    assert(!has_point(retained.crop(lo,hi,TargetSource::Working),extension));
+    assert(retained.export_pcd(root/"retained.pcd")==2002);
+    assert(retained.stage(origin,{future},8200000000LL));
+    assert(retained.promote(8200000000LL,identity,true)==1);
+    const auto retained_result=retained.crop(lo,hi,TargetSource::Working);
+    assert(has_point(retained_result,extension)&&!has_point(retained_result,future));
+
     // Distance/time bound preserves a read-only preview instead of erasing it.
     IncrementalMapper frozen_layer(input,root/"frozen_layer",cfg,ec);
     for(int i=1;i<=3;++i)assert(frozen_layer.stage(origin,{extension},i*100000000LL));
@@ -210,13 +262,14 @@ int main(){
     assert(frozen_layer.stage(origin,{future},600000000LL));
 
     // A bounded layer does not evict committed blocks or exceed its own cap.
-    EvidenceConfig tiny=ec;tiny.max_frame_voxels=3;tiny.max_evidence=4;
+    EvidenceConfig tiny=ec;tiny.max_frame_voxels=3;tiny.max_evidence=4;tiny.max_tentative_voxels=4;
     IncrementalMapper bounded(input,root/"bounded",cfg,tiny);
     const Point a{-2.05f,.05f,.05f,1}, b{-3.05f,.05f,.05f,1};
     const Point c{-4.05f,.05f,.05f,1}, d{-5.05f,.05f,.05f,1}, e{-6.05f,.05f,.05f,1};
     assert(bounded.stage(origin,{a,b,c},1000000000));
     assert(bounded.stage(origin,{d,e},1100000000));
     assert(bounded.tentative_preview(100).cells==4);
+    assert(bounded.tentative_preview(100).capacity_limited);
     assert(bounded.revision()==0);
     // Concurrent staging/cropping/export must always see only committed geometry.
     IncrementalMapper concurrent(input,root/"concurrent",cfg,ec);

@@ -10,6 +10,7 @@ struct EvidenceConfig {
   double rate_hz=5.,range_m=15.,window_s=5.;
   int min_hit=3,min_free=5;
   size_t max_points=60000,max_rays=600,max_evidence=120000,max_frame_voxels=80000;
+  size_t max_tentative_voxels=120000;
 };
 struct UpdateResult {
   bool applied=false;
@@ -43,7 +44,7 @@ class IncrementalMapper {
   struct Tentative { Point point; int hits=0; int64_t first=0, stamp=0, confirmed=0; };
   std::unordered_map<Key,Tentative,voxel_ray_evidence::Hash> tentative_;
   int64_t last_tentative_=0;
-  bool tentative_frozen_=false;
+  bool tentative_frozen_=false,tentative_capacity_limited_=false;
   std::atomic<int64_t> last_{0}; // committed acquisition watermark for the independent LIO worker
   size_t added_=0,removed_=0;
   uint64_t revision_=0; // one revision per applied geometry-changing acquisition
@@ -56,7 +57,8 @@ class IncrementalMapper {
        cfg.min_hit<1||cfg.min_hit>32||cfg.min_free<1||cfg.min_free>32||
        !cfg.max_points||cfg.max_points>500000||!cfg.max_rays||cfg.max_rays>10000||
        !cfg.max_frame_voxels||cfg.max_frame_voxels>500000||
-       cfg.max_evidence<cfg.max_frame_voxels||cfg.max_evidence>1000000)
+       cfg.max_evidence<cfg.max_frame_voxels||cfg.max_evidence>1000000||
+       !cfg.max_tentative_voxels||cfg.max_tentative_voxels>1000000)
       throw std::invalid_argument("invalid incremental evidence configuration");
     ray_.voxel_size=map_cfg.leaf;ray_.ray_max_length=cfg.range_m;
     ray_.ray_start_margin=.5;ray_.ray_endpoint_margin=1.5*map_cfg.leaf;
@@ -69,7 +71,7 @@ class IncrementalMapper {
   // The temporary layer is never read by crop(), preview() or export_pcd().
   // One hit per acquisition, no ray/free evidence and no cache writes.
   void discard_tentative() {
-    std::lock_guard<std::mutex> lock(tentative_mutex_); tentative_.clear(); last_tentative_=0; tentative_frozen_=false;
+    std::lock_guard<std::mutex> lock(tentative_mutex_); tentative_.clear(); last_tentative_=0; tentative_frozen_=false; tentative_capacity_limited_=false;
   }
   // Hitting a safety bound stops all accumulation and promotion but retains
   // the bounded snapshot for operator inspection. Only a reset/new NDT
@@ -85,7 +87,7 @@ class IncrementalMapper {
     const auto &lattice=map_.lattice();
     const int64_t window=int64_t(cfg_.window_s*1e9);
     for(auto it=tentative_.begin();it!=tentative_.end();)
-      if(stamp-it->second.first>window)it=tentative_.erase(it);else ++it;
+      if(it->second.hits<cfg_.min_hit&&stamp-it->second.first>window)it=tentative_.erase(it);else ++it;
     std::unordered_map<Key,Point,voxel_ray_evidence::Hash> hits;
     for(const auto &p:points){
       Key k{}; const double dx=p.x-origin[0],dy=p.y-origin[1],dz=p.z-origin[2];
@@ -94,10 +96,11 @@ class IncrementalMapper {
       hits.try_emplace(k,p);
     }
     if(hits.empty()||hits.size()>cfg_.max_frame_voxels)return false;
+    tentative_capacity_limited_=false;
     for(const auto &v:hits){
       auto it=tentative_.find(v.first);
       if(it==tentative_.end()){
-        if(tentative_.size()>=cfg_.max_evidence)continue;
+        if(tentative_.size()>=cfg_.max_tentative_voxels){tentative_capacity_limited_=true;continue;}
         it=tentative_.emplace(v.first,Tentative{v.second,0,stamp,0,0}).first;
       }
       auto &e=it->second;e.stamp=stamp;
@@ -109,27 +112,27 @@ class IncrementalMapper {
   // Only the NDT worker calls this AFTER an independent successful match.
   // The supplied transform checks/reprojects each candidate; no future
   // observation or existing voxel can be promoted. No free-space votes.
-  template<class Project> size_t promote(int64_t through,Project project){
+  template<class Project> size_t promote(int64_t through,Project project,bool validated_session=false){
     std::scoped_lock lock(mutex_,tentative_mutex_);
     if(tentative_frozen_)return 0;
     size_t n=0;
     for(const auto &v:tentative_){
       const auto &e=v.second;
       if(e.hits<cfg_.min_hit||e.confirmed>=through||
-         through-e.first>int64_t(cfg_.window_s*1e9))continue;
+         (!validated_session&&through-e.first>int64_t(cfg_.window_s*1e9)))continue;
       const auto p=project(e.point);
       Key k{};
       if(!p||!map_.lattice().key(p->xyz(),k)||!(k==v.first)||map_.contains(k))continue;
       map_.set(k,*p);++n;
     }
-    tentative_.clear();last_tentative_=0;
+    tentative_.clear();last_tentative_=0;tentative_capacity_limited_=false;
     if(n){added_+=n;++revision_;}
     return n;
   }
-  struct TentativePreview {std::vector<Point> points;size_t cells=0,confirmed=0;int64_t stamp=0;bool frozen=false;};
+  struct TentativePreview {std::vector<Point> points;size_t cells=0,confirmed=0;int64_t stamp=0;bool frozen=false,capacity_limited=false;};
   TentativePreview tentative_preview(size_t limit){
     std::lock_guard<std::mutex> lock(tentative_mutex_);
-    TentativePreview result;result.cells=tentative_.size();result.stamp=last_tentative_;result.frozen=tentative_frozen_;
+    TentativePreview result;result.cells=tentative_.size();result.stamp=last_tentative_;result.frozen=tentative_frozen_;result.capacity_limited=tentative_capacity_limited_;
     for(const auto &v:tentative_){
       if(v.second.hits<cfg_.min_hit)continue;
       ++result.confirmed;

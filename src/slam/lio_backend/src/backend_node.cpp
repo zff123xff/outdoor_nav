@@ -7,6 +7,7 @@
 #include "voxel_ray_evidence.hpp"
 #include "static_voxel_policy.hpp"
 #include "incremental_mapper.hpp"
+#include "tentative_uncertainty.hpp"
 #include "online_dynamic_detector.hpp"
 #include "runtime_debug_stream.hpp"
 #include <ceres/ceres.h>
@@ -434,14 +435,27 @@ class Backend : public rclcpp::Node {
     incremental_preview_period_s_ = positive("incremental_mapping.preview_period_s", 1.0);
     incremental_keyframe_period_s_ = positive("incremental_mapping.max_keyframe_period_s", 2.0);
     incremental_ndt_period_s_ = positive("incremental_mapping.ndt_period_s", 0.5);
-    incremental_lio_max_age_s_ = positive("incremental_mapping.tentative_max_age_s", 5.0);
-    incremental_lio_max_distance_m_ = positive("incremental_mapping.tentative_max_distance_m", 3.0);
+    const int max_tentative=declare_parameter<int>("incremental_mapping.tentative_max_voxels",120000);
+    if(max_tentative<1||max_tentative>1000000)throw std::invalid_argument("invalid tentative voxel cap");
+    incremental_evidence_.max_tentative_voxels=static_cast<size_t>(max_tentative);
+    incremental_drift_cfg_.max_position=positive("incremental_mapping.tentative_max_position_drift_m",.50);
+    incremental_drift_cfg_.max_angle=positive("incremental_mapping.tentative_max_angle_drift_rad",.20);
+    incremental_drift_cfg_.promotion_position=positive("incremental_mapping.promotion_max_position_drift_m",.30);
+    incremental_drift_cfg_.promotion_angle=positive("incremental_mapping.promotion_max_angle_drift_rad",.10);
+    incremental_drift_cfg_.max_gap_seconds=positive("incremental_mapping.lio_max_input_gap_s",2.);
+    incremental_drift_cfg_.position_per_second=positive("incremental_mapping.drift_position_per_second",.003);
+    incremental_drift_cfg_.position_per_meter=positive("incremental_mapping.drift_position_per_meter",.012);
+    incremental_drift_cfg_.position_per_radian=positive("incremental_mapping.drift_position_per_radian",.01);
+    incremental_drift_cfg_.angle_per_second=positive("incremental_mapping.drift_angle_per_second",.0008);
+    incremental_drift_cfg_.angle_per_meter=positive("incremental_mapping.drift_angle_per_meter",.003);
+    incremental_drift_cfg_.angle_per_radian=positive("incremental_mapping.drift_angle_per_radian",.012);
     incremental_lio_max_position_std_m_ = positive("incremental_mapping.lio_max_position_std_m", 0.25);
     incremental_lio_max_angle_std_rad_ = positive("incremental_mapping.lio_max_angle_std_rad", 0.15);
     incremental_lio_min_geometry_ratio_ = positive("incremental_mapping.lio_min_geometry_ratio", 0.01);
+    incremental_drift_cfg_.covariance_position_limit=incremental_lio_max_position_std_m_;
+    incremental_drift_cfg_.covariance_angle_limit=incremental_lio_max_angle_std_rad_;
     if(incremental_ndt_period_s_<0.1||incremental_ndt_period_s_>5.||
-       incremental_lio_max_age_s_>30.||incremental_lio_max_distance_m_>20.||
-       incremental_lio_min_geometry_ratio_>1.)
+       !incremental_drift_cfg_.valid()||incremental_lio_min_geometry_ratio_>1.)
       throw std::invalid_argument("invalid incremental LIO limits");
     incremental_target_refresh_period_s_ = positive("incremental_mapping.ndt_target_refresh_period_s", 1.0);
     if (incremental_preview_period_s_ < 1.0 || incremental_preview_period_s_ > 60.0 ||
@@ -1333,7 +1347,8 @@ class Backend : public rclcpp::Node {
     }
     work_cv_.notify_one();
   }
-  bool incremental_lio_trusted(const nav_msgs::msg::Odometry &odom,int64_t stamp,bool wait) {
+  bool incremental_lio_trusted(const nav_msgs::msg::Odometry &odom,int64_t stamp,bool wait,
+                               incremental_map::LioUncertainty *uncertainty=nullptr) {
     // Exact sensor stamp, never the latest unrelated diagnostic.
     {
       std::unique_lock<std::mutex> lock(incremental_quality_mutex_);
@@ -1349,15 +1364,42 @@ class Backend : public rclcpp::Node {
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double,6,6>> solver(cov);
     if(solver.info()!=Eigen::Success||solver.eigenvalues().minCoeff() < -1e-9)return false;
     // Trace is a conservative upper bound on the largest eigenvalue.
-    return cov.topLeftCorner<3,3>().trace()<=std::pow(incremental_lio_max_position_std_m_,2) &&
-           cov.bottomRightCorner<3,3>().trace()<=std::pow(incremental_lio_max_angle_std_rad_,2);
+    const incremental_map::LioUncertainty u{std::sqrt(cov.topLeftCorner<3,3>().trace()),
+                                            std::sqrt(cov.bottomRightCorner<3,3>().trace())};
+    if(uncertainty)*uncertainty=u;
+    return u.valid()&&u.position_std_m<=incremental_lio_max_position_std_m_ &&
+           u.angle_std_rad<=incremental_lio_max_angle_std_rad_;
   }
   // Caller holds state_mutex_. A frozen preview cannot be staged or promoted;
   // clearing the anchor forces the next successful NDT to start a new session.
   void freeze_incremental_layer(const char *reason){
     incremental_mapper_->freeze_tentative();
-    incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+    incremental_risk_raw_.reset();incremental_anchor_stamp_=0;
     incremental_lio_state_=reason;
+  }
+  // state_mutex_ serializes the sample watermark and drift proxy with NDT
+  // commits. An older NDT result may only use the newer accumulated budget
+  // as a conservative veto; promotion still excludes its own and future hits.
+  incremental_map::DriftResult advance_incremental_risk(int64_t stamp,const Pose &raw,
+      incremental_map::LioUncertainty uncertainty){
+    if(!incremental_risk_raw_)return incremental_map::DriftResult::Invalid;
+    if(stamp<=incremental_drift_.stamp)
+      return incremental_drift_.within(incremental_drift_cfg_)?
+          incremental_map::DriftResult::NonMonotonic:incremental_map::DriftResult::Uncertainty;
+    // A latest-only mailbox can skip frames. Explicitly rejected geometry
+    // samples between consumed pairs must not be hidden by that skip.
+    {
+      std::lock_guard<std::mutex> lock(incremental_quality_mutex_);
+      for(auto it=incremental_quality_.upper_bound(incremental_drift_.stamp);
+          it!=incremental_quality_.end()&&it->first<stamp;++it){
+        if(!it->second)return incremental_map::DriftResult::Invalid;
+      }
+    }
+    const Pose delta=incremental_risk_raw_->inverse()*raw;
+    const auto result=incremental_drift_.advance(stamp,delta.translation().norm(),
+        Eigen::AngleAxisd(delta.rotation()).angle(),uncertainty,incremental_drift_cfg_);
+    if(result==incremental_map::DriftResult::Accepted)incremental_risk_raw_=raw;
+    return result;
   }
   void incremental_lio_loop(){
     int64_t last_processed_stamp=0;
@@ -1376,7 +1418,8 @@ class Backend : public rclcpp::Node {
            item->cloud.header.frame_id!=imu_frame_||item->odom.child_frame_id!=imu_frame_||
            item->odom.header.frame_id!=odom_frame_)continue;
         const Pose raw=pose_from_msg(item->odom.pose.pose);
-        const bool trusted=incremental_lio_trusted(item->odom,item->stamp,true);
+        incremental_map::LioUncertainty uncertainty;
+        const bool trusted=incremental_lio_trusted(item->odom,item->stamp,true,&uncertainty);
         Pose correction;
         uint64_t generation;
         {
@@ -1386,17 +1429,18 @@ class Backend : public rclcpp::Node {
              mapping_saving_.load()||incremental_cache_fault_||item->stamp<=incremental_anchor_stamp_)continue;
           // No anchor means waiting for the next independent NDT match. Keep
           // the previously reported reason and any frozen diagnostic snapshot.
-          if(!incremental_anchor_raw_)continue;
+          if(!incremental_risk_raw_)continue;
           if(!trusted){
             incremental_mapper_->discard_tentative();
             incremental_lio_state_="untrusted";
-            incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+            incremental_risk_raw_.reset();incremental_anchor_stamp_=0;
             continue;
           }
-          const bool age_bound=item->stamp-incremental_anchor_stamp_>int64_t(incremental_lio_max_age_s_*1e9);
-          const bool distance_bound=(raw.translation()-incremental_anchor_raw_->translation()).norm()>incremental_lio_max_distance_m_;
-          if(age_bound||distance_bound){
-            freeze_incremental_layer(age_bound?"bounded_age":"bounded_distance");
+          const auto risk=advance_incremental_risk(item->stamp,raw,uncertainty);
+          if(risk==incremental_map::DriftResult::NonMonotonic)continue;
+          if(risk!=incremental_map::DriftResult::Accepted){
+            freeze_incremental_layer(risk==incremental_map::DriftResult::InputGap?"bounded_input_gap":
+                risk==incremental_map::DriftResult::Uncertainty?"bounded_uncertainty":"untrusted");
             continue;
           }
           correction=*map_to_odom_;generation=correction_generation_;
@@ -1414,16 +1458,16 @@ class Backend : public rclcpp::Node {
           std::lock_guard<std::mutex> lock(state_mutex_);
           if(generation!=correction_generation_||item->request_generation!=relocation_generation_.load()||
              item->map_generation!=map_generation_.load()||mapping_saving_.load()||incremental_cache_fault_||
-             !incremental_anchor_raw_||!localization_stamp_fresh(item->stamp))continue;
+             !incremental_risk_raw_||!localization_stamp_fresh(item->stamp))continue;
           const Eigen::Vector3d origin=pose.translation();
           if(incremental_mapper_->stage({origin.x(),origin.y(),origin.z()},points,item->stamp))
             incremental_lio_state_="staging";
         }
       }catch(const std::exception &e){
         std::lock_guard<std::mutex> lock(state_mutex_);
-        if(incremental_anchor_raw_){
+        if(incremental_risk_raw_){
           incremental_mapper_->discard_tentative();incremental_lio_state_="frame_error";
-          incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+          incremental_risk_raw_.reset();incremental_anchor_stamp_=0;
         }
         RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"[INCREMENTAL_LIO] %s",e.what());
       }
@@ -2239,7 +2283,7 @@ class Backend : public rclcpp::Node {
             incremental_mapper_->reset_evidence();
             last_incremental_keyframe_.reset();
             incremental_mapper_->discard_tentative();
-            incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+            incremental_risk_raw_.reset();incremental_anchor_stamp_=0;
             incremental_lio_state_="correction_jump";
             incremental_write_state_="paused_correction_jump";
             // Ordinary tracking must never move the global anchor by a large
@@ -2252,27 +2296,41 @@ class Backend : public rclcpp::Node {
           }
         }
         if(incremental_mapper_){
-          const bool trusted=incremental_lio_trusted(odom,key,false);
+          incremental_map::LioUncertainty uncertainty;
+          const bool trusted=incremental_lio_trusted(odom,key,false,&uncertainty);
+          incremental_last_promotion_=incremental_lio_state_.rfind("bounded_",0)==0?"frozen_layer":"no_valid_anchor";
+          if(!trusted)incremental_last_promotion_="lio_untrusted";
           if(!incremental_cache_fault_ && map_to_odom_ && !candidate_map_to_odom_ && !incremental_correction_jump && trusted &&
-             incremental_anchor_raw_ && key>incremental_anchor_stamp_ &&
-             key-incremental_anchor_stamp_<=int64_t(incremental_lio_max_age_s_*1e9) &&
-             (raw.translation()-incremental_anchor_raw_->translation()).norm()<=incremental_lio_max_distance_m_){
-            const Pose change=new_correction*map_to_odom_->inverse();
-            try{
-              incremental_promoted_+=incremental_mapper_->promote(key,[&](incremental_map::Point p)
-                  ->std::optional<incremental_map::Point>{
-                const Eigen::Vector3d old(p.x,p.y,p.z), corrected=change*old;
-                if(!corrected.allFinite()||(corrected-old).norm()>0.5*incremental_config_.leaf)return std::nullopt;
-                return incremental_map::Point{float(corrected.x()),float(corrected.y()),float(corrected.z()),p.intensity};
-              });
-            }catch(const std::exception &e){
-              incremental_cache_fault_=true;incremental_write_state_="cache_fault";
-              RCLCPP_ERROR(get_logger(),"[INCREMENTAL_PROMOTION_FAULT] %s",e.what());
-            }
+             incremental_risk_raw_ && key>incremental_anchor_stamp_){
+            const auto risk=advance_incremental_risk(key,raw,uncertainty);
+            if((risk==incremental_map::DriftResult::Accepted||risk==incremental_map::DriftResult::NonMonotonic)&&
+                incremental_drift_.can_promote(incremental_drift_cfg_)){
+              const Pose change=new_correction*map_to_odom_->inverse();
+              try{
+                const auto count=incremental_mapper_->promote(key,[&](incremental_map::Point p)
+                    ->std::optional<incremental_map::Point>{
+                  const Eigen::Vector3d old(p.x,p.y,p.z), corrected=change*old;
+                  if(!corrected.allFinite()||(corrected-old).norm()>0.5*incremental_config_.leaf)return std::nullopt;
+                  return incremental_map::Point{float(corrected.x()),float(corrected.y()),float(corrected.z()),p.intensity};
+                },true); // retained, confirmed session geometry; same-cell and stamp gates still apply
+                incremental_promoted_+=count;
+                incremental_last_promotion_=count?"merged":"no_eligible_voxels";
+              }catch(const std::exception &e){
+                incremental_last_promotion_="cache_fault";
+                incremental_cache_fault_=true;incremental_write_state_="cache_fault";
+                RCLCPP_ERROR(get_logger(),"[INCREMENTAL_PROMOTION_FAULT] %s",e.what());
+              }
+            }else incremental_last_promotion_="drift_budget_rejected";
           }
           incremental_mapper_->discard_tentative();
           incremental_anchor_stamp_=trusted?key:0;
-          if(trusted)incremental_anchor_raw_=raw;else incremental_anchor_raw_.reset();
+          if(trusted){
+            incremental_risk_raw_=raw;
+            incremental_drift_.reset(key,uncertainty);
+          }else{
+            incremental_risk_raw_.reset();
+            incremental_drift_={};
+          }
           incremental_lio_state_=trusted?"anchored":"untrusted";
         }
         map_to_odom_ = new_correction;
@@ -2377,7 +2435,7 @@ class Backend : public rclcpp::Node {
       if (incremental_mapper_) {
         incremental_mapper_->reset_evidence();
         incremental_mapper_->discard_tentative();
-        incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+        incremental_risk_raw_.reset();incremental_anchor_stamp_=0;
         if (!incremental_cache_fault_) incremental_write_state_ = "paused_frame_exception";
       }
       if (trace_.id && !trace_.idle) finish_attempt("frame_exception", 0, 0);
@@ -3319,7 +3377,8 @@ class Backend : public rclcpp::Node {
         incremental_mapper_->reset_evidence();
         last_incremental_keyframe_.reset();
         incremental_mapper_->discard_tentative();
-        incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+        incremental_risk_raw_.reset();incremental_anchor_stamp_=0;
+        incremental_drift_={};incremental_last_promotion_="none";
         incremental_lio_state_="waiting_relocalization";
         incremental_write_state_ = "waiting_relocalization";
         incremental_reported_target_ = {};
@@ -3859,7 +3918,8 @@ class Backend : public rclcpp::Node {
   }
   void incremental_preview_loop() {
     while (!mapping_preview_stopping_.load()) {
-      std::string state,lio_state;
+      std::string state,lio_state,last_promotion;
+      incremental_map::DriftBudget drift;
       size_t promoted=0; uint64_t preview_generation=0;
       incremental_map::TargetSnapshotState reported_target;
       {
@@ -3868,11 +3928,12 @@ class Backend : public rclcpp::Node {
                                      [this]{return mapping_preview_stopping_.load();});
         if (mapping_preview_stopping_.load()) return;
         state = incremental_write_state_;
-        if(incremental_anchor_stamp_>0 &&
-           now().nanoseconds()-incremental_anchor_stamp_>int64_t(incremental_lio_max_age_s_*1e9)){
-          freeze_incremental_layer("bounded_age");
+        if(incremental_risk_raw_&&incremental_drift_.stamp>0 &&
+           now().nanoseconds()-incremental_drift_.stamp>int64_t(incremental_drift_cfg_.max_gap_seconds*1e9)){
+          freeze_incremental_layer("bounded_input_gap");
         }
         lio_state=incremental_lio_state_;promoted=incremental_promoted_;preview_generation=correction_generation_;
+        last_promotion=incremental_last_promotion_;drift=incremental_drift_;
         reported_target = incremental_reported_target_;
         if (mapping_saving_.load()) state = "saving";
         else if (state == "updating" && !localization_stamp_fresh(last_incremental_pair_stamp_))
@@ -3890,6 +3951,13 @@ class Backend : public rclcpp::Node {
                << ",\"tentative_voxels\":" << tentative.cells
                << ",\"tentative_confirmed_voxels\":" << tentative.confirmed
                << ",\"tentative_frozen\":" << (tentative.frozen?"true":"false")
+               << ",\"tentative_capacity_limited\":" << (tentative.capacity_limited?"true":"false")
+               << ",\"tentative_capacity\":" << incremental_evidence_.max_tentative_voxels
+               << ",\"lio_drift_position_m\":" << drift.position()
+               << ",\"lio_drift_angle_rad\":" << drift.angle()
+               << ",\"lio_path_length_m\":" << drift.path_m
+               << ",\"lio_anchor_elapsed_s\":" << drift.elapsed_s
+               << ",\"last_promotion_result\":\"" << json_escape(last_promotion) << "\""
                << ",\"promoted_voxels\":" << promoted
                << ",\"map_revision\":" << preview->revision
                << ",\"ndt_target_source\":\"" << (!reported_target.valid ? "none" :
@@ -3946,7 +4014,8 @@ class Backend : public rclcpp::Node {
       ++correction_generation_; // invalidate in-flight NDT and LIO staging
       incremental_mapper_->discard_tentative();
       incremental_mapper_->reset_evidence();
-      incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+      incremental_risk_raw_.reset();incremental_anchor_stamp_=0;
+      incremental_drift_={};incremental_last_promotion_="none";
       incremental_lio_state_="waiting_ndt_after_save";
       snapshot={latest_grid_,live_grid_receive_sequence_,last_paired_stamp_};
     }
@@ -4620,7 +4689,10 @@ class Backend : public rclcpp::Node {
   int64_t last_incremental_pair_stamp_ = 0, last_incremental_keyframe_stamp_ = 0;
   double incremental_preview_period_s_ = 1.0, incremental_keyframe_period_s_ = 2.0;
   double incremental_target_refresh_period_s_ = 1.0;
-  double incremental_ndt_period_s_=0.5,incremental_lio_max_age_s_=5.,incremental_lio_max_distance_m_=3.;
+  double incremental_ndt_period_s_=0.5;
+  incremental_map::DriftConfig incremental_drift_cfg_;
+  incremental_map::DriftBudget incremental_drift_; // state_mutex_
+  std::string incremental_last_promotion_="none";
   double incremental_lio_max_position_std_m_=0.25,incremental_lio_max_angle_std_rad_=0.15;
   double incremental_lio_min_geometry_ratio_=0.01;
   std::mutex incremental_mutex_,incremental_quality_mutex_;
@@ -4628,7 +4700,7 @@ class Backend : public rclcpp::Node {
   std::optional<WorkItem> incremental_pending_;
   std::map<int64_t,bool> incremental_quality_;
   std::thread incremental_thread_;
-  std::optional<Pose> incremental_anchor_raw_;
+  std::optional<Pose> incremental_risk_raw_;
   int64_t incremental_anchor_stamp_=0,incremental_published_stamp_=0,incremental_last_ndt_start_ns_=0;
   size_t incremental_promoted_=0;
   std::string incremental_lio_state_="waiting_initialpose";
