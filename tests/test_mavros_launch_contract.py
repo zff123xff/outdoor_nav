@@ -55,6 +55,17 @@ class MavrosLaunchContract(unittest.TestCase):
         self.assertIn("odometry", plugins)
         self.assertNotIn("vision_speed", plugins)
 
+    def test_external_odom_frame_is_scoped_and_legacy_default_is_preserved(self):
+        for frame in ("LOCAL_FRD", "LOCAL_NED"):
+            _, config = module._mavros_settings("robot_1", "", "", frame)
+            self.assertEqual(config["/robot_1/mavros/odometry"]["ros__parameters"],
+                             {"fcu.external_odom_frame": frame})
+        _, default = module._mavros_settings("", "", "")
+        self.assertEqual(default["/mavros/odometry"]["ros__parameters"],
+                         {"fcu.external_odom_frame": "LOCAL_FRD"})
+        with self.assertRaises(ValueError):
+            module._mavros_settings("robot_1", "", "", "BODY_FRD")
+
     def test_invalid_namespace(self):
         with self.assertRaises(ValueError):
             module._mavros_settings("robot 1", "", "")

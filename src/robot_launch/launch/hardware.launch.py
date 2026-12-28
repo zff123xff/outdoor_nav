@@ -22,6 +22,8 @@ def generate_launch_description():
             FindPackageShare('robot_launch'), 'config', 'go2w_nav2.yaml']),
             description='Shared physical mount/navigation YAML; use the same mounts in Operator.'),
         DeclareLaunchArgument('fcu_url', default_value='/dev/ttyACM0:230400'),
+        DeclareLaunchArgument('external_odom_frame', default_value='LOCAL_NED',
+                              choices=['LOCAL_NED', 'LOCAL_FRD']),
         DeclareLaunchArgument('use_rtsp_camera', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('use_camera_preview', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('camera_params_file', default_value=PathJoinSubstitution([
@@ -42,7 +44,8 @@ def generate_launch_description():
             condition=IfCondition(LaunchConfiguration('use_rtsp_camera'))),
         IncludeLaunchDescription(
             ComponentSource(mavros.generate_launch_description),
-            launch_arguments={'robot_namespace': ns, 'fcu_url': LaunchConfiguration('fcu_url')}.items(),
+            launch_arguments={'robot_namespace': ns, 'fcu_url': LaunchConfiguration('fcu_url'),
+                              'external_odom_frame': LaunchConfiguration('external_odom_frame')}.items(),
             condition=IfCondition(LaunchConfiguration('use_mavros'))),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([

@@ -7,8 +7,10 @@ from tempfile import NamedTemporaryFile
 import yaml
 
 
-def _mavros_settings(namespace, fcu_url, gcs_url):
+def _mavros_settings(namespace, fcu_url, gcs_url, external_odom_frame="LOCAL_FRD"):
     """Return scoped ROS remaps and final parameter selectors for this container."""
+    if external_odom_frame not in ("LOCAL_FRD", "LOCAL_NED"):
+        raise ValueError("Invalid MAVROS external odometry frame")
     ns = namespace.strip("/")
     if ns and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*", ns):
         raise ValueError("Invalid MAVROS robot namespace")
@@ -47,6 +49,9 @@ def _mavros_settings(namespace, fcu_url, gcs_url):
             "odom_frame_id": frame_prefix + "odom",
             "base_link_frame_id": frame_prefix + "base_link",
         }},
+        base + "/odometry": {"ros__parameters": {
+            "fcu.external_odom_frame": external_odom_frame,
+        }},
         base + "/local_position": {
             "ros__parameters": {
                 "frame_id": frame_prefix + "odom",
@@ -70,7 +75,8 @@ def _launch_mavros(context):
     ns = LaunchConfiguration("robot_namespace").perform(context).strip("/")
     remaps, overrides = _mavros_settings(
         ns, LaunchConfiguration("fcu_url").perform(context),
-        LaunchConfiguration("gcs_url").perform(context))
+        LaunchConfiguration("gcs_url").perform(context),
+        LaunchConfiguration("external_odom_frame").perform(context))
     config_file = LaunchConfiguration("config_yaml").perform(context)
     plugin_file = LaunchConfiguration("pluginlists_yaml").perform(context)
 
@@ -117,6 +123,8 @@ def generate_launch_description():
                               description="Robot namespace; empty selects the root namespace"),
         DeclareLaunchArgument("fcu_url", default_value="/dev/ttyACM0:230400"),
         DeclareLaunchArgument("gcs_url", default_value=""),
+        DeclareLaunchArgument("external_odom_frame", default_value="LOCAL_FRD",
+                              choices=["LOCAL_FRD", "LOCAL_NED"]),
         DeclareLaunchArgument("pluginlists_yaml", default_value=os.path.join(
             robot_launch_share, "config", "mavros_pluginlists.yaml")),
         DeclareLaunchArgument("config_yaml", default_value=os.path.join(

@@ -23,7 +23,7 @@ from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Int32, String
 from multi_goal_to_gp_goal.coordinates import lla_to_enu
 from robot_launch.continuous_localization_math import (
-    map_from_enu, compose, inverse, pose_transform, write_pose)
+    map_from_enu, compose, inverse, pose_transform, write_pose, heading_error_deg)
 from builtin_interfaces.msg import Time
 from robot_launch.ev_covariance import rotate_anchor_covariance
 from robot_launch.position_jump_recovery import PositionJumpRecovery
@@ -47,6 +47,9 @@ class ContinuousLocalization(Node):
         self.declare_parameter('map_from_enu', [0.,0.,0.,0.])
         self.declare_parameter('fuse_gps', True)
         self.declare_parameter('allow_fcu_parameter_writes', False)
+        self.heading_limit_deg = self.declare_parameter('max_heading_error_deg', 20.).value
+        if not 0. < self.heading_limit_deg < 180.:
+            raise ValueError('Invalid navigation heading error limit')
         self.origin = tuple(self.get_parameter('reference_origin').value)
         self.M_E = map_from_enu(self.get_parameter('map_from_enu').value)
         self.gps = self.get_parameter('fuse_gps').value
@@ -127,6 +130,11 @@ class ContinuousLocalization(Node):
                 f'{detail}')
         self.blocked = True
 
+    def heading_error(self):
+        if self.preview is None or self.last_odom is None:
+            return math.inf
+        return heading_error_deg(self.preview[0], self.last_odom[0])
+
     def log_fusion_status(self, status, now):
         changed = status != self.last_fusion_status
         if not changed and (status == 'NAV_READY' or now-self.last_diagnostic_at < 5.):
@@ -159,6 +167,8 @@ class ContinuousLocalization(Node):
             f'estimator_age_s={now-self.estimator_at:.3f} estimator_flags(att,vel_h,pos_abs)={flags} '
             f'position_delta_xy_m={delta:.3f} '
             f'position_delta_3d_m={delta_3d:.3f} '
+            f'heading_error_deg={self.heading_error():.3f} '
+            f'heading_limit_deg={self.heading_limit_deg:.1f} '
             f'correction_present={self.correction is not None} '
             f'correction_stamp_ns={self.last_correction_stamp} epoch={self.epoch} '
             f'correction_publishers={self.count_publishers("localization_correction")} '
@@ -513,8 +523,12 @@ class ContinuousLocalization(Node):
                           and self.estimator.attitude_status_flag and self.estimator.velocity_horiz_status_flag
                           and self.estimator.pos_horiz_abs_status_flag
                           and np.linalg.norm(self.preview[1][:2]-self.last_odom[1][:2])<2.):
-                        self.ready=True
-                        status='NAV_READY'
+                        if self.heading_error() <= self.heading_limit_deg:
+                            self.ready=True
+                            status='NAV_READY'
+                        else:
+                            # Keep sending the position lease; only gate navigation.
+                            status='WAIT_FCU_HEADING'
                     else:
                         status='WAIT_FCU_ESTIMATE'
         if self.jump_recovery.active:

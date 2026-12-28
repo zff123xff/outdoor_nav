@@ -30,3 +30,12 @@ def write_pose(pose, transform):
     pose.position.x,pose.position.y,pose.position.z = map(float,t)
     q = matrix_quat(R)
     pose.orientation.x,pose.orientation.y,pose.orientation.z,pose.orientation.w = map(float,q)
+
+def heading_error_deg(R, S):
+    """Smallest absolute horizontal heading difference, independent of roll."""
+    a, b = R[:2, 0], S[:2, 0]
+    if (not np.isfinite([a, b]).all()
+            or min(np.linalg.norm(a), np.linalg.norm(b)) < 1e-3):
+        return float('inf')
+    cross = a[0]*b[1] - a[1]*b[0]
+    return float(np.degrees(np.arctan2(abs(cross), np.dot(a, b))))

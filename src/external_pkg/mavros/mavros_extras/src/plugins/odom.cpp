@@ -16,7 +16,11 @@
  * @{
  */
 
+#include <limits>
+#include <stdexcept>
 #include <string>
+
+#include "rcl_interfaces/msg/parameter_descriptor.hpp"
 
 #include "tf2_eigen/tf2_eigen.hpp"
 #include "rcpputils/asserts.hpp"
@@ -78,6 +82,19 @@ public:
       });
 
 
+    // Select NED only for a geographically aligned incoming ENU pose.
+    rcl_interfaces::msg::ParameterDescriptor frame_desc;
+    frame_desc.read_only = true;
+    frame_desc.description = "Outgoing ODOMETRY pose frame: LOCAL_FRD or LOCAL_NED";
+    const auto frame = node->declare_parameter<std::string>(
+      "fcu.external_odom_frame", "LOCAL_FRD", frame_desc);
+    if (frame == "LOCAL_NED") {
+      external_odom_frame_ = MAV_FRAME::LOCAL_NED;
+    } else if (frame != "LOCAL_FRD") {
+      throw std::invalid_argument("Unsupported fcu.external_odom_frame: " + frame);
+    }
+    RCLCPP_INFO(get_logger(), "ODOM: external pose frame %s", frame.c_str());
+
     // publishers
     odom_pub = node->create_publisher<nav_msgs::msg::Odometry>("~/in", 10);
 
@@ -105,6 +122,7 @@ private:
   std::string fcu_odom_child_id_des;
   //!< desired orientation of the fcu map frame
   std::string fcu_map_id_des;
+  MAV_FRAME external_odom_frame_{MAV_FRAME::LOCAL_FRD};
 
   /**
    * @brief Lookup static transform with error handling
@@ -112,7 +130,7 @@ private:
    * @param[in] &source The child frame of the transformation you want to get
    * @param[in,out] &tf_source2target The affine transform from the source to target
    */
-  void lookup_static_transform(
+  bool lookup_static_transform(
     const std::string & target, const std::string & source,
     Eigen::Affine3d & tf_source2target)
   {
@@ -122,9 +140,10 @@ private:
         uas->tf2_buffer.lookupTransform(
           target, source, rclcpp::Time(0)));
     } catch (tf2::TransformException & ex) {
-      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 1, "ODOM: Ex: %s", ex.what());
-      return;
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 1000, "ODOM: Ex: %s", ex.what());
+      return false;
     }
+    return true;
   }
 
   /**
@@ -152,12 +171,13 @@ private:
     Eigen::Affine3d tf_parent2parent_des;
     Eigen::Affine3d tf_child2child_des;
 
-    lookup_static_transform(
-      fcu_map_id_des, fcu_map_id_des + "_ned",
-      tf_parent2parent_des);
-    lookup_static_transform(
-      fcu_odom_child_id_des, fcu_odom_child_id_des + "_frd",
-      tf_child2child_des);
+    if (!lookup_static_transform(
+        fcu_map_id_des, fcu_map_id_des + "_ned", tf_parent2parent_des) ||
+      !lookup_static_transform(
+        fcu_odom_child_id_des, fcu_odom_child_id_des + "_frd", tf_child2child_des))
+    {
+      return;
+    }
 
     //! Build 6x6 pose covariance matrix to be transformed and sent
     Matrix6d cov_pose = Matrix6d::Zero();
@@ -247,12 +267,13 @@ private:
     Eigen::Affine3d tf_parent2parent_des;
     Eigen::Affine3d tf_child2child_des;
 
-    lookup_static_transform(
-      odom->header.frame_id + "_ned", odom->header.frame_id,
-      tf_parent2parent_des);
-    lookup_static_transform(
-      odom->child_frame_id + "_frd", odom->child_frame_id,
-      tf_child2child_des);
+    if (!lookup_static_transform(
+        odom->header.frame_id + "_ned", odom->header.frame_id, tf_parent2parent_des) ||
+      !lookup_static_transform(
+        odom->child_frame_id + "_frd", odom->child_frame_id, tf_child2child_des))
+    {
+      return;
+    }
 
     //! Build 6x6 pose covariance matrix to be transformed and sent
     ftf::Covariance6d cov_pose = odom->pose.covariance;
@@ -273,12 +294,12 @@ private:
     Matrix6d r_vel = Matrix6d::Zero();   //!< Velocity 6-D Covariance. WRT child_frame_id
 
     mavlink::common::msg::ODOMETRY msg {};
-    msg.frame_id = utils::enum_value(MAV_FRAME::LOCAL_FRD);
+    msg.frame_id = utils::enum_value(external_odom_frame_);
     msg.child_frame_id = utils::enum_value(MAV_FRAME::BODY_FRD);
     msg.estimator_type = utils::enum_value(MAV_ESTIMATOR_TYPE::VISION);
 
     /**
-     * Position parsing from odometry's parent frame to "LOCAL_FRD" frame.
+     * Position parsing from odometry's parent frame to the configured local frame.
      */
     position =
       Eigen::Vector3d(tf_parent2parent_des.linear() * ftf::to_eigen(odom->pose.pose.position));
@@ -287,9 +308,13 @@ private:
      * Orientation parsing.
      */
     Eigen::Quaterniond q_child2parent(ftf::to_eigen(odom->pose.pose.orientation));
-    Eigen::Affine3d tf_childDes2parentDes = tf_parent2parent_des * q_child2parent *
-      tf_child2child_des.inverse();
-    orientation = Eigen::Quaterniond(tf_childDes2parentDes.linear());
+    const bool attitude_valid = q_child2parent.coeffs().allFinite() &&
+      q_child2parent.norm() > 1e-6;
+    if (attitude_valid) {
+      Eigen::Affine3d tf_childDes2parentDes = tf_parent2parent_des *
+        q_child2parent.normalized() * tf_child2child_des.inverse();
+      orientation = Eigen::Quaterniond(tf_childDes2parentDes.linear());
+    }
 
     /**
      * Linear and angular velocities are transformed to base_link_frd
@@ -333,7 +358,12 @@ private:
     msg.yawspeed = ang_vel.z();
     // [[[end]]] (sum: R93VE3+S/l)
 
-    ftf::quaternion_to_mavlink(orientation, msg.q);
+    if (attitude_valid) {
+      ftf::quaternion_to_mavlink(orientation, msg.q);
+    } else {
+      // Preserve body-frame velocity when no world attitude is available.
+      msg.q.fill(std::numeric_limits<float>::quiet_NaN());
+    }
     ftf::covariance_urt_to_mavlink(cov_pose_map, msg.pose_covariance);
     ftf::covariance_urt_to_mavlink(cov_vel_map, msg.velocity_covariance);
 

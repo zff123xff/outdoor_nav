@@ -374,7 +374,9 @@ class LioVelocityBridge(Node):
                 odom.pose.pose.position.x = float('nan')
                 odom.pose.pose.position.y = float('nan')
                 odom.pose.pose.position.z = float('nan')
-                odom.pose.pose.orientation.w = 1.0
+                # No measured world attitude without an active position lease.
+                q = odom.pose.pose.orientation
+                q.x = q.y = q.z = q.w = float('nan')
                 odom.pose.covariance = (np.eye(6) * 1e6).ravel().tolist()
                 odom.twist.twist.linear.x, odom.twist.twist.linear.y, odom.twist.twist.linear.z = map(float, body)
                 odom.twist.twist.angular.x, odom.twist.twist.angular.y, odom.twist.twist.angular.z = map(float, self.R @ omega)
