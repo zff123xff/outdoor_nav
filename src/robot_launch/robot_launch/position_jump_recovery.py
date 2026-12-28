@@ -2,8 +2,13 @@
 import math
 
 
+def horizontal_distance_m(a, b):
+    """XY distance in metres; height is deliberately not an admission condition."""
+    return math.hypot(float(a[0])-float(b[0]), float(a[1])-float(b[1]))
+
+
 class PositionJumpRecovery:
-    """Require fresh post-reset agreement; invalid observations restart the window."""
+    """Require fresh post-reset horizontal agreement; invalid observations restart the window."""
 
     def __init__(self, stable_s=1., max_check_gap_s=.3, max_distance_m=2.):
         self.stable_s = stable_s
@@ -22,11 +27,11 @@ class PositionJumpRecovery:
     def stable_duration(self, now):
         return 0. if self.stable_since is None else max(0., now-self.stable_since)
 
-    def update(self, now, healthy, odom_stamp, preview_stamp, estimator_stamp, distance_m):
+    def update(self, now, healthy, odom_stamp, preview_stamp, estimator_stamp, horizontal_distance):
         if not self.active:
             return healthy
         valid = (healthy and min(odom_stamp, preview_stamp, estimator_stamp) > self.stamp_ns
-                 and math.isfinite(distance_m) and 0. <= distance_m < self.max_distance_m)
+                 and math.isfinite(horizontal_distance) and 0. <= horizontal_distance < self.max_distance_m)
         if not valid:
             self.stable_since = self.last_check = None
             return False

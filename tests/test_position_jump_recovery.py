@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/robot_launch'))
-from robot_launch.position_jump_recovery import PositionJumpRecovery
+from robot_launch.position_jump_recovery import PositionJumpRecovery, horizontal_distance_m
 
 
 class TestPositionJumpRecovery(unittest.TestCase):
@@ -41,10 +41,20 @@ class TestPositionJumpRecovery(unittest.TestCase):
             self.assertFalse(self.update(2+i/10))
         self.assertTrue(self.update(3.))
 
-    def test_disagreement_including_vertical_blocks_recovery(self):
+    def test_horizontal_disagreement_blocks_recovery(self):
         for distance in (2., 9.043, float('inf'), float('nan'), -1.):
             self.assertFalse(self.update(1., distance=distance))
             self.assertIsNone(self.r.stable_since)
+
+    def test_vertical_disagreement_does_not_block_recovery(self):
+        # Real indoor observation: centimetre horizontal error, 4.56 m height gap.
+        distance = horizontal_distance_m((-4.59656, -.130956, -4.319769),
+                                         (-4.609006, -.168357, .236346))
+        self.assertAlmostEqual(distance, .039418, places=5)
+        for i in range(10):
+            self.assertFalse(self.update(i/10, distance=distance))
+        self.assertTrue(self.update(1., distance=distance))
+        self.assertFalse(self.r.active)
 
     def test_stalled_or_backward_timer_restarts_window(self):
         self.assertFalse(self.update(0.))

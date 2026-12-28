@@ -26,7 +26,7 @@ from robot_launch.continuous_localization_math import (
     map_from_enu, compose, inverse, pose_transform, write_pose, heading_error_deg)
 from builtin_interfaces.msg import Time
 from robot_launch.ev_covariance import rotate_anchor_covariance
-from robot_launch.position_jump_recovery import PositionJumpRecovery
+from robot_launch.position_jump_recovery import PositionJumpRecovery, horizontal_distance_m
 from robot_launch.lio_imu_propagation import matrix_quat, rotation
 
 NAMES = ['EKF2_EV_CTRL', 'EKF2_GPS_CTRL']
@@ -130,6 +130,11 @@ class ContinuousLocalization(Node):
                 f'{detail}')
         self.blocked = True
 
+    def position_delta_xy(self):
+        if self.preview is None or self.last_odom is None:
+            return math.inf
+        return horizontal_distance_m(self.preview[1], self.last_odom[1])
+
     def heading_error(self):
         if self.preview is None or self.last_odom is None:
             return math.inf
@@ -147,8 +152,9 @@ class ContinuousLocalization(Node):
             bool(estimator.attitude_status_flag),
             bool(estimator.velocity_horiz_status_flag),
             bool(estimator.pos_horiz_abs_status_flag)))
-        delta = (float(np.linalg.norm(self.preview[1][:2]-self.last_odom[1][:2]))
-                 if self.preview is not None and self.last_odom is not None else math.nan)
+        delta = self.position_delta_xy()
+        delta_z = (float(abs(self.preview[1][2]-self.last_odom[1][2]))
+                   if self.preview is not None and self.last_odom is not None else math.nan)
         delta_3d = (float(np.linalg.norm(self.preview[1]-self.last_odom[1]))
                     if self.preview is not None and self.last_odom is not None else math.nan)
         detail = (
@@ -167,6 +173,7 @@ class ContinuousLocalization(Node):
             f'estimator_age_s={now-self.estimator_at:.3f} estimator_flags(att,vel_h,pos_abs)={flags} '
             f'position_delta_xy_m={delta:.3f} '
             f'position_delta_3d_m={delta_3d:.3f} '
+            f'position_delta_z_m={delta_z:.3f} '
             f'heading_error_deg={self.heading_error():.3f} '
             f'heading_limit_deg={self.heading_limit_deg:.1f} '
             f'correction_present={self.correction is not None} '
@@ -522,7 +529,7 @@ class ContinuousLocalization(Node):
                           and now-self.raw_at<.3 and now-self.preview_at<.3 and self.preview is not None
                           and self.estimator.attitude_status_flag and self.estimator.velocity_horiz_status_flag
                           and self.estimator.pos_horiz_abs_status_flag
-                          and np.linalg.norm(self.preview[1][:2]-self.last_odom[1][:2])<2.):
+                          and self.position_delta_xy()<2.):
                         if self.heading_error() <= self.heading_limit_deg:
                             self.ready=True
                             status='NAV_READY'
@@ -533,17 +540,16 @@ class ContinuousLocalization(Node):
                         status='WAIT_FCU_ESTIMATE'
         if self.jump_recovery.active:
             # The normal EKF/lease/origin/freshness checks above must pass too.
-            # Require observations strictly newer than the reset, plus 3D
-            # agreement (not just horizontal), continuously for one second.
+            # Require post-reset horizontal agreement continuously for one
+            # second. FCU height and LIO height may have different references.
             estimator_stamp = stamp_ns(self.estimator.header.stamp) if self.estimator is not None else 0
-            delta_3d = (float(np.linalg.norm(self.preview[1]-self.last_odom[1]))
-                        if self.preview is not None and self.last_odom is not None else math.inf)
+            delta_xy = self.position_delta_xy()
             recovered = self.jump_recovery.update(
-                now, self.ready, self.last_raw_stamp, self.preview_stamp, estimator_stamp, delta_3d)
+                now, self.ready, self.last_raw_stamp, self.preview_stamp, estimator_stamp, delta_xy)
             if recovered:
                 self.get_logger().info(
                     f'[FUSION_ODOM_RECOVERED] stage={"navigation" if self.ever_ready else "initial"} '
-                    f'jump_stamp_ns={self.jump_recovery.stamp_ns} position_delta_3d_m={delta_3d:.3f}')
+                    f'jump_stamp_ns={self.jump_recovery.stamp_ns} position_delta_xy_m={delta_xy:.3f}')
             else:
                 self.ready=False
                 if status in ('NAV_READY', 'WAIT_FCU_ESTIMATE'):
