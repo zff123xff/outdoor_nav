@@ -74,6 +74,10 @@ class ContinuousLocalization(Node):
         self.auto_attempted = False
         self.wait_initial_since = None
         self.blocked = False
+        self.blocked_reason = ''
+        self.last_fusion_status = None
+        self.last_diagnostic_at = -math.inf
+        self.diagnostic_times = {}
         self.ready = False
         self.original = None
         self.actual = None
@@ -103,12 +107,64 @@ class ContinuousLocalization(Node):
         age = (self.get_clock().now().nanoseconds-stamp_ns(stamp))*1e-9
         return 0 <= age <= limit
 
+    def warn_throttled(self, key, message, interval=5.):
+        now = time.monotonic()
+        if now - self.diagnostic_times.get(key, -math.inf) >= interval:
+            self.diagnostic_times[key] = now
+            self.get_logger().warning(message)
+
+    def latch_blocked(self, reason, detail):
+        # Preserve the first cause; later symptoms must not hide it.
+        if not self.blocked:
+            self.blocked_reason = reason
+            self.get_logger().error(
+                f'[FUSION_BLOCKED] reason={reason} ros_ns={self.get_clock().now().nanoseconds} '
+                f'{detail}')
+        self.blocked = True
+
+    def log_fusion_status(self, status, now):
+        changed = status != self.last_fusion_status
+        if not changed and (status == 'NAV_READY' or now-self.last_diagnostic_at < 5.):
+            return
+        previous = self.last_fusion_status
+        self.last_fusion_status = status
+        self.last_diagnostic_at = now
+        estimator = self.estimator
+        flags = (None if estimator is None else (
+            bool(estimator.attitude_status_flag),
+            bool(estimator.velocity_horiz_status_flag),
+            bool(estimator.pos_horiz_abs_status_flag)))
+        delta = (float(np.linalg.norm(self.preview[1][:2]-self.last_odom[1][:2]))
+                 if self.preview is not None and self.last_odom is not None else math.nan)
+        detail = (
+            f'ros_ns={self.get_clock().now().nanoseconds} '
+            f'blocked_reason={self.blocked_reason or "none"} '
+            f'fcu_connected={bool(self.state is not None and self.state.connected)} '
+            f'fcu_armed={bool(self.state is not None and self.state.armed)} '
+            f'fcu_age_s={now-self.state_at:.3f} origin_ok={self.origin_ok} '
+            f'origin_age_s={now-self.origin_at:.3f} '
+            f'lio_age_s={now-self.lio_at:.3f} lio_stamp_ns={self.last_lio_stamp} '
+            f'raw_odom_age_s={now-self.raw_at:.3f} raw_odom_stamp_ns={self.last_raw_stamp} '
+            f'preview_age_s={now-self.preview_at:.3f} '
+            f'estimator_age_s={now-self.estimator_at:.3f} estimator_flags(att,vel_h,pos_abs)={flags} '
+            f'position_delta_xy_m={delta:.3f} correction_present={self.correction is not None} '
+            f'correction_stamp_ns={self.last_correction_stamp} epoch={self.epoch} '
+            f'correction_publishers={self.count_publishers("localization_correction")} '
+            f'ekf_actual={self.actual} ekf_original={self.original} '
+            f'allow_fcu_parameter_writes={self.allow_writes} '
+            f'pending={getattr(self, "pending_kind", None) if self.pending is not None else None}')
+        if changed:
+            self.get_logger().info(f'[FUSION_STATUS] {previous or "START"} -> {status} {detail}')
+        else:
+            self.get_logger().warning(f'[FUSION_WAIT] status={status} {detail}')
+
     def on_state(self,m):
         was_connected = self.state is not None and self.state.connected
         self.state,self.state_at=m,time.monotonic()
         if not m.connected:
             self.origin_ok = self.ready = False
-            if was_connected: self.blocked = True
+            if was_connected:
+                self.latch_blocked('FCU_DISCONNECTED', 'MAVROS connected changed true -> false')
 
     def on_origin(self,m):
         if not self.origin_requested:
@@ -122,6 +178,9 @@ class ContinuousLocalization(Node):
         self.origin_ok = bool(matches)
         self.origin_at = time.monotonic()
         if not matches:
+            self.warn_throttled('origin_mismatch',
+                f'[FUSION_ORIGIN_MISMATCH] expected={self.origin} received={x} '
+                'horizontal_and_vertical_tolerance_m=0.05')
             self.ready = False
             self.correction = None
             self.have_initial = False
@@ -136,12 +195,19 @@ class ContinuousLocalization(Node):
 
     def on_lio(self,m):
         if m.header.frame_id != self.internal or not self.fresh(m.header.stamp,.5):
+            self.warn_throttled('lio_rejected',
+                f'[FUSION_LIO_REJECTED] frame={m.header.frame_id} expected={self.internal} '
+                f'stamp_ns={stamp_ns(m.header.stamp)} '
+                f'age_s={(self.get_clock().now().nanoseconds-stamp_ns(m.header.stamp))*1e-9:.3f} limit_s=0.5')
             return
         stamp=stamp_ns(m.header.stamp)
         if stamp<=self.last_lio_stamp or (self.last_lio_stamp and stamp-self.last_lio_stamp>1_500_000_000):
             self.correction = None
             self.ready = False
-            self.blocked = True
+            reason = 'LIO_STAMP_NONINCREASING' if stamp <= self.last_lio_stamp else 'LIO_STAMP_GAP'
+            self.latch_blocked(reason,
+                f'previous_stamp_ns={self.last_lio_stamp} stamp_ns={stamp} '
+                f'delta_s={(stamp-self.last_lio_stamp)*1e-9:.6f} gap_limit_s=1.5')
         self.last_lio_stamp=stamp
         self.lio_at=time.monotonic()
 
@@ -153,6 +219,8 @@ class ContinuousLocalization(Node):
     def on_correction(self,m):
         c=m.correction
         if not m.valid:
+            self.warn_throttled('correction_invalid',
+                f'[FUSION_CORRECTION_REJECTED] reason=invalid epoch={m.epoch}')
             self.correction=None
             self.ready=False
             self.epoch=m.epoch
@@ -161,21 +229,33 @@ class ContinuousLocalization(Node):
         stamp=stamp_ns(c.header.stamp)
         if (c.header.frame_id!=self.map or c.child_frame_id!=self.internal or stamp<self.started
                 or (self.epoch==m.epoch and stamp<=self.last_correction_stamp)):
+            self.warn_throttled('correction_frame_stamp',
+                f'[FUSION_CORRECTION_REJECTED] reason=frame_or_stamp '
+                f'frame={c.header.frame_id}->{c.child_frame_id} expected={self.map}->{self.internal} '
+                f'stamp_ns={stamp} started_ns={self.started} previous_stamp_ns={self.last_correction_stamp} '
+                f'epoch={m.epoch} previous_epoch={self.epoch}')
             return
         until=stamp_ns(m.valid_until)
         now_ns = self.get_clock().now().nanoseconds
         if stamp > now_ns or (until and until <= now_ns):
+            self.warn_throttled('correction_deadline',
+                f'[FUSION_CORRECTION_REJECTED] reason=future_or_expired '
+                f'stamp_ns={stamp} now_ns={now_ns} valid_until_ns={until}')
             return
         t,q=c.transform.translation,c.transform.rotation
         p=np.array([t.x,t.y,t.z])
         quat=np.array([q.x,q.y,q.z,q.w])
         if not np.all(np.isfinite(p)) or not np.all(np.isfinite(quat)) or abs(np.linalg.norm(quat)-1)>.01:
+            self.warn_throttled('correction_pose', '[FUSION_CORRECTION_REJECTED] reason=invalid_pose')
             return
         if not np.isfinite([m.anchor.x, m.anchor.y, m.anchor.z]).all():
+            self.warn_throttled('correction_anchor', '[FUSION_CORRECTION_REJECTED] reason=invalid_anchor')
             return
         try:
             cov = rotate_anchor_covariance(m.covariance, self.M_E[0].T)
-        except (ValueError, np.linalg.LinAlgError):
+        except (ValueError, np.linalg.LinAlgError) as e:
+            self.warn_throttled('correction_covariance',
+                f'[FUSION_CORRECTION_REJECTED] reason=covariance error={e!r}')
             return
         # Keep quality, pivot and transform from the same accepted scan.
         self.correction=(compose(inverse(*self.M_E), (rotation(quat), p)),
@@ -195,6 +275,10 @@ class ContinuousLocalization(Node):
 
     def on_odom(self,m):
         if m.header.frame_id!=self.odom or m.child_frame_id!=self.base or not self.fresh(m.header.stamp,.3):
+            self.warn_throttled('odom_rejected',
+                f'[FUSION_ODOM_REJECTED] frame={m.header.frame_id} child={m.child_frame_id} '
+                f'expected={self.odom}->{self.base} stamp_ns={stamp_ns(m.header.stamp)} '
+                f'age_s={(self.get_clock().now().nanoseconds-stamp_ns(m.header.stamp))*1e-9:.3f} limit_s=0.3')
             return
         try:
             pose=pose_transform(m.pose.pose)
@@ -203,7 +287,11 @@ class ContinuousLocalization(Node):
         stamp=stamp_ns(m.header.stamp)
         if self.last_raw_stamp and (stamp < self.last_raw_stamp or
                 np.linalg.norm(pose[1]-self.last_odom[1])>5.):
-            self.blocked=True
+            reason = 'FCU_ODOM_STAMP_BACKWARD' if stamp < self.last_raw_stamp else 'FCU_ODOM_POSITION_JUMP'
+            self.latch_blocked(reason,
+                f'previous_stamp_ns={self.last_raw_stamp} stamp_ns={stamp} '
+                f'delta_s={(stamp-self.last_raw_stamp)*1e-9:.6f} '
+                f'distance_m={np.linalg.norm(pose[1]-self.last_odom[1]):.3f} limit_m=5.0')
             self.ready=False
             self.correction=None
         if stamp<=self.last_raw_stamp:
@@ -250,14 +338,16 @@ class ContinuousLocalization(Node):
                 if now-self.pending_since>8.:
                     self.pending.cancel()
                     self.pending=None
-                    self.blocked=True
+                    self.latch_blocked('FCU_PARAM_TIMEOUT',
+                        f'operation={self.pending_kind} elapsed_s={now-self.pending_since:.3f} target={target}')
                 return bool(self.pending_kind=='read' and self.actual==target and target is not None
                             and now-self.last_read<3. and not self.blocked)
             try:
                 response=self.pending.result()
                 if self.pending_kind=='read':
                     if len(response.values)!=2 or any(v.type!=2 for v in response.values):
-                        raise ValueError('Required PX4 EKF2 parameters are unavailable')
+                        raise ValueError(f'Required PX4 EKF2 parameters are unavailable: '
+                                         f'names={NAMES} types={[v.type for v in response.values]}')
                     self.actual=tuple(v.integer_value for v in response.values)
                     self.last_read=now
                     if self.original is None:
@@ -265,8 +355,8 @@ class ContinuousLocalization(Node):
                 elif not response.success:
                     raise ValueError('PX4 rejected parameter update')
             except Exception as e:
-                self.get_logger().error(str(e))
-                self.blocked=True
+                self.latch_blocked('FCU_PARAM_ERROR',
+                    f'operation={self.pending_kind} target={target} error={e!r}')
             self.pending=None
         if self.blocked:
             return False
@@ -275,8 +365,8 @@ class ContinuousLocalization(Node):
             return bool(self.actual==target and target is not None and now-self.last_read<3.)
         target=(5 if ev==4 and not self.allow_writes and self.original[0]==5 else ev,self.original[1] if self.gps else 0)
         if self.gps and target[1]==0:
-            self.blocked=True
-            self.get_logger().error('GPS fusion profile was disabled before session; restore verified GPS settings')
+            self.latch_blocked('GPS_FUSION_DISABLED',
+                f'GPS fusion profile was disabled before session; restore verified GPS settings; original={self.original}')
             return False
         # Never enable a new mode on an armed FCU before explicit verification.
         for i in range(2):
@@ -352,11 +442,16 @@ class ContinuousLocalization(Node):
                 status='BLOCKED_RESTART_SESSION'
             elif now-self.lio_at>.5:
                 status='WAITING_LIO'
-                if self.correction is not None: self.blocked=True
+                if self.correction is not None:
+                    self.latch_blocked('LIO_RECEIVE_TIMEOUT',
+                        f'age_s={now-self.lio_at:.3f} limit_s=0.5 '
+                        f'last_stamp_ns={self.last_lio_stamp} correction_stamp_ns={self.last_correction_stamp}')
                 self.correction=None
-            elif self.count_publishers('localization_correction')!=1:
+            elif (publisher_count := self.count_publishers('localization_correction'))!=1:
                 status='WAITING_BACKEND'
-                if self.correction is not None: self.blocked=True
+                if self.correction is not None:
+                    self.latch_blocked('BACKEND_PUBLISHER_COUNT',
+                        f'publishers={publisher_count} expected=1 correction_stamp_ns={self.last_correction_stamp}')
                 self.correction=None
             else:
                 if self.correction is not None and self.correction_until and self.correction_until<self.get_clock().now().nanoseconds:
@@ -390,6 +485,7 @@ class ContinuousLocalization(Node):
                         status='WAIT_FCU_ESTIMATE'
         self.health_pub.publish(Int32(data=int(self.ready)))
         self.status_pub.publish(String(data=status))
+        self.log_fusion_status(status, now)
 
     def restore(self):
         # Best effort normal shutdown. A crash cannot guarantee FCU parameter
