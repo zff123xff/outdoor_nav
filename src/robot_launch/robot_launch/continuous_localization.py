@@ -30,6 +30,9 @@ from robot_launch.position_jump_recovery import PositionJumpRecovery, horizontal
 from robot_launch.lio_imu_propagation import matrix_quat, rotation
 
 NAMES = ['EKF2_EV_CTRL', 'EKF2_GPS_CTRL']
+EV_VELOCITY_ONLY = 4
+EV_POSITION_VELOCITY = 5
+EV_POSITION_VELOCITY_YAW = 13
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
 def stamp_ns(stamp):
@@ -47,6 +50,9 @@ class ContinuousLocalization(Node):
         self.declare_parameter('map_from_enu', [0.,0.,0.,0.])
         self.declare_parameter('fuse_gps', True)
         self.declare_parameter('allow_fcu_parameter_writes', False)
+        self.fuse_external_yaw = self.declare_parameter('fuse_external_yaw', True).value
+        self.position_profile = (EV_POSITION_VELOCITY_YAW if self.fuse_external_yaw
+                                 else EV_POSITION_VELOCITY)
         self.heading_limit_deg = self.declare_parameter('max_heading_error_deg', 20.).value
         if not 0. < self.heading_limit_deg < 180.:
             raise ValueError('Invalid navigation heading error limit')
@@ -86,6 +92,8 @@ class ContinuousLocalization(Node):
         self.ever_ready = False
         self.jump_recovery = PositionJumpRecovery()
         self.preview_stamp = 0
+        self.lease_started_ns = None
+        self.lease_has_preview = False
         self.original = None
         self.actual = None
         self.pending = None
@@ -180,6 +188,8 @@ class ContinuousLocalization(Node):
             f'correction_stamp_ns={self.last_correction_stamp} epoch={self.epoch} '
             f'correction_publishers={self.count_publishers("localization_correction")} '
             f'ekf_actual={self.actual} ekf_original={self.original} '
+            f'ev_velocity_profile={EV_VELOCITY_ONLY} ev_position_profile={self.position_profile} '
+            f'fuse_external_yaw={self.fuse_external_yaw} lease_has_preview={self.lease_has_preview} '
             f'allow_fcu_parameter_writes={self.allow_writes} '
             f'pending={getattr(self, "pending_kind", None) if self.pending is not None else None}')
         if changed:
@@ -240,7 +250,12 @@ class ContinuousLocalization(Node):
         self.last_lio_stamp=stamp
         self.lio_at=time.monotonic()
 
+    def reset_lease_admission(self):
+        self.lease_started_ns = None
+        self.lease_has_preview = False
+
     def on_initial(self,_):
+        self.reset_lease_admission()
         self.have_initial=True
         self.ready=False
         self.correction=None
@@ -248,6 +263,7 @@ class ContinuousLocalization(Node):
     def on_correction(self,m):
         c=m.correction
         if not m.valid:
+            self.reset_lease_admission()
             self.warn_throttled('correction_invalid',
                 f'[FUSION_CORRECTION_REJECTED] reason=invalid epoch={m.epoch}')
             self.correction=None
@@ -286,6 +302,9 @@ class ContinuousLocalization(Node):
             self.warn_throttled('correction_covariance',
                 f'[FUSION_CORRECTION_REJECTED] reason=covariance error={e!r}')
             return
+        if self.correction is None or self.epoch != m.epoch:
+            self.reset_lease_admission()
+            self.ready = False
         # Keep quality, pivot and transform from the same accepted scan.
         self.correction=(compose(inverse(*self.M_E), (rotation(quat), p)),
                          m.anchor, cov.ravel().tolist(), c.header.stamp)
@@ -381,9 +400,20 @@ class ContinuousLocalization(Node):
         self.pending_since=time.monotonic()
         self.actual=None
 
+    def parameter_target(self, ev):
+        if self.original is None:
+            return None
+        # In read-only deployments an already enabled position profile can
+        # remain configured while the pose lease is absent (NaN pose/yaw).
+        # Never claim that a mismatching profile is ready for navigation.
+        if (ev == EV_VELOCITY_ONLY and not self.allow_writes
+                and self.original[0] in (EV_POSITION_VELOCITY, self.position_profile)):
+            ev = self.original[0]
+        return ev, self.original[1] if self.gps else 0
+
     def configure(self,ev):
         now=time.monotonic()
-        target=(5 if ev==4 and not self.allow_writes and self.original[0]==5 else ev,self.original[1] if self.gps else 0) if self.original is not None else None
+        target=self.parameter_target(ev)
         if self.pending is not None:
             if not self.pending.done():
                 if now-self.pending_since>8.:
@@ -414,7 +444,7 @@ class ContinuousLocalization(Node):
         if self.actual is None or now-self.last_read>1.:
             self.read_parameters()
             return bool(self.actual==target and target is not None and now-self.last_read<3.)
-        target=(5 if ev==4 and not self.allow_writes and self.original[0]==5 else ev,self.original[1] if self.gps else 0)
+        target=self.parameter_target(ev)
         if self.gps and target[1]==0:
             self.latch_blocked('GPS_FUSION_DISABLED',
                 f'GPS fusion profile was disabled before session; restore verified GPS settings; original={self.original}')
@@ -508,10 +538,11 @@ class ContinuousLocalization(Node):
                 if self.correction is not None and self.correction_until and self.correction_until<self.get_clock().now().nanoseconds:
                     self.correction=None
                 if not self.velocity_configured:
-                    self.velocity_configured=self.configure(4)
+                    self.velocity_configured=self.configure(EV_VELOCITY_ONLY)
                     status='FCU_CONFIGURING_VELOCITY'
                 elif self.correction is None:
-                    if not self.configure(4):
+                    self.reset_lease_admission()
+                    if not self.configure(EV_VELOCITY_ONLY):
                         status='FCU_CONFIGURING_VELOCITY'
                     else:
                         status='WAIT_INITIAL_POSE'
@@ -520,10 +551,19 @@ class ContinuousLocalization(Node):
                         if not self.have_initial and not self.auto_attempted and now-self.wait_initial_since<3.:
                             self.auto_attempted=self.send_initial()
                 else:
-                    # Stream independent position before enabling fusion. Actual
-                    # position samples must be observed before admission.
+                    # Require a newly published, valid pose after granting
+                    # this lease before enabling external absolute yaw.
+                    if self.lease_started_ns is None:
+                        self.lease_started_ns = self.get_clock().now().nanoseconds
                     self.publish_lease()
-                    if not self.configure(5):
+                    if (self.preview is not None
+                            and self.preview_stamp > self.lease_started_ns
+                            and now-self.preview_at < .3):
+                        self.lease_has_preview = True
+                    if not self.lease_has_preview:
+                        self.configure(EV_VELOCITY_ONLY)
+                        status='WAIT_POSITION_PREVIEW'
+                    elif not self.configure(self.position_profile):
                         status='FCU_CONFIGURING_POSITION'
                     elif (self.estimator is not None and now-self.estimator_at<1.5
                           and now-self.raw_at<.3 and now-self.preview_at<.3 and self.preview is not None
@@ -538,6 +578,9 @@ class ContinuousLocalization(Node):
                             status='WAIT_FCU_HEADING'
                     else:
                         status='WAIT_FCU_ESTIMATE'
+        if (self.correction is None or status in ('WAITING_FCU', 'WAITING_FCU_ORIGIN',
+                'WAITING_LIO', 'WAITING_BACKEND', 'BLOCKED_RESTART_SESSION')):
+            self.reset_lease_admission()
         if self.jump_recovery.active:
             # The normal EKF/lease/origin/freshness checks above must pass too.
             # Require post-reset horizontal agreement continuously for one
@@ -571,9 +614,17 @@ class ContinuousLocalization(Node):
             return
         if self.pending is not None and not self.pending.done():
             rclpy.spin_until_future_complete(self,self.pending,timeout_sec=2.)
-        if not self.set_param.service_is_ready():
+            if not self.pending.done():
+                self.get_logger().warning('FCU standby profile not restored: parameter operation still pending; verify in QGC')
+                return
+        if (self.state is None or not self.state.connected or self.state.armed
+                or time.monotonic()-self.state_at >= 3.):
+            self.get_logger().warning('FCU standby profile not restored: FCU disconnected, stale or armed; verify in QGC')
             return
-        for index,value in enumerate((4,self.original[1])):
+        if not self.set_param.service_is_ready():
+            self.get_logger().warning('FCU standby profile not restored: parameter service unavailable')
+            return
+        for index,value in enumerate((EV_VELOCITY_ONLY,self.original[1])):
             future=self.set_param.call_async(ParamSetV2.Request(
                 force_set=False,param_id=NAMES[index],
                 value=ParameterValue(type=2,integer_value=int(value))))
