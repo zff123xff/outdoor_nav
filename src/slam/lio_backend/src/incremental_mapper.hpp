@@ -39,6 +39,9 @@ class IncrementalMapper {
   EvidenceConfig cfg_;
   voxel_ray_evidence::Config ray_;
   std::unordered_map<Key,Evidence,voxel_ray_evidence::Hash> evidence_;
+  struct Tentative { Point point; int hits=0; int64_t first=0, stamp=0, confirmed=0; };
+  std::unordered_map<Key,Tentative,voxel_ray_evidence::Hash> tentative_;
+  int64_t last_tentative_=0;
   int64_t last_=0;
   size_t added_=0,removed_=0;
   uint64_t revision_=0; // one revision per applied geometry-changing acquisition
@@ -61,6 +64,68 @@ class IncrementalMapper {
   // Clear temporary evidence when pose alignment is lost or reset. Persisted
   // map changes are not retracted and historical scans are not kept.
   void reset_evidence(){std::lock_guard<std::mutex> lock(mutex_);evidence_.clear();}
+  // The temporary layer is never read by crop(), preview() or export_pcd().
+  // One hit per acquisition, no ray/free evidence and no cache writes.
+  void discard_tentative() {
+    std::lock_guard<std::mutex> lock(mutex_); tentative_.clear(); last_tentative_=0;
+  }
+  bool stage(const Vec3 &origin,const std::vector<Point> &points,int64_t stamp) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(stamp<=last_tentative_||stamp<=last_||!voxel_ray_evidence::finite(origin)||
+       points.empty()||points.size()>cfg_.max_points)return false;
+    const auto &lattice=map_.lattice();
+    const int64_t window=int64_t(cfg_.window_s*1e9);
+    for(auto it=tentative_.begin();it!=tentative_.end();)
+      if(stamp-it->second.first>window)it=tentative_.erase(it);else ++it;
+    std::unordered_map<Key,Point,voxel_ray_evidence::Hash> hits;
+    for(const auto &p:points){
+      Key k{}; const double dx=p.x-origin[0],dy=p.y-origin[1],dz=p.z-origin[2];
+      if(dx*dx+dy*dy+dz*dz>cfg_.range_m*cfg_.range_m||
+         !lattice.key(p.xyz(),k)||!std::isfinite(p.intensity))continue;
+      hits.try_emplace(k,p);
+    }
+    if(hits.empty()||hits.size()>cfg_.max_frame_voxels)return false;
+    for(const auto &v:hits){
+      auto it=tentative_.find(v.first);
+      if(it==tentative_.end()){
+        if(tentative_.size()>=cfg_.max_evidence)continue;
+        it=tentative_.emplace(v.first,Tentative{v.second,0,stamp,0,0}).first;
+      }
+      auto &e=it->second;e.stamp=stamp;
+      if(e.hits<cfg_.min_hit){e.point=v.second;++e.hits;if(e.hits==cfg_.min_hit)e.confirmed=stamp;}
+    }
+    last_tentative_=stamp;
+    return true;
+  }
+  // Only the NDT worker calls this AFTER an independent successful match.
+  // The supplied transform checks/reprojects each candidate; no future
+  // observation or existing voxel can be promoted. No free-space votes.
+  template<class Project> size_t promote(int64_t through,Project project){
+    std::lock_guard<std::mutex> lock(mutex_);
+    size_t n=0;
+    for(const auto &v:tentative_){
+      const auto &e=v.second;
+      if(e.hits<cfg_.min_hit||e.confirmed>=through||
+         through-e.first>int64_t(cfg_.window_s*1e9))continue;
+      const auto p=project(e.point);
+      Key k{};
+      if(!p||!map_.lattice().key(p->xyz(),k)||!(k==v.first)||map_.contains(k))continue;
+      map_.set(k,*p);++n;
+    }
+    tentative_.clear();last_tentative_=0;
+    if(n){added_+=n;++revision_;}
+    return n;
+  }
+  struct TentativePreview {std::vector<Point> points;size_t cells=0;int64_t stamp=0;};
+  TentativePreview tentative_preview(size_t limit){
+    std::lock_guard<std::mutex> lock(mutex_);
+    TentativePreview result;result.cells=tentative_.size();result.stamp=last_tentative_;
+    for(const auto &v:tentative_){
+      if(result.points.size()>=limit)break;
+      if(v.second.hits>=cfg_.min_hit)result.points.push_back(v.second.point);
+    }
+    return result;
+  }
   double leaf() const {return map_.lattice().leaf();}
   uint64_t revision(){
     std::lock_guard<std::mutex> lock(mutex_);return revision_;

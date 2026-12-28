@@ -81,7 +81,8 @@ def make_nodes(context):
                  'initialization.base_imu_R': mounts['base_imu_R'],
                  'pcd_save.pcd_save_en': False,
                  'publish.imu_propagation_seed': False,
-             }], remappings=remap(('Odometry','cloud_registered','cloud_registered_body','cloud_effected','Laser_map','path','lio_frame_diagnostics','map_save')))
+                 'publish.mapping_quality': mapping and bool(map_path),
+             }], remappings=remap(('Odometry','cloud_registered','cloud_registered_body','cloud_effected','Laser_map','path','lio_frame_diagnostics','lio_mapping_quality','map_save')))
     backend_node = Node(package='lio_backend', executable='lio_backend_node', name='lio_backend_mapping' if mapping else 'lio_backend',
              namespace=ns, output='screen', parameters=[backend_config, {
                  'use_sim_time': sim_time,
@@ -101,7 +102,7 @@ def make_nodes(context):
              }], remappings=remap(('Odometry','cloud_registered_body','initialpose','map_to_odom',
                  'localization_correction','localization_correction_status','backend_status',
                  'optimize_and_save_map','reload_map','clear_localization','slam/occupancy_grid',
-                 'slam/mapping_cloud','slam/incremental_mapping_status','dynamic_new_voxels',
+                 'slam/mapping_cloud','lio_mapping_quality','slam/incremental_tentative_cloud','slam/incremental_mapping_status','dynamic_new_voxels',
                  'dynamic_removed_voxels','slam/static_map_diagnostics','slam/backend_diagnostics')))
     occupancy_grid_node = Node(package='lio_backend', executable='slam_occupancy_grid_node', name='slam_occupancy_grid',
              namespace=ns, output='screen', parameters=[{

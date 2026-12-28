@@ -87,6 +87,7 @@
 #include <std_srvs/srv/trigger.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
+#include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <livox_ros_driver2/msg/custom_msg.hpp>
 #include "preprocess.h"
 #include <ikd-Tree/ikd_Tree.h>
@@ -2581,6 +2582,8 @@ public:
         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("cloud_effected", 20);
         pubLaserCloudMap_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("Laser_map", 20);
         pubOdomAftMapped_ = this->create_publisher<nav_msgs::msg::Odometry>("Odometry", 20);
+        if (this->declare_parameter<bool>("publish.mapping_quality", false))
+            mapping_quality_pub_ = this->create_publisher<geometry_msgs::msg::Vector3Stamped>("lio_mapping_quality", 20);
         if (this->get_parameter("publish.imu_propagation_seed").as_bool()) {
             if (time_sync_en)
                 throw std::runtime_error("External IMU propagation requires fixed sensor time offset");
@@ -3559,6 +3562,15 @@ private:
                 scheduler_fault("raw ingress overflow before odometry publication");
                 return;
             }
+            if (mapping_quality_pub_) {
+                geometry_msgs::msg::Vector3Stamped quality;
+                quality.header.stamp = get_ros_time(lidar_end_time);
+                quality.header.frame_id = odom_frame_id;
+                quality.vector.x = geometry_observability.ratio;
+                quality.vector.y = geometry_observability.weak_directions;
+                quality.vector.z = geometry_observability.valid ? 1.0 : 0.0;
+                mapping_quality_pub_->publish(quality);
+            }
             publish_odometry(pubOdomAftMapped_);
             if (seed_pub_) publish_propagation_seed();
             probe.mark("odom_publish");
@@ -3718,6 +3730,7 @@ private:
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudEffect_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudMap_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pubOdomAftMapped_;
+    rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr mapping_quality_pub_;
     rclcpp::Publisher<fast_lio::msg::ImuPropagationSeed>::SharedPtr seed_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pubPath_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr frame_diagnostics_pub_;

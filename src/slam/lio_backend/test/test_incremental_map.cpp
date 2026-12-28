@@ -140,6 +140,56 @@ int main(){
     });
     assert(extensions==2);
 
+    // Independent LIO acquisition layer: duplicate stamps/rays cannot vote twice,
+    // no self-match, no free-space/old overwrite, and export is committed only.
+    IncrementalMapper pending(input,root/"pending",cfg,ec);
+    const Point extension{-4.05f,.05f,.05f,7}, future{-5.05f,.05f,.05f,8};
+    const Point overwrite{1.05f,.05f,.05f,99};
+    auto identity=[](Point p)->std::optional<Point>{return p;};
+    stamp=1000000000;
+    for(int i=0;i<2;++i){
+      assert(pending.stage(origin,{extension,extension,overwrite},stamp));
+      assert(!pending.stage(origin,{extension},stamp));
+      stamp+=100000000;
+    }
+    assert(pending.tentative_preview(100).points.empty());
+    assert(pending.stage(origin,{extension,overwrite},stamp));
+    assert(pending.tentative_preview(100).points.size()==2);
+    auto independent=pending.crop(lo,hi,TargetSource::Working);
+    assert(!has_point(independent,extension)&&has_point(independent,hit));
+    assert(pending.revision()==0&&pending.export_pcd(root/"pending_only.pcd")==2002);
+    assert(pending.promote(stamp,identity)==0); // current frame cannot qualify
+    for(int i=0;i<3;++i){
+      stamp+=100000000;
+      assert(pending.stage(origin,{extension,overwrite},stamp));
+    }
+    const auto matched_stamp=stamp+100000000;
+    for(int i=0;i<3;++i){
+      stamp+=100000000;
+      assert(pending.stage(origin,{extension,future},stamp));
+    }
+    assert(pending.promote(matched_stamp,identity)==1);
+    assert(pending.revision()==1);
+    auto recovered=pending.crop(lo,hi,TargetSource::Working);
+    assert(has_point(recovered,extension)&&has_point(recovered,hit));
+    assert(!has_point(recovered,future)&&!has_point(recovered,overwrite));
+    assert(!has_point(independent,extension));
+    for(int i=0;i<3;++i){
+      stamp+=100000000;assert(pending.stage(origin,{future},stamp));
+    }
+    assert(pending.promote(stamp+1,[](Point)->std::optional<Point>{return std::nullopt;})==0);
+    assert(pending.tentative_preview(100).cells==0);
+    for(int i=0;i<3;++i){
+      stamp+=100000000;assert(pending.stage(origin,{future},stamp));
+    }
+    pending.discard_tentative();
+    assert(pending.promote(stamp+1,identity)==0);
+    assert(pending.export_pcd(root/"promoted.pcd")==2003);
+    for(int i=0;i<3;++i){
+      stamp+=100000000;assert(pending.stage(origin,{future},stamp));
+    }
+    assert(pending.promote(stamp+6000000000LL,identity)==0); // expired evidence
+
     // Revision-only refresh is rate limited; movement and a new relocation
     // generation or target source switch force immediate invalidation.
     TargetSnapshotState cache;

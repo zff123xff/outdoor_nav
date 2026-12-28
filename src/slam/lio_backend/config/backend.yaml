@@ -88,6 +88,12 @@
       evidence_window_s: 5.0
       preview_period_s: 1.0
       max_keyframe_period_s: 2.0
+      ndt_period_s: 0.5                 # tracking NDT starts at most 2 Hz
+      tentative_max_age_s: 5.0           # from last independently matched pose
+      tentative_max_distance_m: 3.0
+      lio_max_position_std_m: 0.25      # sqrt(trace of position covariance)
+      lio_max_angle_std_rad: 0.15        # sqrt(trace of angular covariance)
+      lio_min_geometry_ratio: 0.01       # exact-stamp FAST-LIO geometry
       ndt_target_refresh_period_s: 1.0  # minimum interval for revision-only target refresh
     online_dynamic:
       enabled: true
