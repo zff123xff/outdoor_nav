@@ -44,7 +44,7 @@ def resolve_options(name, options):
 
 def describe(name,options):
     cfg=resolve_options(name,options)
-    return (f'nav_mode={name} namespace={cfg["robot_namespace"]} localization={cfg["localization"]}; '
+    return (f'nav_mode={name} namespace={cfg["robot_namespace"]} localization={cfg["localization_source"]}; '
             + ('independent mapping LIO/backend' if name=='lidar_mapping' else
                'resident LIO + NDT + FCU; GPS fusion '+('enabled' if name=='gps_navigation' else 'disabled')))
 
