@@ -192,6 +192,23 @@ int main(){
     }
     assert(pending.promote(stamp+6000000000LL,identity)==0); // expired evidence
 
+    // Distance/time bound preserves a read-only preview instead of erasing it.
+    IncrementalMapper frozen_layer(input,root/"frozen_layer",cfg,ec);
+    for(int i=1;i<=3;++i)assert(frozen_layer.stage(origin,{extension},i*100000000LL));
+    frozen_layer.freeze_tentative();
+    const auto frozen_preview=frozen_layer.tentative_preview(100);
+    assert(frozen_preview.frozen&&frozen_preview.cells==1&&frozen_preview.confirmed==1);
+    assert(frozen_layer.tentative_preview(0).confirmed==1);
+    assert(!frozen_layer.stage(origin,{future},400000000LL));
+    assert(frozen_layer.promote(500000000LL,identity)==0);
+    assert(frozen_layer.tentative_preview(100).points.size()==1);
+    assert(frozen_layer.revision()==0);
+    assert(!has_point(frozen_layer.crop(lo,hi,TargetSource::Working),extension));
+    assert(frozen_layer.export_pcd(root/"frozen.pcd")==2002);
+    frozen_layer.discard_tentative();
+    assert(!frozen_layer.tentative_preview(100).frozen);
+    assert(frozen_layer.stage(origin,{future},600000000LL));
+
     // A bounded layer does not evict committed blocks or exceed its own cap.
     EvidenceConfig tiny=ec;tiny.max_frame_voxels=3;tiny.max_evidence=4;
     IncrementalMapper bounded(input,root/"bounded",cfg,tiny);

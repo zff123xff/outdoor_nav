@@ -55,9 +55,9 @@ flowchart TD
 - 匹配 worker 在本帧写入前裁剪独立目标快照；地图写入批次更新版本号。仅版本变化触发的快照重建默认每 1 秒最多一次（`incremental_mapping.ndt_target_refresh_period_s`），移动超过原有 2 m 裁剪裕量、目标来源切换或新重定位请求立即刷新。
 - `mapping/slam/incremental_mapping_status` 提供 `map_revision`、`ndt_target_source`（最近一次已评估的 prior/working，尚未评估为 none）及 `ndt_target_revision`；预览与最近一次匹配快照异步，版本允许滞后。
 - FAST-LIO 精确配对的点云/里程计由独立 latest-only worker 高频处理；正常 NDT 跟踪默认最多 2 Hz（`incremental_mapping.ndt_period_s`），初始重定位不受该限频约束。建图私有 map→odom 由高频里程计时间戳发布，迟到的 NDT 结果不倒写历史 TF。
-- 临时层仅收集有可信 FAST-LIO 几何、有效位姿协方差的占据观测，距最近可信 NDT 锚点默认最多 5 s / 3 m、15 m 点云范围、12 万证据体素。初始未定位、退化、校正跳变或超出边界均不能继续累积；临时数据不参与 NDT 目标、不覆盖或删除旧体素，也不保存到 PCD。
+- 临时层仅收集有可信 FAST-LIO 几何、有效位姿协方差的占据观测，距最近可信 NDT 锚点默认最多 5 s / 3 m、15 m 点云范围、12 万证据体素。初始未定位、退化、校正跳变或超出边界均不能继续累积；触发时间/距离边界时冻结既有临时预览（不再累积或合并），直到下一次 NDT 锚定、重定位或保存时清除；临时数据不参与 NDT 目标、不覆盖或删除旧体素，也不保存到 PCD。
 - 独立 NDT 成功后，仅合并早于匹配帧、至少三次确认且校正位移不超过半体素、仍落在同一体素的新增点；正式覆盖和射线删除仍需要强几何的 NDT 匹配，删除保留五次空闲观测。正常跟踪突然跳变（位姿创新超过两体素或 0.1 rad）拒绝提交；手动重定位可重建锚点，但丢弃临时证据。
-- 在 Foxglove 中叠加 `mapping/slam/incremental_tentative_cloud`（三次确认但尚未合并的候选）和 `mapping/slam/mapping_cloud`（正式地图）；状态增加 `lio_write_state`、`tentative_voxels`、`promoted_voxels`。保存前丢弃临时层，等待下一次 NDT 建立新的临时层锚点。完全离开已确认地图且无法重新匹配时，不会永久提交未知区域；需要重新获得重叠。增量建图不做全局位姿图优化。若选择保存二维栅格，它仍是独立的 live SLAM 栅格，未经上述 PCD 体素验证；需要纯验证几何时使用 PCD-only。
+- 在 Foxglove 中叠加 `mapping/slam/incremental_tentative_cloud`（三次确认但尚未合并的候选）和 `mapping/slam/mapping_cloud`（正式地图）；状态包含 `lio_write_state`（`bounded_age` / `bounded_distance` 区分触发边界）、`tentative_voxels`、`tentative_confirmed_voxels`、`tentative_frozen`、`promoted_voxels`。保存前丢弃临时层，等待下一次 NDT 建立新的临时层锚点。完全离开已确认地图且无法重新匹配时，不会永久提交未知区域；需要重新获得重叠。增量建图不做全局位姿图优化。若选择保存二维栅格，它仍是独立的 live SLAM 栅格，未经上述 PCD 体素验证；需要纯验证几何时使用 PCD-only。
 
 ## 安装与启动
 

@@ -1352,6 +1352,13 @@ class Backend : public rclcpp::Node {
     return cov.topLeftCorner<3,3>().trace()<=std::pow(incremental_lio_max_position_std_m_,2) &&
            cov.bottomRightCorner<3,3>().trace()<=std::pow(incremental_lio_max_angle_std_rad_,2);
   }
+  // Caller holds state_mutex_. A frozen preview cannot be staged or promoted;
+  // clearing the anchor forces the next successful NDT to start a new session.
+  void freeze_incremental_layer(const char *reason){
+    incremental_mapper_->freeze_tentative();
+    incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+    incremental_lio_state_=reason;
+  }
   void incremental_lio_loop(){
     int64_t last_processed_stamp=0;
     while(!worker_stopping_.load()){
@@ -1377,12 +1384,19 @@ class Backend : public rclcpp::Node {
           if(item->map_generation!=map_generation_.load()||item->request_generation!=relocation_generation_.load()||
              !map_to_odom_||mapping_click_||candidate_map_to_odom_||search_pending_||
              mapping_saving_.load()||incremental_cache_fault_||item->stamp<=incremental_anchor_stamp_)continue;
-          if(!trusted||!incremental_anchor_raw_||
-             item->stamp-incremental_anchor_stamp_>int64_t(incremental_lio_max_age_s_*1e9)||
-             (raw.translation()-incremental_anchor_raw_->translation()).norm()>incremental_lio_max_distance_m_){
+          // No anchor means waiting for the next independent NDT match. Keep
+          // the previously reported reason and any frozen diagnostic snapshot.
+          if(!incremental_anchor_raw_)continue;
+          if(!trusted){
             incremental_mapper_->discard_tentative();
-            incremental_lio_state_=trusted?"bounded":"untrusted";
+            incremental_lio_state_="untrusted";
             incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+            continue;
+          }
+          const bool age_bound=item->stamp-incremental_anchor_stamp_>int64_t(incremental_lio_max_age_s_*1e9);
+          const bool distance_bound=(raw.translation()-incremental_anchor_raw_->translation()).norm()>incremental_lio_max_distance_m_;
+          if(age_bound||distance_bound){
+            freeze_incremental_layer(age_bound?"bounded_age":"bounded_distance");
             continue;
           }
           correction=*map_to_odom_;generation=correction_generation_;
@@ -1400,14 +1414,17 @@ class Backend : public rclcpp::Node {
           std::lock_guard<std::mutex> lock(state_mutex_);
           if(generation!=correction_generation_||item->request_generation!=relocation_generation_.load()||
              item->map_generation!=map_generation_.load()||mapping_saving_.load()||incremental_cache_fault_||
-             !localization_stamp_fresh(item->stamp))continue;
+             !incremental_anchor_raw_||!localization_stamp_fresh(item->stamp))continue;
           const Eigen::Vector3d origin=pose.translation();
           if(incremental_mapper_->stage({origin.x(),origin.y(),origin.z()},points,item->stamp))
             incremental_lio_state_="staging";
         }
       }catch(const std::exception &e){
         std::lock_guard<std::mutex> lock(state_mutex_);
-        incremental_mapper_->discard_tentative();incremental_lio_state_="frame_error";
+        if(incremental_anchor_raw_){
+          incremental_mapper_->discard_tentative();incremental_lio_state_="frame_error";
+          incremental_anchor_raw_.reset();incremental_anchor_stamp_=0;
+        }
         RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,"[INCREMENTAL_LIO] %s",e.what());
       }
     }
@@ -3853,7 +3870,7 @@ class Backend : public rclcpp::Node {
         state = incremental_write_state_;
         if(incremental_anchor_stamp_>0 &&
            now().nanoseconds()-incremental_anchor_stamp_>int64_t(incremental_lio_max_age_s_*1e9)){
-          incremental_mapper_->discard_tentative();incremental_lio_state_="bounded";
+          freeze_incremental_layer("bounded_age");
         }
         lio_state=incremental_lio_state_;promoted=incremental_promoted_;preview_generation=correction_generation_;
         reported_target = incremental_reported_target_;
@@ -3871,6 +3888,8 @@ class Backend : public rclcpp::Node {
                << ",\"resident_bytes\":" << preview->stats.resident_bytes
                << ",\"lio_write_state\":\"" << json_escape(lio_state) << "\""
                << ",\"tentative_voxels\":" << tentative.cells
+               << ",\"tentative_confirmed_voxels\":" << tentative.confirmed
+               << ",\"tentative_frozen\":" << (tentative.frozen?"true":"false")
                << ",\"promoted_voxels\":" << promoted
                << ",\"map_revision\":" << preview->revision
                << ",\"ndt_target_source\":\"" << (!reported_target.valid ? "none" :
