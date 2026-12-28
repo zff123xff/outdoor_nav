@@ -67,12 +67,13 @@ int main(){
     n=mapper.export_pcd(root/"evidence.pcd");assert(n==2002);
     old_hits=0;import_pcd(root/"evidence.pcd",[&](Point p){Key cell{};assert(lattice.key(p.xyz(),cell));old_hits+=cell==old;});
     assert(!old_hits);
-    // Simulate accepted poses extending into a completely new block.
-    // Immutable snapshots must not acquire the current scan's new points.
+    // Live geometry grows without any NDT call. Only independently validated
+    // historical edits are visible in the reference crop.
     IncrementalMapper growth(input,root/"growth",cfg,ec);
     const Vec3 lo{-40.,-1.,-1.}, hi{5.,1.,1.};
-    const Point fresh_region{-10.05f,.05f,.05f,4};
-    const Point next_region{-20.05f,.05f,.05f,5};
+    const Point extension{-4.05f,.05f,.05f,7}, future{-5.05f,.05f,.05f,8};
+    const Point replacement{1.05f,.05f,.05f,99};
+    auto identity=[](Point p)->std::optional<Point>{return p;};
     auto has_point=[](const IncrementalMapper::TargetSnapshot &snap,Point p){
       return std::any_of(snap.points.begin(),snap.points.end(),[&](const Point &q){
         return p.x==q.x&&p.y==q.y&&p.z==q.z&&p.intensity==q.intensity;
@@ -83,115 +84,89 @@ int main(){
     assert(target_source(true,false,false)==TargetSource::Working);
     assert(target_source(true,true,false)==TargetSource::Prior);
     assert(target_source(true,false,true)==TargetSource::Prior);
-    auto prior=growth.crop(lo,hi,TargetSource::Prior);
-    auto frozen=growth.crop(lo,hi,TargetSource::Working);
-    assert(prior.revision==0&&frozen.revision==0);
-    assert(!has_point(frozen,fresh_region)&&has_point(prior,hit));
-    // Two observations are not sufficient; a failed match clears temporary
-    // evidence without touching committed geometry or advancing the revision.
-    stamp=1000000000;
-    for(int i=0;i<2;++i){
-      auto r=growth.update(origin,{fresh_region},stamp,true);
-      assert(r.applied&&r.added==0&&growth.revision()==0);
-      stamp+=200000000;
-    }
-    growth.reset_evidence();
-    assert(growth.revision()==0);
+    auto initial=growth.crop(lo,hi,TargetSource::Working);
+    stamp=1000000000LL;
     for(int i=0;i<3;++i){
-      auto r=growth.update(origin,{fresh_region},stamp,i==2);
-      assert(r.applied&&r.added==size_t(i==2));
+      auto result=growth.update(origin,{extension,extension,replacement},stamp,true, {1.,0.,0.},true);
+      assert(result.applied&&result.added==size_t(i==2));
+      assert(!growth.update(origin,{extension},stamp,true).applied);
       stamp+=200000000;
     }
-    assert(growth.revision()==1);
-    auto expanded=growth.crop(lo,hi,TargetSource::Working);
-    assert(expanded.revision==1&&has_point(expanded,fresh_region));
-    assert(!has_point(frozen,fresh_region)); // no self-matching via a mutable target
-    assert(!has_point(growth.crop(lo,hi,TargetSource::Prior),fresh_region));
-    // A further extension can use already-committed new geometry as an anchor.
-    // The real NDT solver is not exercised by this dependency-free test.
+    assert(has_point(growth.crop(lo,hi,TargetSource::Live),extension));
+    assert(has_point(growth.crop(lo,hi,TargetSource::Live),replacement));
+    assert(!has_point(growth.crop(lo,hi,TargetSource::Working),extension));
+    assert(has_point(growth.crop(lo,hi,TargetSource::Working),hit));
+    assert(growth.revision()>0&&growth.reference_revision()==0);
+    assert(growth.export_pcd(root/"lio_saved.pcd")==2003);
+    assert(growth.export_pcd(root/"ndt_reference.pcd",true)==2002);
+    const auto live_revision=growth.revision();
+    assert(growth.validate_reference(stamp-200000000,identity)==0); // current frame excluded
+    // Later acquisition must never enter an older NDT result.
     for(int i=0;i<3;++i){
-      auto r=growth.update(origin,{next_region},stamp,i==2);
-      assert(r.applied&&r.added==size_t(i==2));
+      assert(growth.update(origin,{future},stamp,true, {1.,0.,0.},true).applied);
       stamp+=200000000;
     }
-    assert(growth.revision()==2);
-    assert(has_point(growth.crop(lo,hi,TargetSource::Working),next_region));
-    assert(!has_point(expanded,next_region));
-    assert(!has_point(growth.crop(lo,hi,TargetSource::Prior),next_region));
-    // Overwrite an existing voxel and clear a prior obstacle using real free
-    // observations. Normal tracking sees the merged geometry, relocation the prior.
-    Point replacement=fresh_region;replacement.intensity=9;
-    auto changed=growth.update(origin,{replacement},stamp,true);stamp+=200000000;
-    assert(changed.replaced==1&&growth.revision()==3);
-    auto before_clear=growth.crop(lo,hi,TargetSource::Working);
-    for(int i=0;i<5;++i){
-      auto r=growth.update(origin,{end},stamp,false);
-      assert(r.applied&&r.removed==size_t(i==4));stamp+=200000000;
-    }
-    auto merged=growth.crop(lo,hi,TargetSource::Working);
-    assert(merged.revision==4&&has_point(merged,replacement)&&!has_point(merged,hit));
-    assert(has_point(before_clear,hit));
-    assert(has_point(growth.crop(lo,hi,TargetSource::Prior),hit));
-    assert(!growth.update(origin,{end},stamp-200000000,true).applied);
-    assert(growth.revision()==4);
-    const auto preview=growth.try_preview(23);
-    assert(preview&&preview->revision==4&&preview->added==2&&preview->removed==1);
-    assert(growth.export_pcd(root/"growth.pcd")==2003);
-    size_t extensions=0;
-    import_pcd(root/"growth.pcd",[&](Point p){
-      extensions+=p.x==replacement.x||p.x==next_region.x;
-    });
-    assert(extensions==2);
+    assert(growth.validate_reference(1600000000LL,identity)==2);
+    assert(growth.reference_revision()==1&&growth.revision()>live_revision);
+    const auto reference=growth.crop(lo,hi,TargetSource::Working);
+    assert(has_point(reference,extension)&&has_point(reference,replacement));
+    assert(!has_point(reference,future)&&!has_point(initial,extension));
+    assert(!has_point(growth.crop(lo,hi,TargetSource::Prior),extension));
+    growth.discard_tentative();
 
-    // Independent LIO acquisition layer: duplicate stamps/rays cannot vote twice,
-    // no self-match, no free-space/old overwrite, and export is committed only.
+    // A degraded alignment budget may allow new geometry but not destructive
+    // old edits. Disabling old edits also discards accumulated free votes.
+    const Point unknown{-6.05f,.05f,.05f,6};
+    for(int i=0;i<5;++i){
+      assert(growth.update(origin,{end,unknown},stamp,true,{1.,0.,0.},false).applied);
+      stamp+=200000000;
+    }
+    assert(has_point(growth.crop(lo,hi,TargetSource::Live),unknown));
+    assert(has_point(growth.crop(lo,hi,TargetSource::Live),replacement));
+    for(int i=0;i<4;++i){
+      auto result=growth.update(origin,{end},stamp,true,{1.,0.,0.},true);
+      assert(result.applied&&result.removed==0);stamp+=200000000;
+    }
+    assert(growth.update(origin,{end},stamp,true,{1.,0.,0.},true).removed==1);
+    stamp+=200000000;
+    assert(!has_point(growth.crop(lo,hi,TargetSource::Live),replacement));
+    assert(has_point(growth.crop(lo,hi,TargetSource::Working),replacement));
+    assert(has_point(growth.crop(lo,hi,TargetSource::Prior),hit));
+    const auto after_clear=growth.revision();
+    assert(growth.validate_reference(stamp,identity)>0);
+    assert(!has_point(growth.crop(lo,hi,TargetSource::Working),replacement));
+    assert(growth.revision()==after_clear);
+    growth.discard_tentative();
+
+    // A real return in the foreground vetoes clearing behind it; a too
+    // uncertain endpoint distance cannot replace or clear the old voxel.
+    IncrementalMapper visibility(input,root/"visibility",cfg,ec);
+    for(int i=1;i<=5;++i){
+      const auto result=visibility.update(origin,{hit,candidate},i*200000000LL,true);
+      assert(result.applied&&result.removed==0);
+    }
+    assert(has_point(visibility.crop(lo,hi,TargetSource::Live),end));
+    for(int i=6;i<=10;++i){
+      const auto result=visibility.update(origin,{replacement,candidate},i*200000000LL,true,{1.,0.,0.},true,.5);
+      assert(result.applied&&result.removed==0);
+    }
+    assert(has_point(visibility.crop(lo,hi,TargetSource::Live),hit));
+    assert(has_point(visibility.crop(lo,hi,TargetSource::Live),end));
+
+    // A failed correction consistency check can never roll back live edits
+    // or move unvalidated geometry into the NDT view.
     IncrementalMapper pending(input,root/"pending",cfg,ec);
-    const Point extension{-4.05f,.05f,.05f,7}, future{-5.05f,.05f,.05f,8};
-    const Point overwrite{1.05f,.05f,.05f,99};
-    auto identity=[](Point p)->std::optional<Point>{return p;};
-    stamp=1000000000;
-    for(int i=0;i<2;++i){
-      assert(pending.stage(origin,{extension,extension,overwrite},stamp));
-      assert(!pending.stage(origin,{extension},stamp));
-      stamp+=100000000;
-    }
-    assert(pending.tentative_preview(100).points.empty());
-    assert(pending.stage(origin,{extension,overwrite},stamp));
-    assert(pending.tentative_preview(100).points.size()==2);
-    auto independent=pending.crop(lo,hi,TargetSource::Working);
-    assert(!has_point(independent,extension)&&has_point(independent,hit));
-    assert(pending.revision()==0&&pending.export_pcd(root/"pending_only.pcd")==2002);
-    assert(pending.promote(stamp,identity)==0); // current frame cannot qualify
-    for(int i=0;i<3;++i){
-      stamp+=100000000;
-      assert(pending.stage(origin,{extension,overwrite},stamp));
-    }
-    const auto matched_stamp=stamp+100000000;
-    for(int i=0;i<3;++i){
-      stamp+=100000000;
-      assert(pending.stage(origin,{extension,future},stamp));
-    }
-    assert(pending.promote(matched_stamp,identity)==1);
-    assert(pending.revision()==1);
-    auto recovered=pending.crop(lo,hi,TargetSource::Working);
-    assert(has_point(recovered,extension)&&has_point(recovered,hit));
-    assert(!has_point(recovered,future)&&!has_point(recovered,overwrite));
-    assert(!has_point(independent,extension));
-    for(int i=0;i<3;++i){
-      stamp+=100000000;assert(pending.stage(origin,{future},stamp));
-    }
-    assert(pending.promote(stamp+1,[](Point)->std::optional<Point>{return std::nullopt;})==0);
-    assert(pending.tentative_preview(100).cells==0);
-    for(int i=0;i<3;++i){
-      stamp+=100000000;assert(pending.stage(origin,{future},stamp));
-    }
+    for(int i=1;i<=3;++i)assert(pending.update(origin,{extension},i*200000000LL,true).applied);
+    assert(pending.validate_reference(800000000LL,[](Point)->std::optional<Point>{return std::nullopt;})==0);
+    assert(pending.reference_revision()==0);
+    assert(pending.export_pcd(root/"pending_only.pcd")==2003);
+    assert(pending.export_pcd(root/"pending_reference.pcd",true)==2002);
+    pending.freeze_tentative();
+    assert(pending.tentative_preview(100).frozen);
+    assert(pending.validate_reference(900000000LL,identity)==0);
     pending.discard_tentative();
-    assert(pending.promote(stamp+1,identity)==0);
-    assert(pending.export_pcd(root/"promoted.pcd")==2003);
-    for(int i=0;i<3;++i){
-      stamp+=100000000;assert(pending.stage(origin,{future},stamp));
-    }
-    assert(pending.promote(stamp+6000000000LL,identity)==0); // expired evidence
+    assert(!pending.tentative_preview(100).frozen);
+    assert(has_point(pending.crop(lo,hi,TargetSource::Live),extension));
 
     // High-quality continuous LIO can continue well beyond the former 5 s/3 m
     // limit. The budget is a monotone path/time/quality drift proxy, not a sum
@@ -226,66 +201,51 @@ int main(){
     drift.reset(1000000000LL,good);
     assert(drift.advance(1500000000LL,0.,0.,good,drift_cfg)==DriftResult::Accepted);
 
-    // Retain three-hit geometry across the vote window, but never let one/two
-    // old votes complete a confirmation after a long absence. A validated
-    // session can promote older confirmed cells without using future hits.
+    // An expired *unconfirmed* vote must not create a new voxel. Confirmed
+    // LIO geometry stays in the real map, independently of NDT and vote expiry.
     IncrementalMapper retained(input,root/"retained",cfg,ec);
     for(int i=1;i<=3;++i)
-      assert(retained.stage(origin,{extension},1000000000LL+i*100000000LL));
-    assert(retained.stage(origin,{future},2000000000LL));
-    assert(retained.stage(origin,{future},8000000000LL));
-    assert(retained.stage(origin,{future},8100000000LL));
-    auto retained_preview=retained.tentative_preview(100);
-    assert(retained_preview.confirmed==1&&retained_preview.cells==2);
-    assert(!has_point(retained.crop(lo,hi,TargetSource::Working),extension));
-    assert(retained.export_pcd(root/"retained.pcd")==2002);
-    assert(retained.stage(origin,{future},8200000000LL));
-    assert(retained.promote(8200000000LL,identity,true)==1);
-    const auto retained_result=retained.crop(lo,hi,TargetSource::Working);
-    assert(has_point(retained_result,extension)&&!has_point(retained_result,future));
+      assert(retained.update(origin,{extension},1000000000LL+i*200000000LL,true).applied);
+    assert(retained.update(origin,{future},2000000000LL,true).applied);
+    assert(retained.update(origin,{future},8000000000LL,true).applied);
+    assert(retained.update(origin,{future},8200000000LL,true).applied);
+    assert(has_point(retained.crop(lo,hi,TargetSource::Live),extension));
+    assert(!has_point(retained.crop(lo,hi,TargetSource::Live),future));
+    assert(retained.update(origin,{future},8400000000LL,true).added==1);
+    assert(retained.validate_reference(8400000000LL,identity)==1);
+    assert(!has_point(retained.crop(lo,hi,TargetSource::Working),future));
 
-    // Distance/time bound preserves a read-only preview instead of erasing it.
-    IncrementalMapper frozen_layer(input,root/"frozen_layer",cfg,ec);
-    for(int i=1;i<=3;++i)assert(frozen_layer.stage(origin,{extension},i*100000000LL));
-    frozen_layer.freeze_tentative();
-    const auto frozen_preview=frozen_layer.tentative_preview(100);
-    assert(frozen_preview.frozen&&frozen_preview.cells==1&&frozen_preview.confirmed==1);
-    assert(frozen_layer.tentative_preview(0).confirmed==1);
-    assert(!frozen_layer.stage(origin,{future},400000000LL));
-    assert(frozen_layer.promote(500000000LL,identity)==0);
-    assert(frozen_layer.tentative_preview(100).points.size()==1);
-    assert(frozen_layer.revision()==0);
-    assert(!has_point(frozen_layer.crop(lo,hi,TargetSource::Working),extension));
-    assert(frozen_layer.export_pcd(root/"frozen.pcd")==2002);
-    frozen_layer.discard_tentative();
-    assert(!frozen_layer.tentative_preview(100).frozen);
-    assert(frozen_layer.stage(origin,{future},600000000LL));
-
-    // A bounded layer does not evict committed blocks or exceed its own cap.
-    EvidenceConfig tiny=ec;tiny.max_frame_voxels=3;tiny.max_evidence=4;tiny.max_tentative_voxels=4;
+    // Journal cap limits NDT eligibility, not live map writes. No untracked
+    // edit can leak into the reference, even once the pending journal is full.
+    EvidenceConfig tiny=ec;tiny.max_tentative_voxels=1;
     IncrementalMapper bounded(input,root/"bounded",cfg,tiny);
-    const Point a{-2.05f,.05f,.05f,1}, b{-3.05f,.05f,.05f,1};
-    const Point c{-4.05f,.05f,.05f,1}, d{-5.05f,.05f,.05f,1}, e{-6.05f,.05f,.05f,1};
-    assert(bounded.stage(origin,{a,b,c},1000000000));
-    assert(bounded.stage(origin,{d,e},1100000000));
-    assert(bounded.tentative_preview(100).cells==4);
-    assert(bounded.tentative_preview(100).capacity_limited);
-    assert(bounded.revision()==0);
-    // Concurrent staging/cropping/export must always see only committed geometry.
+    for(int i=1;i<=3;++i)assert(bounded.update(origin,{extension,future},i*200000000LL,true).applied);
+    auto bounded_preview=bounded.tentative_preview(100);
+    assert(bounded_preview.cells==1&&bounded_preview.capacity_limited&&bounded_preview.untracked>0);
+    assert(has_point(bounded.crop(lo,hi,TargetSource::Live),extension));
+    assert(has_point(bounded.crop(lo,hi,TargetSource::Live),future));
+    assert(bounded.export_pcd(root/"bounded.pcd")==2004);
+    assert(bounded.validate_reference(800000000LL,identity)==1);
+    assert(bounded.export_pcd(root/"bounded_ref.pcd",true)==2003);
+
+    // Concurrent LIO updates/export and NDT crop are serialized by the map
+    // owner. NDT cannot see live writes until independent validation.
     IncrementalMapper concurrent(input,root/"concurrent",cfg,ec);
     std::atomic<bool> start{false};
     std::thread acquisition([&]{
       while(!start.load())std::this_thread::yield();
-      for(int i=1;i<=30;++i)assert(concurrent.stage(origin,{extension},i*100000000LL));
+      for(int i=1;i<=30;++i)assert(concurrent.update(origin,{extension},i*200000000LL,true).applied);
     });
     start.store(true);
     for(int i=0;i<3;++i){
       assert(!has_point(concurrent.crop(lo,hi,TargetSource::Working),extension));
-      assert(concurrent.export_pcd(root/("concurrent_"+std::to_string(i)+".pcd"))==2002);
+      assert(concurrent.export_pcd(root/("concurrent_"+std::to_string(i)+".pcd"),true)==2002);
+      auto n_live=concurrent.export_pcd(root/("concurrent_live_"+std::to_string(i)+".pcd"));
+      assert(n_live==2002||n_live==2003);
     }
     acquisition.join();
-    assert(concurrent.promote(3100000000LL,identity)==1);
-    assert(concurrent.export_pcd(root/"concurrent_validated.pcd")==2003);
+    assert(concurrent.validate_reference(6200000000LL,identity)==1);
+    assert(concurrent.export_pcd(root/"concurrent_validated.pcd",true)==2003);
 
     // Revision-only refresh is rate limited; movement and a new relocation
     // generation or target source switch force immediate invalidation.

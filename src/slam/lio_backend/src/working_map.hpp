@@ -16,7 +16,7 @@ class WorkingMap {
   Lattice lattice_;
   MapConfig cfg_;
   fs::path root_;
-  BlockCache base_,overlay_;
+  BlockCache base_,overlay_,reference_;
   std::string fault_;
   static fs::path create_root(fs::path root){
     if(!fs::create_directories(root))throw std::runtime_error("working cache path already exists");
@@ -24,9 +24,11 @@ class WorkingMap {
   }
   void check()const{if(!fault_.empty())throw std::runtime_error(fault_);}
   BlockCache &owner(Key k){return overlay_.has(k)?overlay_:base_;}
-  template<class Visitor> void blocks(Visitor visit){
-    for(const auto &entry:base_.index())if(!overlay_.has(entry.first)&&entry.second.count)visit(base_,entry.first,entry.second.count);
-    for(const auto &entry:overlay_.index())if(entry.second.count)visit(overlay_,entry.first,entry.second.count);
+  BlockCache &reference_owner(Key k){return reference_.has(k)?reference_:base_;}
+  template<class Visitor> void blocks(Visitor visit,bool reference=false){
+    auto &layer=reference?reference_:overlay_;
+    for(const auto &entry:base_.index())if(!layer.has(entry.first)&&entry.second.count)visit(base_,entry.first,entry.second.count);
+    for(const auto &entry:layer.index())if(entry.second.count)visit(layer,entry.first,entry.second.count);
   }
   template<class Action> void mutate(Action action){
     check();
@@ -37,7 +39,8 @@ class WorkingMap {
   WorkingMap(const fs::path &prior,const fs::path &root,MapConfig cfg):
     lattice_(cfg.leaf,cfg.block_m),cfg_(cfg),root_(create_root(root)),
     base_(root_/"prior",lattice_,cfg.cache_bytes/3,cfg.high,cfg.low),
-    overlay_(root_/"overlay",lattice_,cfg.cache_bytes-cfg.cache_bytes/3,cfg.high,cfg.low){
+    overlay_(root_/"overlay",lattice_,cfg.cache_bytes/3,cfg.high,cfg.low),
+    reference_(root_/"ndt_reference",lattice_,cfg.cache_bytes-2*(cfg.cache_bytes/3),cfg.high,cfg.low){
     if(cfg.cache_bytes<1024*1024||cfg.max_crop_points<100)throw std::invalid_argument("invalid map limits");
     import_pcd(prior,[&](Point p){
       Key k{};if(!lattice_.key(p.xyz(),k))throw std::runtime_error("prior PCD point outside lattice");
@@ -55,10 +58,19 @@ class WorkingMap {
     if(!contains(k))return;
     mutate([&]{auto b=lattice_.block(k);overlay_.clone_from(base_,b);overlay_.erase(b,lattice_.slot(k));});
   }
+  // Separate COW view for NDT. Live writes never modify this view.
+  void reference_set(Key k,Point p){
+    mutate([&]{auto b=lattice_.block(k);reference_.clone_from(base_,b);reference_.set(b,lattice_.slot(k),p);});
+  }
+  void reference_erase(Key k){
+    check();auto b=lattice_.block(k);
+    if(!reference_owner(b).contains(b,lattice_.slot(k)))return;
+    mutate([&]{reference_.clone_from(base_,b);reference_.erase(b,lattice_.slot(k));});
+  }
   // Relocalization uses immutable prior geometry. Tracking can crop the merged
   // working map (including overlay tombstones and new blocks). The returned
   // value is an independent snapshot, never mutable geometry shared with NDT.
-  std::vector<Point> crop(const Vec3 &lo,const Vec3 &hi,bool prior_only){
+  std::vector<Point> crop(const Vec3 &lo,const Vec3 &hi,bool prior_only,bool reference=false){
     check();
     Key a{},b{};
     if(!lattice_.in(lo,lo,hi)||!lattice_.key(lo,a)||!lattice_.key(hi,b))throw std::invalid_argument("invalid crop bounds");
@@ -68,7 +80,7 @@ class WorkingMap {
     std::vector<Point> out;
     for(int64_t x=a.x;x<=b.x;++x)for(int64_t y=a.y;y<=b.y;++y)for(int64_t z=a.z;z<=b.z;++z){
       Key k{int32_t(x),int32_t(y),int32_t(z)};
-      auto &cache=prior_only?base_:owner(k);
+      auto &cache=prior_only?base_:(reference?reference_owner(k):owner(k));
       cache.visit_cached(k,[&](const Block &block){
         for(const auto &v:block)if(lattice_.in(v.second.xyz(),lo,hi)){
           if(out.size()>=cfg_.max_crop_points)throw std::runtime_error("NDT crop point limit exceeded");
@@ -81,8 +93,8 @@ class WorkingMap {
   MapStats stats(){
     check();MapStats s;
     blocks([&](BlockCache&,Key,size_t n){++s.blocks;s.points+=n;});
-    s.resident_blocks=base_.resident_blocks()+overlay_.resident_blocks();
-    s.resident_bytes=base_.bytes_resident()+overlay_.bytes_resident();
+    s.resident_blocks=base_.resident_blocks()+overlay_.resident_blocks()+reference_.resident_blocks();
+    s.resident_bytes=base_.bytes_resident()+overlay_.bytes_resident()+reference_.bytes_resident();
     return s;
   }
   std::vector<Point> preview(size_t limit){
@@ -114,15 +126,15 @@ class WorkingMap {
     }
     return out;
   }
-  size_t export_pcd(const fs::path &path){
-    check();base_.flush();overlay_.flush();
-    const auto n=stats().points;if(!n)throw std::runtime_error("empty working map");
+  size_t export_pcd(const fs::path &path,bool reference=false){
+    check();base_.flush();overlay_.flush();reference_.flush();
+    size_t n=0;blocks([&](BlockCache&,Key,size_t count){n+=count;},reference);if(!n&&!reference)throw std::runtime_error("empty working map");
     std::ofstream out(path,std::ios::binary|std::ios::trunc);
     pcd_header(out,n);size_t written=0;
     blocks([&](BlockCache &c,Key k,size_t){
       c.visit(k,[&](const Block &b){for(const auto &v:b){out.write(reinterpret_cast<const char*>(&v.second),sizeof(Point));++written;}});
       if(!out)throw std::runtime_error("PCD export write failed");
-    });
+    },reference);
     out.close();if(!out||written!=n)throw std::runtime_error("incomplete PCD export");
     return n;
   }

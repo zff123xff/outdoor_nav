@@ -87,13 +87,13 @@
       max_rays: 600
       evidence_window_s: 5.0
       preview_period_s: 1.0
-      max_keyframe_period_s: 2.0
       ndt_period_s: 0.5                 # tracking NDT starts at most 2 Hz
-      tentative_max_voxels: 120000       # separate RAM cap for LIO-only evidence
+      tentative_max_voxels: 120000       # RAM cap for NDT reference eligibility journal, not live map
       tentative_max_position_drift_m: 0.50 # accumulated drift proxy, not EKF covariance
       tentative_max_angle_drift_rad: 0.20
       promotion_max_position_drift_m: 0.30 # stricter independent NDT merge gate
       promotion_max_angle_drift_rad: 0.10
+      old_edit_max_endpoint_drift_m: 0.20 # position + angle * range proxy; no NDT-success gate
       lio_max_input_gap_s: 2.0           # consecutive accepted input gap, not anchor age
       drift_position_per_second: 0.003
       drift_position_per_meter: 0.012

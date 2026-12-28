@@ -49,15 +49,14 @@ flowchart TD
 | 全局规划 | Omni A*，或双向路网拓扑 + Omni A* 接入/退出 |
 | 局部规划 | TEB、机器人轮廓、二值障碍代价地图、硬碰撞检查及时间戳速度门控 |
 
-### 增量建图匹配目标
+### 增量建图：LIO 主导写图，NDT 仅校正
 
-- 初始及手动重新定位只匹配原始 PCD；全局校正成功提交后，正常跟踪改为匹配已确认的合并 WorkingMap（包含新增、覆盖及删除结果）。
-- 匹配 worker 在本帧写入前裁剪独立目标快照；地图写入批次更新版本号。仅版本变化触发的快照重建默认每 1 秒最多一次（`incremental_mapping.ndt_target_refresh_period_s`），移动超过原有 2 m 裁剪裕量、目标来源切换或新重定位请求立即刷新。
-- `mapping/slam/incremental_mapping_status` 提供 `map_revision`、`ndt_target_source`（最近一次已评估的 prior/working，尚未评估为 none）及 `ndt_target_revision`；预览与最近一次匹配快照异步，版本允许滞后。
-- FAST-LIO 精确配对的点云/里程计由独立 latest-only worker 高频处理；正常 NDT 跟踪默认最多 2 Hz（`incremental_mapping.ndt_period_s`），初始重定位不受该限频约束。建图私有 map→odom 由高频里程计时间戳发布，迟到的 NDT 结果不倒写历史 TF。
-- 临时层仅收集有可信 FAST-LIO 几何、有效位姿协方差的占据观测，取消固定锚点 5 s / 3 m 截断；改用单调漂移预算（采样路径长度、转角、经过时间，以及相对锚点的协方差增长），默认平移 0.50 m / 转角 0.20 rad；单次连续可信输入断开超过 2 s 则冻结。点云范围 15 m、临时证据体素硬上限 12 万（独立参数 `tentative_max_voxels`）。初始未定位、退化、校正跳变或超出边界均不能继续累积；触发不确定性或连续输入间隔边界时冻结既有临时预览（不再累积或合并），直到下一次 NDT 锚定、重定位或保存时清除；临时数据不参与 NDT 目标、不覆盖或删除旧体素，也不保存到 PCD。
-- 临时层三次确认的体素在当前可信会话内保留，未确认票据仍按原 5 s 窗口过期；达到容量后不再新增体素，但允许已有候选继续确认。独立 NDT 成功后，还需通过更严格的会话漂移预算（默认 0.30 m / 0.10 rad），仅合并早于匹配帧、至少三次确认且校正位移不超过半体素、仍落在同一体素的新增点；正式覆盖和射线删除仍需要强几何的 NDT 匹配，删除保留五次空闲观测。正常跟踪突然跳变（位姿创新超过两体素或 0.1 rad）拒绝提交；手动重定位可重建锚点，但丢弃临时证据。
-- 在 Foxglove 中叠加 `mapping/slam/incremental_tentative_cloud`（三次确认但尚未合并的候选）和 `mapping/slam/mapping_cloud`（正式地图）；状态包含 `lio_write_state`（`bounded_uncertainty` / `bounded_input_gap` 区分触发边界）、`tentative_voxels`、`tentative_confirmed_voxels`、`tentative_frozen`、`promoted_voxels`、`lio_drift_position_m`、`lio_drift_angle_rad`、`lio_path_length_m`、`lio_anchor_elapsed_s`、`tentative_capacity_limited`、`last_promotion_result`。保存前丢弃临时层，等待下一次 NDT 建立新的临时层锚点。完全离开已确认地图且无法重新匹配时，不会永久提交未知区域；需要重新获得重叠。 漂移预算是可调的保守风险代理而非经标定的统计协方差或误差上界：FAST-LIO 相邻后验相关，不能直接相加；使用正向协方差增长与质量缩放的路径/时间/转角累积量，禁止协方差下降返还预算。独立 NDT 端点校正不能证明长轨迹内部无漂移，超合并预算的候选不予永久写入。增量建图不做全局位姿图优化。若选择保存二维栅格，它仍是独立的 live SLAM 栅格，未经上述 PCD 体素验证；需要纯验证几何时使用 PCD-only。
+- 初始或手动重定位使用原始 PCD。正常 NDT 匹配采用同一分块 WorkingMap 的独立可信 reference 视图，仅在独立匹配成功且历史修改通过漂移、时间戳、同体素一致性检查后更新。实时 LIO 写入不直接进入 NDT 目标，禁止当前/未来帧自匹配；版本刷新默认 1 s，跟踪匹配默认最多 2 Hz。
+- FAST-LIO 独立 latest-only worker 使用最后有效 map→odom 校正、精确时间戳几何质量及协方差，在累计漂移预算内**直接写入可预览、可保存的 WorkingMap**（默认证据频率 5 Hz）。NDT 拒绝/迟到不再清空占据或空闲证据，不暂停 LIO 写图。
+- 三次占据观测才能新增或覆盖，五次空闲观测才能删除。旧体素覆盖/删除需要更严格位置/角度漂移预算，且按实际观测距离限制端点漂移代理（默认 0.20 m）；真实前向射线、起终点余量、同帧命中和遮挡否决保留。位置风险超过较宽预算或 LIO 退化/输入间隔异常才暂停写入；风险模型是未标定的保守代理，不是统计误差保证。
+- 原临时层改为**已经写入的地图变更、尚未取得 NDT reference 资格的有界日志**，不参与实际写入门控。日志满时只拒绝追踪更多 NDT 资格，不拒绝真实 WorkingMap 新增。独立 reference COW 分块与实时 WorkingMap 共享原始底图，三者分配同一 LRU 内存预算，均可落盘。
+- Foxglove `mapping/slam/mapping_cloud` 展示实时正式 WorkingMap；旧 `mapping/slam/incremental_tentative_cloud` 保留兼容性，展示有记录的待 reference 验证的占据修改（已在实时地图内）。`write_state`/ `lio_write_state` 与 `ndt_state` 独立，`map_revision` 可在 NDT 拒绝时增长，`reference_revision` 只在历史修改获得 reference 资格时增长。`pending_reference_edits`、`validated_reference_edits`、`untracked_reference_edits`、`old_edit_max_range_m` 便于诊断；旧 tentative/promoted 字段仅为兼容。
+- 保存无需最近 NDT 成功；`optimized_map.pcd` 包含 LIO 实时写入的全部几何，`ndt_reference_map.pcd` 是独立验证视图，两者在同一暂停写入窗口导出。metadata 明确标记实时地图可能含未独立验证几何。后续若选择实时 PCD 为新底图，等同于操作者接受其坐标质量，需人工检查。没有全局位姿图优化，不回溯重投影已写入体素；NDT 仅调整以后采集的位姿。大跳变拒绝普通跟踪校正但保留有效 LIO 会话。可选二维栅格仍是独立实时 SLAM 栅格。
 
 ## 安装与启动
 
