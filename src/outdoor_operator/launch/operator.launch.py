@@ -17,7 +17,9 @@ def compose(context):
         raise ValueError('Invalid robot namespace')
     prefix='^/'+re.escape(ns)+'/'
     names=['backend_status','navigation/localization_ready','navigation/localization_status','navigation/fusion_status','lio_velocity/position_preview',
-           'manager/status','manager/log','operator/live_cloud','operator/preview_cloud','operator/road_network','operator/road_network_state','operator/gps_points','operator/gps_points_state','operator/selection','mapping/tf','mapping/slam/mapping_cloud','lio_frame_diagnostics','mapping/lio_frame_diagnostics',
+           'manager/status','manager/log','operator/live_cloud','operator/preview_cloud','operator/road_network','operator/road_network_state','operator/gps_points','operator/gps_points_state','operator/selection','mapping/tf','mapping/slam/mapping_cloud',
+           'mapping/slam/incremental_tentative_cloud','mapping/slam/incremental_mapping_status','mapping/lio_mapping_quality',
+           'lio_frame_diagnostics','mapping/lio_frame_diagnostics',
            'telemetry/map','telemetry/mapping_grid','telemetry/odom','telemetry/cmd_vel',
            'telemetry/map_pose','telemetry/map_to_odom','telemetry/local_costmap',
            'telemetry/global_costmap','telemetry/global_path','telemetry/plan',

@@ -40,6 +40,12 @@ class VelocityLayoutTest(unittest.TestCase):
                     if isinstance(k,ast.Constant) and k.value=='client_topic_whitelist')
         self.assertNotIn('lio_velocity',ast.unparse(client))
         self.assertNotIn('mavros',ast.unparse(client))
+        # Mapping diagnostics must be visible through the read-only bridge.
+        self.assertTrue({'mapping/slam/incremental_tentative_cloud',
+                         'mapping/slam/incremental_mapping_status',
+                         'mapping/lio_mapping_quality'} <= set(names))
+        self.assertNotIn('incremental_',ast.unparse(client))
+        self.assertNotIn('lio_mapping_quality',ast.unparse(client))
 
 
 if __name__ == '__main__':
