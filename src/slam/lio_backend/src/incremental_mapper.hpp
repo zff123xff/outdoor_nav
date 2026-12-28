@@ -2,6 +2,7 @@
 #include "working_map.hpp"
 #include "static_voxel_policy.hpp"
 #include <mutex>
+#include <atomic>
 #include <unordered_set>
 
 namespace incremental_map {
@@ -34,7 +35,7 @@ struct TargetSnapshotState {
 };
 class IncrementalMapper {
   struct Evidence {int hits=0,frees=0;int64_t stamp=0;};
-  std::mutex mutex_;
+  std::mutex mutex_,tentative_mutex_;
   WorkingMap map_;
   EvidenceConfig cfg_;
   voxel_ray_evidence::Config ray_;
@@ -42,7 +43,7 @@ class IncrementalMapper {
   struct Tentative { Point point; int hits=0; int64_t first=0, stamp=0, confirmed=0; };
   std::unordered_map<Key,Tentative,voxel_ray_evidence::Hash> tentative_;
   int64_t last_tentative_=0;
-  int64_t last_=0;
+  std::atomic<int64_t> last_{0}; // committed acquisition watermark for the independent LIO worker
   size_t added_=0,removed_=0;
   uint64_t revision_=0; // one revision per applied geometry-changing acquisition
  public:
@@ -67,10 +68,11 @@ class IncrementalMapper {
   // The temporary layer is never read by crop(), preview() or export_pcd().
   // One hit per acquisition, no ray/free evidence and no cache writes.
   void discard_tentative() {
-    std::lock_guard<std::mutex> lock(mutex_); tentative_.clear(); last_tentative_=0;
+    std::lock_guard<std::mutex> lock(tentative_mutex_); tentative_.clear(); last_tentative_=0;
   }
   bool stage(const Vec3 &origin,const std::vector<Point> &points,int64_t stamp) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    // No WorkingMap/cache lock on the high-rate path: the lattice is immutable.
+    std::lock_guard<std::mutex> lock(tentative_mutex_);
     if(stamp<=last_tentative_||stamp<=last_||!voxel_ray_evidence::finite(origin)||
        points.empty()||points.size()>cfg_.max_points)return false;
     const auto &lattice=map_.lattice();
@@ -101,7 +103,7 @@ class IncrementalMapper {
   // The supplied transform checks/reprojects each candidate; no future
   // observation or existing voxel can be promoted. No free-space votes.
   template<class Project> size_t promote(int64_t through,Project project){
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::scoped_lock lock(mutex_,tentative_mutex_);
     size_t n=0;
     for(const auto &v:tentative_){
       const auto &e=v.second;
@@ -118,7 +120,7 @@ class IncrementalMapper {
   }
   struct TentativePreview {std::vector<Point> points;size_t cells=0;int64_t stamp=0;};
   TentativePreview tentative_preview(size_t limit){
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(tentative_mutex_);
     TentativePreview result;result.cells=tentative_.size();result.stamp=last_tentative_;
     for(const auto &v:tentative_){
       if(result.points.size()>=limit)break;

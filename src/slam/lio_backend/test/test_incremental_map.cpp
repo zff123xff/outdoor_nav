@@ -2,6 +2,8 @@
 #include <cassert>
 #include <iostream>
 #include <unistd.h>
+#include <thread>
+#include <atomic>
 
 using namespace incremental_map;
 int main(){
@@ -189,6 +191,31 @@ int main(){
       stamp+=100000000;assert(pending.stage(origin,{future},stamp));
     }
     assert(pending.promote(stamp+6000000000LL,identity)==0); // expired evidence
+
+    // A bounded layer does not evict committed blocks or exceed its own cap.
+    EvidenceConfig tiny=ec;tiny.max_frame_voxels=3;tiny.max_evidence=4;
+    IncrementalMapper bounded(input,root/"bounded",cfg,tiny);
+    const Point a{-2.05f,.05f,.05f,1}, b{-3.05f,.05f,.05f,1};
+    const Point c{-4.05f,.05f,.05f,1}, d{-5.05f,.05f,.05f,1}, e{-6.05f,.05f,.05f,1};
+    assert(bounded.stage(origin,{a,b,c},1000000000));
+    assert(bounded.stage(origin,{d,e},1100000000));
+    assert(bounded.tentative_preview(100).cells==4);
+    assert(bounded.revision()==0);
+    // Concurrent staging/cropping/export must always see only committed geometry.
+    IncrementalMapper concurrent(input,root/"concurrent",cfg,ec);
+    std::atomic<bool> start{false};
+    std::thread acquisition([&]{
+      while(!start.load())std::this_thread::yield();
+      for(int i=1;i<=30;++i)assert(concurrent.stage(origin,{extension},i*100000000LL));
+    });
+    start.store(true);
+    for(int i=0;i<3;++i){
+      assert(!has_point(concurrent.crop(lo,hi,TargetSource::Working),extension));
+      assert(concurrent.export_pcd(root/("concurrent_"+std::to_string(i)+".pcd"))==2002);
+    }
+    acquisition.join();
+    assert(concurrent.promote(3100000000LL,identity)==1);
+    assert(concurrent.export_pcd(root/"concurrent_validated.pcd")==2003);
 
     // Revision-only refresh is rate limited; movement and a new relocation
     // generation or target source switch force immediate invalidation.
