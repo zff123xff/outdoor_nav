@@ -24,8 +24,7 @@ __pycache__/
 /deploy/nx/config.env
 /deploy/nx/hil.env
 /deploy/nx/reports/
-/deploy/nx/autostart/robot.env
-/deploy/nx/autostart/gps-road.env
+deploy/nx/autostart/robot.env
 
 # Native local HIL runtime packages
 /hil_deps/
@@ -35,3 +34,4 @@ __pycache__/
 
 /map/
 /GPS/
+tools/foxglove_operator/package-lock.json
