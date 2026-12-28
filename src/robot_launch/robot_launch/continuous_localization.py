@@ -26,6 +26,7 @@ from robot_launch.continuous_localization_math import (
     map_from_enu, compose, inverse, pose_transform, write_pose)
 from builtin_interfaces.msg import Time
 from robot_launch.ev_covariance import rotate_anchor_covariance
+from robot_launch.position_jump_recovery import PositionJumpRecovery
 from robot_launch.lio_imu_propagation import matrix_quat, rotation
 
 NAMES = ['EKF2_EV_CTRL', 'EKF2_GPS_CTRL']
@@ -79,6 +80,9 @@ class ContinuousLocalization(Node):
         self.last_diagnostic_at = -math.inf
         self.diagnostic_times = {}
         self.ready = False
+        self.ever_ready = False
+        self.jump_recovery = PositionJumpRecovery()
+        self.preview_stamp = 0
         self.original = None
         self.actual = None
         self.pending = None
@@ -103,9 +107,10 @@ class ContinuousLocalization(Node):
         self.create_subscription(PoseWithCovarianceStamped,'initialpose',self.on_initial,10)
         self.timer=self.create_timer(.1,self.tick)
 
-    def fresh(self, stamp, limit):
-        age = (self.get_clock().now().nanoseconds-stamp_ns(stamp))*1e-9
-        return 0 <= age <= limit
+    def fresh(self, stamp, limit, future_tolerance=0.):
+        ns = stamp_ns(stamp)
+        age = (self.get_clock().now().nanoseconds-ns)*1e-9
+        return ns > 0 and -future_tolerance <= age <= limit
 
     def warn_throttled(self, key, message, interval=5.):
         now = time.monotonic()
@@ -136,18 +141,25 @@ class ContinuousLocalization(Node):
             bool(estimator.pos_horiz_abs_status_flag)))
         delta = (float(np.linalg.norm(self.preview[1][:2]-self.last_odom[1][:2]))
                  if self.preview is not None and self.last_odom is not None else math.nan)
+        delta_3d = (float(np.linalg.norm(self.preview[1]-self.last_odom[1]))
+                    if self.preview is not None and self.last_odom is not None else math.nan)
         detail = (
             f'ros_ns={self.get_clock().now().nanoseconds} '
             f'blocked_reason={self.blocked_reason or "none"} '
+            f'jump_recovery={self.jump_recovery.active} '
+            f'jump_stamp_ns={self.jump_recovery.stamp_ns} '
+            f'jump_stable_s={self.jump_recovery.stable_duration(now):.3f} '
             f'fcu_connected={bool(self.state is not None and self.state.connected)} '
             f'fcu_armed={bool(self.state is not None and self.state.armed)} '
             f'fcu_age_s={now-self.state_at:.3f} origin_ok={self.origin_ok} '
             f'origin_age_s={now-self.origin_at:.3f} '
             f'lio_age_s={now-self.lio_at:.3f} lio_stamp_ns={self.last_lio_stamp} '
             f'raw_odom_age_s={now-self.raw_at:.3f} raw_odom_stamp_ns={self.last_raw_stamp} '
-            f'preview_age_s={now-self.preview_at:.3f} '
+            f'preview_age_s={now-self.preview_at:.3f} preview_stamp_ns={self.preview_stamp} '
             f'estimator_age_s={now-self.estimator_at:.3f} estimator_flags(att,vel_h,pos_abs)={flags} '
-            f'position_delta_xy_m={delta:.3f} correction_present={self.correction is not None} '
+            f'position_delta_xy_m={delta:.3f} '
+            f'position_delta_3d_m={delta_3d:.3f} '
+            f'correction_present={self.correction is not None} '
             f'correction_stamp_ns={self.last_correction_stamp} epoch={self.epoch} '
             f'correction_publishers={self.count_publishers("localization_correction")} '
             f'ekf_actual={self.actual} ekf_original={self.original} '
@@ -269,33 +281,55 @@ class ContinuousLocalization(Node):
             return
         try:
             self.preview=pose_transform(m.pose.pose)
+            self.preview_stamp=stamp_ns(m.header.stamp)
             self.preview_at=time.monotonic()
         except ValueError:
             self.preview=None
 
     def on_odom(self,m):
-        if m.header.frame_id!=self.odom or m.child_frame_id!=self.base or not self.fresh(m.header.stamp,.3):
+        if m.header.frame_id!=self.odom or m.child_frame_id!=self.base or not self.fresh(m.header.stamp,.3,.02):
             self.warn_throttled('odom_rejected',
                 f'[FUSION_ODOM_REJECTED] frame={m.header.frame_id} child={m.child_frame_id} '
                 f'expected={self.odom}->{self.base} stamp_ns={stamp_ns(m.header.stamp)} '
-                f'age_s={(self.get_clock().now().nanoseconds-stamp_ns(m.header.stamp))*1e-9:.3f} limit_s=0.3')
+                f'age_s={(self.get_clock().now().nanoseconds-stamp_ns(m.header.stamp))*1e-9:.6f} '
+                'max_age_s=0.3 future_tolerance_s=0.02')
             return
         try:
             pose=pose_transform(m.pose.pose)
         except ValueError:
             return
         stamp=stamp_ns(m.header.stamp)
-        if self.last_raw_stamp and (stamp < self.last_raw_stamp or
-                np.linalg.norm(pose[1]-self.last_odom[1])>5.):
-            reason = 'FCU_ODOM_STAMP_BACKWARD' if stamp < self.last_raw_stamp else 'FCU_ODOM_POSITION_JUMP'
-            self.latch_blocked(reason,
+        if self.last_raw_stamp and stamp < self.last_raw_stamp:
+            self.latch_blocked('FCU_ODOM_STAMP_BACKWARD',
                 f'previous_stamp_ns={self.last_raw_stamp} stamp_ns={stamp} '
-                f'delta_s={(stamp-self.last_raw_stamp)*1e-9:.6f} '
-                f'distance_m={np.linalg.norm(pose[1]-self.last_odom[1]):.3f} limit_m=5.0')
+                f'delta_s={(stamp-self.last_raw_stamp)*1e-9:.6f}')
             self.ready=False
             self.correction=None
+            self.health_pub.publish(Int32(data=0))
+            return
         if stamp<=self.last_raw_stamp:
             return
+        if self.last_raw_stamp:
+            distance = float(np.linalg.norm(pose[1]-self.last_odom[1]))
+            if distance>5.:
+                # The FCU can reset its ENU estimate when EV fusion starts.
+                # Keep the independent map/LIO correction and position lease:
+                # dropping them here would prevent the FCU from reconverging.
+                # Never export the jumped pose until new observations agree.
+                self.ready=False
+                self.health_pub.publish(Int32(data=0))
+                self.jump_recovery.begin(stamp)
+                self.preview=None
+                self.preview_stamp=0
+                self.preview_at=-math.inf
+                self.estimator=None
+                self.estimator_at=-math.inf
+                self.get_logger().warning(
+                    f'[FUSION_ODOM_JUMP] stage={"navigation" if self.ever_ready else "initial"} '
+                    f'previous_stamp_ns={self.last_raw_stamp} stamp_ns={stamp} '
+                    f'delta_s={(stamp-self.last_raw_stamp)*1e-9:.6f} '
+                    f'distance_m={distance:.3f} limit_m=5.0; '
+                    'navigation readiness revoked; retaining independent correction for recovery')
         self.last_raw_stamp=stamp
         self.last_odom=pose
         self.raw_at=time.monotonic()
@@ -483,6 +517,25 @@ class ContinuousLocalization(Node):
                         status='NAV_READY'
                     else:
                         status='WAIT_FCU_ESTIMATE'
+        if self.jump_recovery.active:
+            # The normal EKF/lease/origin/freshness checks above must pass too.
+            # Require observations strictly newer than the reset, plus 3D
+            # agreement (not just horizontal), continuously for one second.
+            estimator_stamp = stamp_ns(self.estimator.header.stamp) if self.estimator is not None else 0
+            delta_3d = (float(np.linalg.norm(self.preview[1]-self.last_odom[1]))
+                        if self.preview is not None and self.last_odom is not None else math.inf)
+            recovered = self.jump_recovery.update(
+                now, self.ready, self.last_raw_stamp, self.preview_stamp, estimator_stamp, delta_3d)
+            if recovered:
+                self.get_logger().info(
+                    f'[FUSION_ODOM_RECOVERED] stage={"navigation" if self.ever_ready else "initial"} '
+                    f'jump_stamp_ns={self.jump_recovery.stamp_ns} position_delta_3d_m={delta_3d:.3f}')
+            else:
+                self.ready=False
+                if status in ('NAV_READY', 'WAIT_FCU_ESTIMATE'):
+                    status='RECOVERING_FCU_POSITION'
+        if self.ready:
+            self.ever_ready=True
         self.health_pub.publish(Int32(data=int(self.ready)))
         self.status_pub.publish(String(data=status))
         self.log_fusion_status(status, now)
