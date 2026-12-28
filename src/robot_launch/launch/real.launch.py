@@ -67,7 +67,7 @@ def generate_launch_description():
                               description='PCD localization with map.yaml or generated grid.'),
         DeclareLaunchArgument('global_planner_mode', default_value='omni', choices=['omni', 'road'],
                               description='Use road graph with Omni A* connectors for PCD/grid or GPS navigation; GPS omni retains straight planning.'),
-        DeclareLaunchArgument('pcd_grid_resolution', default_value='0.2',
+        DeclareLaunchArgument('pcd_grid_resolution', default_value='0.1',
                               description='Resolution in metres of the 2D planning grid generated from a PCD.'),
         DeclareLaunchArgument('tomogram_path', default_value='',
                               description='Optional PCT .pickle multilayer planning map paired with the localization PCD.'),

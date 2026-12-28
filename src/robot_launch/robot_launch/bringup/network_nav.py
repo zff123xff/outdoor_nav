@@ -18,21 +18,21 @@ from launch_ros.substitutions import FindPackageShare
 from robot_launch.bringup import nav2, real_common, pipeline
 from robot_launch.bringup.source import ComponentSource
 from robot_launch.bringup.tf_extrinsics import read_mounts
+from robot_launch.pcd_grid_cache import prepare_pcd_grid
 
 
-def _generate_grid_from_pcd(pcd, resolution):
-    directory = tempfile.mkdtemp(prefix='indoor_pcd_grid_')
+def _generate_grid_from_pcd(pcd, directory, resolution):
     executable = os.path.join(get_package_prefix('lio_backend'), 'lib', 'lio_backend', 'pcd_to_grid')
     try:
-        result = subprocess.run([executable, pcd, directory, str(resolution)],
+        result = subprocess.run([executable, str(pcd), str(directory), str(resolution),
+                                 '--ground-tile-size', '1.0', '--floor-tolerance', '0.10',
+                                 '--obstacle-min-height', '0.30', '--obstacle-max-height', '2.0'],
                                 capture_output=True, text=True, timeout=120, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        shutil.rmtree(directory)
         raise RuntimeError(f'PCD grid generation failed: {exc}') from exc
     if result.returncode != 0:
-        shutil.rmtree(directory)
         raise RuntimeError('PCD grid generation failed: ' + result.stderr.strip())
-    return os.path.join(directory, 'map.yaml')
+    print('[PCD_GRID] ' + result.stdout.strip(), flush=True)
 
 
 def _compose(context):
@@ -70,11 +70,10 @@ def _compose(context):
     tomogram=LaunchConfiguration('tomogram_path').perform(context)
     if tomogram:
         raise RuntimeError('This unified navigation composition uses Omni A* or road topology')
-    grid=directory/'map.yaml'
-    temporary_grid=False
-    if not grid.is_file():
-        grid=Path(_generate_grid_from_pcd(pcd,LaunchConfiguration('pcd_grid_resolution').perform(context)))
-        temporary_grid=True
+    grid, temporary_grid = prepare_pcd_grid(
+        pcd, directory, LaunchConfiguration('pcd_grid_resolution').perform(context),
+        _generate_grid_from_pcd)
+    print(f'[PCD_GRID] using {grid} temporary={temporary_grid}', flush=True)
     metadata=yaml.safe_load(grid.read_text(encoding='utf-8')) or {}
     if not metadata.get('image') or not (grid.parent/metadata['image']).is_file():
         raise RuntimeError('Invalid map.yaml image')
