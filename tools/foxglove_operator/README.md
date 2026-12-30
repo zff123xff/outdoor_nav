@@ -327,3 +327,15 @@ the existing layout remains functional. Reimport `layouts/robot_1.json` only
 to update the legend labels. The plots show the auxiliary LIO, not the independent
 navigation LIO. No extension rebuild or new WebSocket channels are needed.
 The new channels are read-only via WebSocket.
+
+### Robot namespace selection (robot_1 / robot_2 / others)
+
+The custom panel no longer hardcodes robot_1. The starter layouts now save an explicit robot selection; existing layouts without a saved selection show a picker that discovers `/<namespace>/manager/status` and requires confirmation. Use **切换机器人** to change the target; this drops the previous panel's local drafts/confirmations and does not stop any task running on that robot. Always verify the target namespace before operating. Existing control and motion authorization remains on the server.
+
+Native Foxglove panels store literal topic/TF names independently of the extension. Import `layouts/robot_2.json` when the Jetson runs `NAMESPACE=robot_2`. For any other namespace generate a matching starter layout with:
+
+```bash
+node scripts/generate-layout.mjs robot_3
+```
+
+Rebuild and install the extension on the **Foxglove host**, restart Foxglove, and import the corresponding JSON. Switching the custom panel alone does not rewrite native panel subscriptions. No ROS service restart is needed for this front-end change.

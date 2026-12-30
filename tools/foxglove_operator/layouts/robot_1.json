@@ -121,7 +121,9 @@
     "RawMessages!3iz14md": {
       "topicPath": "/foxglove_bridge/sysinfo"
     },
-    "outdoor-nav-studio.outdoor-nav-studio!3cbv5gt": {},
+    "outdoor-nav-studio.outdoor-nav-studio!3cbv5gt": {
+      "namespace": "robot_1"
+    },
     "Tab!3ssda00": {
       "activeTabIdx": 0,
       "tabs": [
