@@ -30,6 +30,10 @@ def compose(context):
               'send_gps_goal','send_gps_task','gps_points','start_area_search','cancel_task','save_map','load_editable_map',
               'save_editable_map','load_road_network','save_road_network','edit_road_network','preview_map')
     settings={k:LaunchConfiguration(k) for k in ('workspace','map_root','params_file')}
+    # Stable native Foxglove 3D draft inputs for a point-to-point connection.
+    # Remap only on this Bridge; real ROS topics and manager frame checks stay namespaced.
+    draft_inputs=('pick_initialpose','pick_goal','pick_road_node')
+    draft_remaps=[('/outdoor_nav/input/'+name, '/'+ns+'/operator/'+name) for name in draft_inputs]
     settings.update({k:ParameterValue(LaunchConfiguration(k),value_type=bool)
                      for k in ('allow_control','allow_motion','allow_map_write','cleanup_external_navigation','use_gps_lio_cloud')})
     return [
@@ -48,11 +52,11 @@ def compose(context):
         Node(package='outdoor_operator',executable='static_tf_cache.py',namespace=ns,
              name='operator_static_tf_cache',output='screen'),
         Node(package='foxglove_bridge',executable='foxglove_bridge',name='foxglove_bridge',
-             output='screen',parameters=[{
+             output='screen',remappings=draft_remaps,parameters=[{
                  'address':LaunchConfiguration('foxglove_address'),'port':8765,'tls':False,
                  'topic_whitelist':['^/tf$','^/rosout$']+[prefix+n+'$' for n in names],
                  'service_whitelist':[prefix+'manager/'+n+'$' for n in services],
-                 'client_topic_whitelist':[prefix+'operator/pick_initialpose$',prefix+'operator/pick_goal$',prefix+'operator/pick_road_node$'],
+                 'client_topic_whitelist':[prefix+'operator/'+name+'$' for name in draft_inputs]+['^/outdoor_nav/input/'+name+'$' for name in draft_inputs],
                  'param_whitelist':['(?!)'],
                  'capabilities':['connectionGraph','services','clientPublish'],
                  'min_qos_depth':1,'max_qos_depth':25,'send_buffer_limit':24000000,

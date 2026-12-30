@@ -328,14 +328,10 @@ to update the legend labels. The plots show the auxiliary LIO, not the independe
 navigation LIO. No extension rebuild or new WebSocket channels are needed.
 The new channels are read-only via WebSocket.
 
-### Robot namespace selection (robot_1 / robot_2 / others)
+### One layout for point-to-point connections
 
-The custom panel no longer hardcodes robot_1. The starter layouts now save an explicit robot selection; existing layouts without a saved selection show a picker that discovers `/<namespace>/manager/status` and requires confirmation. Use **切换机器人** to change the target; this drops the previous panel's local drafts/confirmations and does not stop any task running on that robot. Always verify the target namespace before operating. Existing control and motion authorization remains on the server.
+Install the updated extension and import `layouts/auto.json` once. The custom panel determines the target from the **unique** advertised `/<namespace>/manager/status` topic and immediately clears the old local drafts, status and confirmations when it changes. With zero or multiple manager namespaces, no control service is called. The extension also provides stable, read-only visualization aliases `/outdoor_nav/view/...` for native panels (point cloud, images, charts, Raw Messages, etc.); these are Foxglove-side aliases, not extra ROS publishers.
 
-Native Foxglove panels store literal topic/TF names independently of the extension. Import `layouts/robot_2.json` when the Jetson runs `NAMESPACE=robot_2`. For any other namespace generate a matching starter layout with:
+Native 3D panels in the auto layout have no hard-coded frame and initially let Foxglove select an available TF frame. The actual TF tree is not renamed. Check/select the actual robot's `<namespace>/map` or `<namespace>/operator_preview` when needed (especially for static map preview, or if a saved frame becomes stale after reconnecting). The native 3D draft tools use fixed `/outdoor_nav/input/pick_*` topics remapped by the updated robot-side Bridge to its own namespaced draft inputs; the manager's actual frame validation and movement confirmation are unchanged. No direct navigation or velocity command is published by this alias mechanism.
 
-```bash
-node scripts/generate-layout.mjs robot_3
-```
-
-Rebuild and install the extension on the **Foxglove host**, restart Foxglove, and import the corresponding JSON. Switching the custom panel alone does not rewrite native panel subscriptions. No ROS service restart is needed for this front-end change.
+Update and rebuild `outdoor_operator` on the robot and restart only Operator for the stable draft inputs. Install/build the extension on the Foxglove host and import `auto.json`. The robot-specific layouts and generator remain available if a specific fixed/preview frame is preferred.

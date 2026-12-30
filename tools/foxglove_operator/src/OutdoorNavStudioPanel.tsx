@@ -1,9 +1,9 @@
 import type { PanelExtensionContext } from "@foxglove/extension";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent, ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { encodeGpsNote, encodeGpsJson } from "./gpsText";
-import { isRobotNamespace, managerNamespaces } from "./robotNamespace";
+import { uniqueManagerNamespace } from "./robotNamespace";
 
 type Grid = {
   header: { frame_id: string };
@@ -73,7 +73,7 @@ function inPolygon(x:number,y:number,points:Array<{x:number;y:number}>):boolean 
   return inside;
 }
 
-function OutdoorNavStudioPanel({ context, ns, onSwitch }: { context: PanelExtensionContext; ns: string; onSwitch: () => void }): ReactElement {
+function OutdoorNavStudioPanel({ context, ns, onTopics, isCurrent }: { context: PanelExtensionContext; ns: string; onTopics: (names: readonly string[]) => void; isCurrent: (name: string) => boolean }): ReactElement {
   const active=useRef(false);
   const mapFrame=ns+"/map";
   const [tab,setTab]=useState("navigation");
@@ -164,7 +164,7 @@ function OutdoorNavStudioPanel({ context, ns, onSwitch }: { context: PanelExtens
   const writable=fresh&&Boolean(status.map_write_enabled)&&!Boolean(status.mode_running)
     && !(Array.isArray(status.external_nodes)&&status.external_nodes.length);
   const callService=async(name:string,request:unknown):Promise<any>=>{
-    if(!active.current) throw new Error("Robot selection changed; pending command canceled.");
+    if(!active.current || !isCurrent(ns)) throw new Error("Robot connection changed; pending command canceled.");
     if(!context.callService) throw new Error("This connection does not support ROS 2 services.");
     const current=latestStatus.current;
     const live=Date.now()-current.at<2000&&current.at>0;
@@ -227,6 +227,8 @@ function OutdoorNavStudioPanel({ context, ns, onSwitch }: { context: PanelExtens
     context.watch("variables");
     context.onRender=(renderState,done)=>{
       try{
+        if(renderState.topics!==undefined)onTopics(renderState.topics.map(topic=>topic.name));
+        if(!isCurrent(ns)){done();return;}
         for(const event of renderState.currentFrame??[]){
           const msg=event.message as {data?:string};
           if(typeof msg.data!=="string")continue;
@@ -309,7 +311,7 @@ function OutdoorNavStudioPanel({ context, ns, onSwitch }: { context: PanelExtens
       done();
     };
     return ()=>{active.current=false;latestStatus.current={value:{},at:0};context.onRender=undefined;context.subscribe([]);};
-  },[context,ns]);
+  },[context,ns,onTopics,isCurrent]);
 
   useEffect(()=>{const timer=setInterval(()=>setClock(Date.now()),250);return ()=>clearInterval(timer);},[]);
   useEffect(()=>{setConfirmed(false);},[mode,mapDirectory,initialPose,goalPose,gps,area,initialFields,goalFields]);
@@ -802,11 +804,7 @@ function OutdoorNavStudioPanel({ context, ns, onSwitch }: { context: PanelExtens
   return <div className="outdoor-nav-studio-root" style={styles.root}>
     <style>{".outdoor-nav-studio-root button:disabled{opacity:0.42;cursor:not-allowed!important}.outdoor-nav-studio-root button:not(:disabled):hover{filter:brightness(0.95)}"}</style>
     <div style={{...styles.row,justifyContent:"space-between"}}>
-      <div><strong style={{fontSize:16}}>机器人操作台 · {ns}</strong>
-         <button type="button" style={styles.button} disabled={busy} onClick={()=>{
-           if(window.confirm("切换机器人会清除本面板草稿和确认状态，但不会停止上一台机器人的任务。请同步切换原生 3D/视频布局。继续？"))onSwitch();
-         }}>切换机器人</button>
-       </div>
+      <div><strong style={{fontSize:16}}>机器人操作台 · {ns}</strong><div style={styles.muted}>当前点对点连接自动识别</div></div>
       <strong style={{color:fresh&&running?"#16a34a":"#a16207"}}>{!fresh?"未连接 / 状态过期":running?(({network_nav:"地图导航",gps_navigation:"GPS 导航",lidar_mapping:"LiDAR 建图"} as Record<string,string>)[activeMode]??activeMode):"待机"}</strong>
     </div>
     <div style={styles.panel}>
@@ -1118,42 +1116,36 @@ function OutdoorNavStudioPanel({ context, ns, onSwitch }: { context: PanelExtens
   </div>;
 }
 
-function NamespacePicker({context,onSelect}:{context:PanelExtensionContext;onSelect:(ns:string)=>void}):ReactElement{
-  const [available,setAvailable]=useState<string[]>([]);
-  const [selected,setSelected]=useState("");
+function NamespaceWaiting({context,onTopics}:{context:PanelExtensionContext;onTopics:(names:readonly string[])=>void}):ReactElement{
   useLayoutEffect(()=>{
     context.watch("topics");
     context.onRender=(state,done)=>{
       try{
-        if(state.topics!==undefined)setAvailable(managerNamespaces(state.topics.map(topic=>topic.name)));
+        if(state.topics!==undefined)onTopics(state.topics.map(topic=>topic.name));
       }finally{done();}
     };
     return ()=>{context.onRender=undefined;context.subscribe([]);};
-  },[context]);
-  const valid=isRobotNamespace(selected);
+  },[context,onTopics]);
   return <div style={styles.root}>
-    <strong style={{fontSize:16}}>选择目标机器人</strong>
-    <p>从当前连接发现的 manager/status 选择机器人。未选择前不会订阅控制状态或调用服务。</p>
-    {available.map(name=><button key={name} style={{...styles.button,marginRight:8,marginBottom:8}} onClick={()=>setSelected(name)}>{name}</button>)}
-    {!available.length&&<p style={styles.muted}>等待发现机器人；也可明确输入命名空间。</p>}
-    <label style={styles.field}>机器人命名空间<input style={styles.input} value={selected} onChange={event=>setSelected(event.target.value)} placeholder="robot_2"/></label>
-    <button style={{...styles.button,...styles.primary,marginTop:8}} disabled={!valid} onClick={()=>{if(valid)onSelect(selected);}}>确认选择 {valid?selected:""}</button>
-    <p style={styles.muted}>原生 3D、图像和图表面板请导入相同命名空间的布局；切换本面板不会自动重写其他面板。</p>
+    <strong style={{fontSize:16}}>等待机器人连接</strong>
+    <p>发现唯一的 /&lt;namespace&gt;/manager/status 后自动绑定。未发现或存在多个管理器时，不调用控制服务。</p>
   </div>;
 }
 
 function RobotSelection({context}:{context:PanelExtensionContext}):ReactElement{
-  const [ns,setNamespace]=useState<string>(()=>{
-    const value=(context.initialState as {namespace?:unknown}|undefined)?.namespace;
-    return isRobotNamespace(value)?value:"";
-  });
-  const select=(name:string)=>{
-    if(!isRobotNamespace(name))return;
-    context.saveState({namespace:name});
-    setNamespace(name);
-  };
-  const clear=()=>{context.saveState({namespace:""});setNamespace("");};
-  return ns?<OutdoorNavStudioPanel key={ns} context={context} ns={ns} onSwitch={clear}/>:<NamespacePicker context={context} onSelect={select}/>;
+  // Never trust a namespace saved by a layout or a previous connection.
+  const [ns,setNamespace]=useState("");
+  const current=useRef("");
+  const onTopics=useCallback((names:readonly string[])=>{
+    const next=uniqueManagerNamespace(names)??"";
+    if(next!==current.current){
+      // Invalidate old queued commands immediately, before React remounts.
+      current.current=next;
+      setNamespace(next);
+    }
+  },[]);
+  const isCurrent=useCallback((name:string)=>current.current===name,[]);
+  return ns?<OutdoorNavStudioPanel key={ns} context={context} ns={ns} onTopics={onTopics} isCurrent={isCurrent}/>:<NamespaceWaiting context={context} onTopics={onTopics}/>;
 }
 
 export function initOutdoorNavStudioPanel(context: PanelExtensionContext): () => void {
