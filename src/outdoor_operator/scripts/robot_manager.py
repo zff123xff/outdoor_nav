@@ -90,11 +90,19 @@ def wired_environment():
     elif uri.lstrip().startswith('<'):
         xml = ET.fromstring(uri)
     else:
-        raise ValueError('Use explicit single-interface CycloneDDS XML')
+        raise ValueError('Use explicit local/robot-interface CycloneDDS XML')
     interfaces = [e for e in xml.iter() if e.tag.split('}')[-1] == 'NetworkInterface']
-    if (len(interfaces) != 1 or not interfaces[0].get('name')
-            or interfaces[0].get('name') != os.environ.get('GO2W_NET_IFACE', interfaces[0].get('name'))):
-        raise ValueError('Operator launch requires one explicitly named DDS interface')
+    # Keep the former wired-only security policy: never allow automatic or
+    # unrelated LAN/Wi-Fi DDS interfaces. Loopback is now the shared local bus;
+    # the configured dog interface may additionally be present.
+    allowed = {'lo'}
+    dog = os.environ.get('GO2W_NET_IFACE')
+    if dog:
+        allowed.add(dog)
+    names = [e.get('name') for e in interfaces]
+    if (not names or len(names) != len(set(names)) or not set(names) <= allowed
+            or any(e.get('autodetermine', 'false').lower() != 'false' for e in interfaces)):
+        raise ValueError('Operator DDS must use only explicitly named loopback/robot interfaces')
 
 
 class Manager(Node):

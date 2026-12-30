@@ -131,3 +131,9 @@ bash run_primitive.sh area_search
 相机检测为可选功能，见 [YOLO](src/yolo_detector/README.md)；硬件配置见 [驱动安装](docs/HARDWARE_DRIVERS_3RD.md)。
 
 检测类别文件、区域搜索期间由 task_pipeline 管理的仿真目标节点及 ROS 接口见 [检测与仿真标记](docs/SIMULATION_TARGETS.md)。
+
+### Go2-W 网卡不可用时的降级启动
+
+硬件服务及 Operator 默认共享 `lo` 本机 DDS，并将 `GO2W_NET_IFACE` 作为可选 DDS 接口（CycloneDDS 0.10.x）。未配置、未插入、没有全局 IPv4 或链路未就绪时，硬件启动跳过 Go2-W 驱动，MID360、MAVROS、辅助 FAST-LIO、相机等仍按原有配置启动，Operator 仍可用于监控。已有导航启动条件不变（缺少 Go2-W 驱动时拒绝启动导航）。网卡恢复后，请在机器人停止运动及任务后重启硬件和 Operator，重新检测链路；不保证 DDS 在进程内自动重新绑定。手动 ROS CLI 同样应 source 工作区的 `setup_go2w.sh`（并加载正常 ROS/Unitree 环境），避免使用不一致的 DDS 接口。
+
+`CYCLONEDDS_URI_OVERRIDE` 仍为高级部署选项，会完全覆盖默认 DDS 配置；自定义 XML 必须自行保证本机 DDS 连通及物理接口可选，否则可能重新引入网卡启动依赖。默认配置不会选用未配置的 Wi-Fi 或自组网接口。

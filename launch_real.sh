@@ -83,7 +83,18 @@ set -u
 echo "[real hardware] outdoor_nav=$workspace namespace=$namespace domain=${ROS_DOMAIN_ID:-0}"
 echo "[real hardware] ROS_SETUP=$ros_setup"
 echo "[real hardware] UNITREE_SETUP=$unitree_setup"
-echo "[real hardware] DDS interface=${GO2W_NET_IFACE:-unset}"
+echo "[real hardware] DDS interface=${GO2W_NET_IFACE:-unset} Go2-W available=${GO2W_DDS_AVAILABLE:-false}"
+
+# Only the Go2-W driver needs the physical robot link. Do not launch it with
+# a missing/unready link (including explicit true), and keep all other sensors.
+if [[ "${GO2W_DDS_AVAILABLE:-false}" != true ]]; then
+    filtered_hardware_args=()
+    for arg in "${hardware_args[@]}"; do
+        [[ "$arg" == use_go2w_driver:=* ]] || filtered_hardware_args+=("$arg")
+    done
+    hardware_args=("${filtered_hardware_args[@]}" use_go2w_driver:=false)
+    echo "[real hardware] Go2-W unavailable; starting remaining hardware without Go2-W driver" >&2
+fi
 
 # Keep the LIO velocity output armed in hardware mode. The bridge service
 # is retried while hardware runs; it only arms publication and does not bypass
